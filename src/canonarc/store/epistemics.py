@@ -309,7 +309,10 @@ class _EpistemicStoreMixin:
              AND r.record_type = b.target_type
              AND r.subject_key = b.target_key
              AND (rl.max_step IS NULL OR r.step <= rl.max_step)
-             AND r.step <= COALESCE(b.as_of_step, b.step)
+             AND (
+                 (b.as_of_step IS NOT NULL AND r.step <= b.as_of_step)
+                 OR (b.as_of_step IS NULL AND b.believed_payload IS NULL AND r.step <= b.step)
+             )
         )
         SELECT *
         FROM watermarked_revs
