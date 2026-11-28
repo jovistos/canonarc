@@ -32,11 +32,13 @@ def _compile_witness_update(
     observers: Sequence[str],
     target_type: TargetType,
     target_key: str,
-    step: int,
+    step: int | None,
+    believed_payload: Mapping[str, object] | None = None,
 ) -> EpistemicUpdate | None:
     unique = sorted({obs.strip() for obs in observers if isinstance(obs, str) and obs.strip()})
     if not unique:
         return None
+    payload = dict(believed_payload) if believed_payload is not None else None
     if len(unique) >= 2:
         return EpistemicUpdate(
             scope="group",
@@ -46,6 +48,7 @@ def _compile_witness_update(
             status="active",
             source="perception",
             as_of_step=step,
+            believed_payload=payload,
         )
     return EpistemicUpdate(
         scope="chain",
@@ -55,6 +58,7 @@ def _compile_witness_update(
         status="active",
         source="perception",
         as_of_step=step,
+        believed_payload=payload,
     )
 
 
@@ -207,15 +211,67 @@ class CoLocationObservabilityPolicy:
 
             new_loc = entity_locations.get(ed.entity_id)
             old_loc = prior_locations.get(ed.entity_id)
-            relevant_locs: list[str] = []
-            if new_loc is not None:
-                relevant_locs.append(new_loc)
-            if old_loc is not None and old_loc != new_loc:
-                relevant_locs.append(old_loc)
 
-            for loc in relevant_locs:
+            # Emit old_loc departure updates BEFORE new_loc arrival updates so that
+            # a departing agent's own 1st-order belief resolves to its new_loc watermark
+            # while Order-2 departure knowledge (e.g. ["alice", "bob"]) matches old_loc.
+            if old_loc is not None and old_loc != new_loc:
+                remaining_old = self._observers_in_room(
+                    old_loc, agents_by_location, excluded_agents=hidden_set
+                )
+                if remaining_old:
+                    departing_is_witness = (
+                        entity_kinds.get(ed.entity_id) in self.agent_kinds
+                        and ed.entity_id not in removed_entities
+                        and ed.entity_id not in self.restricted_rooms.get(old_loc, set())
+                        and ed.entity_id not in hidden_set
+                    )
+                    dest_restricted = (
+                        self.restricted_rooms.get(new_loc, set()) if new_loc is not None else set()
+                    )
+                    unrestricted_old = [o for o in remaining_old if o not in dest_restricted]
+                    restricted_old = [o for o in remaining_old if o in dest_restricted]
+
+                    if unrestricted_old:
+                        obs_group = list(unrestricted_old)
+                        if departing_is_witness:
+                            obs_group.append(ed.entity_id)
+                        upd = _compile_witness_update(
+                            observers=obs_group,
+                            target_type="entity",
+                            target_key=ed.entity_id,
+                            step=step,
+                        )
+                        if upd is not None:
+                            derived.append(upd)
+
+                    if restricted_old:
+                        # Observers restricted from new_loc witness the departure from old_loc
+                        # without receiving a watermark to step (which would leak new_loc).
+                        obs_group = list(restricted_old)
+                        if departing_is_witness:
+                            obs_group.append(ed.entity_id)
+                        loc_key = (
+                            "location_id"
+                            if (
+                                self.location_state_key not in ed.state
+                                and "location_id" in ed.state
+                            )
+                            else self.location_state_key
+                        )
+                        upd = _compile_witness_update(
+                            observers=obs_group,
+                            target_type="entity",
+                            target_key=ed.entity_id,
+                            step=(step - 1) if step > 0 else None,
+                            believed_payload={loc_key: None},
+                        )
+                        if upd is not None:
+                            derived.append(upd)
+
+            if new_loc is not None:
                 observers = self._observers_in_room(
-                    loc, agents_by_location, excluded_agents=hidden_set
+                    new_loc, agents_by_location, excluded_agents=hidden_set
                 )
                 upd = _compile_witness_update(
                     observers=observers,
@@ -241,20 +297,60 @@ class CoLocationObservabilityPolicy:
                 if rd.state and set(rd.state.keys()).issubset(hidden_set):
                     continue
 
-            relevant_locs = []
             if rd.relation_type == self.location_relation:
-                if not rd.remove and rd.target_id:
-                    relevant_locs.append(rd.target_id)
+                new_loc = rd.target_id if (not rd.remove and rd.target_id) else None
                 old_loc = prior_locations.get(rd.source_id)
-                if old_loc is not None and old_loc not in relevant_locs:
-                    relevant_locs.append(old_loc)
-            else:
-                src_loc = entity_locations.get(rd.source_id) or prior_locations.get(rd.source_id)
-                tgt_loc = entity_locations.get(rd.target_id) or prior_locations.get(rd.target_id)
-                if src_loc is not None:
-                    relevant_locs.append(src_loc)
-                elif tgt_loc is not None:
-                    relevant_locs.append(tgt_loc)
+                if old_loc is not None and old_loc != new_loc:
+                    remaining_old = self._observers_in_room(
+                        old_loc, agents_by_location, excluded_agents=hidden_set
+                    )
+                    if remaining_old:
+                        dest_restricted = (
+                            self.restricted_rooms.get(new_loc, set())
+                            if new_loc is not None
+                            else set()
+                        )
+                        # Only propagate the new location edge to old_loc observers not restricted
+                        # from new_loc (since target_key itself contains new_loc).
+                        unrestricted_old = [o for o in remaining_old if o not in dest_restricted]
+                        if unrestricted_old:
+                            obs_group = list(unrestricted_old)
+                            if (
+                                entity_kinds.get(rd.source_id) in self.agent_kinds
+                                and rd.source_id not in removed_entities
+                                and rd.source_id not in self.restricted_rooms.get(old_loc, set())
+                                and rd.source_id not in hidden_set
+                            ):
+                                obs_group.append(rd.source_id)
+                            upd = _compile_witness_update(
+                                observers=obs_group,
+                                target_type="edge",
+                                target_key=ekey,
+                                step=step,
+                            )
+                            if upd is not None:
+                                derived.append(upd)
+                if new_loc is not None:
+                    observers = self._observers_in_room(
+                        new_loc, agents_by_location, excluded_agents=hidden_set
+                    )
+                    upd = _compile_witness_update(
+                        observers=observers,
+                        target_type="edge",
+                        target_key=ekey,
+                        step=step,
+                    )
+                    if upd is not None:
+                        derived.append(upd)
+                continue
+
+            relevant_locs = []
+            src_loc = entity_locations.get(rd.source_id) or prior_locations.get(rd.source_id)
+            tgt_loc = entity_locations.get(rd.target_id) or prior_locations.get(rd.target_id)
+            if src_loc is not None:
+                relevant_locs.append(src_loc)
+            elif tgt_loc is not None:
+                relevant_locs.append(tgt_loc)
 
             for loc in relevant_locs:
                 observers = self._observers_in_room(
