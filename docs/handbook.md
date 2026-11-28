@@ -103,7 +103,7 @@ When Arthur's mood cools back to `"calm"` at Step 90, a state-only store erases 
 1. **Single-File Zero-Ops Portability:** The entire multiverse of timelines, graph revisions, episodic events, FTS5 indexes, and embeddings resides in one standard SQLite file (`story.sqlite` or `:memory:`). Dependencies are minimal (`pydantic`, `numpy`, `rapidfuzz`, stdlib `sqlite3`). *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema--recursive-lineage-cte))*
 2. **Strict Causal Lineage Boundary (No Spoilers):** When generating Step 10, the engine only sees history from earlier steps ($\text{record.step} < \text{step}$, `inclusive=False`), so future events can never leak backward. Pass `inclusive=True` only when you intentionally want to inspect the state *after* Step 10 commits. *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema--recursive-lineage-cte), [Chapter 3](#chapter-3-causal-time-travel-branching--non-linear-narrative-time))*
 3. **Deterministic Linguistic & Voice Gating (No Drift):** Past dialogue is not blindly recycled as style examples—lines must first pass length and distinctiveness checks (**Gate 1**) and a quality threshold (**Gate 2**) before being saved. At retrieval time, hard rules like grammatical register (`Vi` vs. `ti`) are enforced before vector similarity ranking. *([Chapter 4](#chapter-4-mention-resolution-the-voice-bank-anti-drift-gates--embedders))*
-4. **Epistemic & Causal Grounding (No Metagaming):** Story events are stored as dedicated multi-character (*N-ary*) records linked to the state changes they caused (`caused_by_episode_id`). Each event also tracks *who actually knows about it* (`direct`, `told`, `deceived`, `forgotten`, `suppressed`), letting you filter the entire world through one character's point of view (**POV projection**). *([Chapter 5](#chapter-5-tier-6-episodic-event-ledger-epistemic-visibility--pov-projection))*
+4. **Epistemic & Causal Grounding (No Metagaming):** Story events are stored as dedicated multi-character (*N-ary*) records linked to the state changes they caused (`caused_by_episode_id`). Unified `epistemic_states` track *who actually knows what* across entities, edges, aliases, and episodes (`scope`: `chain`, `group`, `public`; `status`: `active`, `forgotten`, `suppressed`; `source`: `perception`, `testimony`, `inference`, etc.; derived `truth_status`: `aligned`, `stale`, `deceived`, `false`), letting you filter the entire world through one character's point of view (**POV projection**). *([Chapter 5](#chapter-5-tier-6-episodic-event-ledger-epistemic-visibility--pov-projection))*
 
 ### 0.3 When *Not* to Use `canonarc`
 
@@ -127,8 +127,8 @@ erDiagram
     ENTITY_RECORD ||--o{ VOICE_EXEMPLAR : "Tier 5: speaker_id / addressee_id"
     EPISODE_RECORD ||--o{ ENTITY_RECORD : "caused_by_episode_id"
     EPISODE_RECORD ||--o{ DIRECTED_EDGE : "caused_by_episode_id"
-    EPISODE_RECORD ||--o{ EPISODE_EPISTEMIC : "Tier 6: direct / told / deceived / forgotten / suppressed"
-    ENTITY_RECORD ||--o{ EPISODE_EPISTEMIC : "observer entity_id"
+    EPISODE_RECORD ||--o{ EPISTEMIC_STATE : "target_type='episode' (active / forgotten / suppressed)"
+    ENTITY_RECORD ||--o{ EPISTEMIC_STATE : "observer_chain / group_members"
 ```
 
 **Reading the ER Diagram (`||--o{` means "one-to-many", i.e., one left record can link to zero or many right records):**
@@ -139,7 +139,7 @@ erDiagram
   - **`DIRECTED_EDGE`** — A one-way, typed relationship from one entity to another (e.g., `Arthur --[stance]--> Merlin`).
   - **`VOICE_EXEMPLAR`** — A vetted historical dialogue line in the Tier 5 Voice Bank (text, speaker, addressee, register, tone).
   - **`EPISODE_RECORD`** — A plot event (e.g., `ep_arg_82`: *"Arthur confronted Merlin over the concealed dragon prophecy"*).
-  - **`EPISODE_EPISTEMIC`** — A bridge/join record storing *how* a specific character knows about a specific event (`direct`, `told`, `deceived`, `forgotten`, `suppressed`).
+  - **`EPISTEMIC_STATE`** — A unified belief record (`epistemic_states` + `epistemic_group_members`) storing *how* an observer chain or common-knowledge group knows about an `entity`, `edge`, `alias`, or `episode` (`status`: `active`, `forgotten`, `suppressed`; `source`: `perception`, `testimony`, `inference`, `memory`, `imagination`, `narration`; optional `as_of_step` watermark or `believed_payload` override).
 
 - **The 7 Edges (Relationships):**
 
@@ -150,8 +150,8 @@ erDiagram
 | `ENTITY_RECORD \|\|--o{ VOICE_EXEMPLAR` | One character can have many saved dialogue examples (as `speaker_id` or `addressee_id`). | Arthur has formal lines to Merlin and furious lines to Merlin. |
 | `EPISODE_RECORD \|\|--o{ ENTITY_RECORD` | One event can **cause** many entity state updates (via `caused_by_episode_id`). | `ep_arg_82` caused `Arthur.mood` to become `"furious"`. |
 | `EPISODE_RECORD \|\|--o{ DIRECTED_EDGE` | One event can also **cause** many relationship updates (via `caused_by_episode_id`). | `ep_arg_82` also caused `Arthur -> Merlin` trust to drop. |
-| `EPISODE_RECORD \|\|--o{ EPISODE_EPISTEMIC` | One event has many per-character knowledge entries. | For `ep_arg_82`: Arthur = `direct`, Merlin = `direct`, Mordred = `deceived`. |
-| `ENTITY_RECORD \|\|--o{ EPISODE_EPISTEMIC` | One character (observer) has many knowledge entries across different events. | Mordred has `deceived` for `ep_arg_82`, `direct` for `ep_banquet_12`, etc. |
+| `EPISODE_RECORD \|\|--o{ EPISTEMIC_STATE` | One event has many per-observer or group knowledge entries. | For `ep_arg_82`: `[Arthur, Merlin]` = `group`/`perception` (`aligned`), Mordred = `chain`/`testimony` with cover-story `believed_payload` (`deceived`). |
+| `ENTITY_RECORD \|\|--o{ EPISTEMIC_STATE` | One character (observer) participates in many belief chains or common-knowledge groups across targets. | Mordred has a `deceived` belief for `ep_arg_82`, a `perception` belief for `ep_banquet_12`, etc. |
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
@@ -230,7 +230,7 @@ from canonarc import AliasRecord
 disguise = AliasRecord(
     alias="the hooded beggar",
     entity_id="char_odysseus",
-    kind="disguise",                      # "permanent" | "epithet" | "disguise" | "title"
+    kind="disguise",                      # "permanent" | "epithet" | "disguise" | "title" | "inflection"
     persona_name="The Hooded Beggar",
 )
 # Piercing the disguise is recorded via epistemic_states (target_type="alias")
@@ -250,11 +250,11 @@ Stores immutable N-ary plot events with semantic participant roles (`participant
 
 ## Chapter 2: The Storage Engine, SQLite Schema & Recursive Lineage CTE
 
-> **Learning Objectives:** Understand the 7 SQLite tables in [`src/canonarc/store.py`](../src/canonarc/store.py), why different tiers use different primary-key strategies, and trace the recursive lineage CTE row by row.
+> **Learning Objectives:** Understand the 9 SQLite tables in [`src/canonarc/store/`](../src/canonarc/store), why different tiers use different primary-key strategies, and trace the recursive lineage CTE row by row.
 
-### 2.1 The 7-Table SQLite Schema
+### 2.1 The 9-Table SQLite Schema
 
-Every `canonarc` save file is a standard SQLite database (WAL-friendly, zero external servers) containing seven tables:
+Every `canonarc` save file is a standard SQLite database (WAL-friendly, zero external servers) containing nine tables (8 regular tables + 1 FTS5 virtual table):
 
 ```sql
 -- 1. Copy-on-Write Timeline Tree (DAG of branches)
@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     PRIMARY KEY (timeline_id, episode_id)
 );
 
--- 5. Unified Epistemic States & Common-Knowledge Groups (append-only per timeline/step)
+-- 5 & 6. Unified Epistemic States & Common-Knowledge Groups (append-only per timeline/step)
 CREATE TABLE IF NOT EXISTS epistemic_states (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     timeline_id        TEXT NOT NULL REFERENCES timelines(timeline_id),
@@ -338,17 +338,26 @@ CREATE TABLE IF NOT EXISTS epistemic_group_members (
     PRIMARY KEY (epistemic_id, entity_id)
 );
 
--- 6. SQLite FTS5 Virtual Table (kept in sync via AFTER INSERT / DELETE / UPDATE triggers)
+-- 7. SQLite FTS5 Virtual Table (kept in sync via AFTER INSERT / DELETE / UPDATE triggers)
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
     timeline_id UNINDEXED,
     episode_id  UNINDEXED,
     summary
 );
 
--- 7. Store Metadata (embedder_id & embedding_dim provenance)
+-- 8. Store Metadata (embedder_id, embedding_dim, and Bible sync hash provenance)
 CREATE TABLE IF NOT EXISTS store_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- 9. Lineage-Aware Step Checkpoints (for resumable pipelines & plan_resume)
+CREATE TABLE IF NOT EXISTS step_checkpoints (
+    timeline_id   TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step          INTEGER NOT NULL,
+    content_hash  TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (timeline_id, step)
 );
 ```
 
@@ -411,6 +420,9 @@ ranked_revisions AS (
         COUNT(*) OVER (
             PARTITION BY record_type, subject_key
         ) AS revision_count,
+        MIN(CASE WHEN is_tombstone = 0 THEN step END) OVER (
+            PARTITION BY record_type, subject_key
+        ) AS first_seen_step,
         LEAD(payload) OVER (
             PARTITION BY record_type, subject_key
             ORDER BY depth ASC, step DESC, revision_id DESC
@@ -427,7 +439,7 @@ ranked_revisions AS (
     WHERE step_rn = 1
 )
 SELECT record_type, subject_key, relation_type, source_id, target_id, valid_from_step,
-       payload, revision_count, prior_payload, prior_step, prior_is_tombstone
+       first_seen_step, payload, revision_count, prior_payload, prior_step, prior_is_tombstone
 FROM ranked_revisions
 WHERE rn = 1 AND is_tombstone = 0;
 ```
@@ -496,7 +508,7 @@ with CanonArcEngine("save.sqlite") as engine:
     engine.branch(at_step=20, name="dark_pact", switch=True)
 
     # Rewind 'dark_pact' to Step 25 (deletes graph_revisions, voice_exemplars,
-    # episodes, and episode_epistemics at step > 25 atomically)
+    # episodes, epistemic_states, and step_checkpoints at step > 25 atomically)
     deleted = engine.rollback_to(step=25, timeline_id="dark_pact")
 
     # Safety guard: rolling 'main' back past a child's fork_step raises an error
@@ -539,7 +551,7 @@ ctx_b = route_b.retrieve_context(step=30, mentions=["Arthur"])
   ```python
   engine.export_snapshot("saves/slot_01.sqlite", at_step=50, timeline_id="dark_pact")
   ```
-  `export_snapshot()` flattens the resolved lineage state at `at_step=50` onto a standalone `'main'` timeline in `slot_01.sqlite` (preserving original step numbers, `prior_state` trajectories, `revision_count`, voice exemplars, lineage episodes, and `episode_epistemics`) so the file can be archived, emailed, or loaded independently.
+  `export_snapshot()` flattens the resolved lineage state at `at_step=50` onto a standalone `'main'` timeline in `slot_01.sqlite` (preserving original step numbers, `prior_state` trajectories, `revision_count`, voice exemplars, lineage episodes, `epistemic_states` + `epistemic_group_members`, and `step_checkpoints`) so the file can be archived, emailed, or loaded independently.
 
 ### 3.4 Non-Linear Narrative Time & Flashbacks (`is_flashback=True`)
 
@@ -578,7 +590,7 @@ engine.commit_step(
 
 When `is_flashback=True`:
 - All edges and any mutations to already-existing entities are **skipped**, so present-day moods, states, and stances are never overwritten with historical flashback values.
-- Brand-new flashback-only entities (along with their aliases), episodes, and `InformDelta` records *are* indexed normally so present-day characters can recall the flashback at Step 40.
+- Brand-new flashback-only entities (along with their aliases), episodes, and `EpistemicUpdate` records *are* indexed normally so present-day characters can recall the flashback at Step 40.
 
 ---
 
@@ -598,7 +610,7 @@ Before retrieving edges, episodes, or voice lines, `CanonArcEngine.retrieve_cont
    - `"all"`: Load all active entities (useful for CLI `inspect`).
    - `"none"`: Return an empty scene if nothing matched.
 
-### 4.2 The Two-Stage Anti-Drift Gate ([`voice.py`](../src/canonarc/voice.py))
+### 4.2 The Two-Stage Anti-Drift Gate ([`voice/`](../src/canonarc/voice))
 
 To stop LLM self-conditioning drift, `IngestionGate` filters candidate dialogue before it ever enters SQLite:
 
@@ -825,7 +837,7 @@ sequenceDiagram
     Note over App,DB: Any unhandled exception inside `with` aborts without modifying DB!
 ```
 
-### 6.2 Zero-Dependency Extractors, Normalization & Caching ([`extractors.py`](../src/canonarc/extractors.py))
+### 6.2 Zero-Dependency Extractors, Normalization & Caching ([`extractors/`](../src/canonarc/extractors))
 
 `canonarc` ships with zero-dependency HTTP extractors (using `urllib.request`) that handle `<think>` block stripping, Markdown JSON fence stripping, transient `429`/`5xx` retries, and Pydantic validation-error repair loops:
 
@@ -950,7 +962,7 @@ Emphasizes tick-based agent state, numerical affinity edges, and collective even
 Agent agent_01 (Alice): state={'energy': 80, 'morale': 'optimistic'}
 Relation [stance] agent_01 -> agent_02: {'affinity': 0.85, 'stance': 'cooperative'}
 Episodic Memory:
-  [Tick 42 | item_transfer] Alice shared her medical supplies with Bob (known_by=['agent_01', 'agent_02'])
+  [Tick 42 | item_transfer] Alice shared her medical supplies with Bob (witnesses=['agent_01', 'agent_02'])
 Past Utterance Anchors:
   agent_01: We should pool our rations before crossing the mountain pass.
 ```
@@ -1029,11 +1041,17 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
                 alias="the grey pilgrim",
                 entity_id="char_merlin",
                 kind="disguise",
-                known_to=["char_merlin", "char_arthur"],  # Mordred is fooled!
                 persona_name="The Grey Pilgrim",
             ),
         ],
         step=0,
+    )
+    # Record who can pierce Merlin's disguise (Mordred is not in the group, so Mordred is fooled!)
+    engine.record_common_knowledge(
+        step=0,
+        group_members=["char_merlin", "char_arthur"],
+        target_type="alias",
+        target_key="char_merlin:the grey pilgrim",
     )
     engine.register_entity(
         EntityRecord(
@@ -1217,14 +1235,14 @@ canonarc epistemic-diff arthur_study.sqlite char_arthur char_mordred --step 95 -
 # 4. Compare two divergent timelines
 canonarc diff arthur_study.sqlite main peaceful_council --step 95
 
-# 4. Trace Arthur's full revision trajectory across steps
+# 5. Trace Arthur's full revision trajectory across steps
 canonarc history arthur_study.sqlite char_arthur --timeline main
 
-# 5. Export the Series Bible to Markdown, JSON, or Excel-friendly CSV (with optional read-only provenance)
+# 6. Export the Series Bible to Markdown, JSON, or Excel-friendly CSV (with optional read-only provenance)
 canonarc export arthur_study.sqlite bible.md --timeline main --include-state --include-provenance
 canonarc export arthur_study.sqlite glossary.csv --step 0 --include-provenance --excel-bom
 
-# 6. Preview and sync edits from a CSV or JSON Bible back into the database (or short-circuit when unchanged)
+# 7. Preview and sync edits from a CSV or JSON Bible back into the database (or short-circuit when unchanged)
 canonarc import arthur_study.sqlite glossary.csv --step 0 --dry-run
 canonarc import arthur_study.sqlite glossary.csv --step 0 --mode upsert --if-changed
 ```
@@ -1258,18 +1276,21 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 | Subsystem | Primary Code File | Key Classes & Functions | Responsibility |
 | :--- | :--- | :--- | :--- |
 | **Data Models** | [`src/canonarc/models.py`](../src/canonarc/models.py) | `EntityRecord`, `AliasRecord`, `DirectedEdgeRecord`, `EpisodeRecord`, `EpistemicUpdate`, `ResolvedBelief`, `VoiceExemplar`, `StepDelta`, `StepContext`, `ResolvedMention` | Pydantic v2 schemas for Tiers 1–6 & Unified Epistemics |
-| **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `MemoryStore`, `CheckpointStore`, `MetadataStore`, `CausalStore`, `TimelineBranchConflictError` | 7-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, checkpoints, metadata, migrations, snapshots, deletions, rollbacks |
+| **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `MemoryStore`, `CheckpointStore`, `MetadataStore`, `CausalStore`, `TimelineBranchConflictError` | 9-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, checkpoints, metadata, migrations, snapshots, deletions, rollbacks |
 | **Embedders** | [`src/canonarc/embedders.py`](../src/canonarc/embedders.py) | `Embedder`, `OfflineNgramEmbedder`, `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `EmbedderMismatchError` | CJK-aware signed CRC32 hashing, batch vectorization, mismatch detection & migration |
 | **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `LLMVoiceQualityScorer` | Multi-script dialogue regex, Gate 1 Root-TTR, automated Gate 2 scoring & `StepTransaction.harvest_voice()`, multi-party dyadic Round-Robin retrieval |
-| **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay |
-| **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, and `rapidfuzz` inflection matching |
+| **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `LLMEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & automated episode consolidation |
+| **Observability** | [`src/canonarc/observability.py`](../src/canonarc/observability.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy`, `CoLocationObservabilityPolicy` | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
+| **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
+| **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and audits |
 | **Inflections** | [`src/canonarc/inflections.py`](../src/canonarc/inflections.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `LLMInflectionGenerator`, `generate_inflections_batch` | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
 | **LLM Extractors** | [`src/canonarc/extractors/`](../src/canonarc/extractors) | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor`, `TokenUsage`, `load_dotenv` | Zero-dep OpenAI/Gemini/DeepSeek/LM Studio clients, unified JSON completion protocol, `<think>` stripping, retry loop, SHA-256 cache, cost estimation |
 | **Lifecycle Hooks** | [`src/canonarc/hooks.py`](../src/canonarc/hooks.py) | `EngineHooks`, `BaseEngineHooks` | Observability callbacks for commit, rollback, branch, and Gate 1/2 rejections |
-| **Domain Presets** | [`src/canonarc/presets/`](../src/canonarc/presets) | `DomainPreset`, `SchemaPolicy`, `InteractiveFictionPreset`, `TranslationPreset`, `SimulationPreset` | Domain prompt formatters and policy-driven filter/boost weights |
-| **Engine Facade** | [`src/canonarc/engine/`](../src/canonarc/engine) | `CanonArcEngine`, `StepTransaction`, `TimelineSession` | Unified Tier 1–6 retrieval, POV projection, `normalize_delta`, consolidation, `contextvars` sessions |
+| **Domain Presets** | [`src/canonarc/presets/`](../src/canonarc/presets) | `DomainPreset`, `SchemaPolicy`, `TierProfile`, `InteractiveFictionPreset`, `TranslationPreset`, `SimulationPreset` | Domain prompt formatters, declarative tier profiles (`LEXICON_ONLY` / `STATE_ONLY` / `FULL`), and policy-driven filter/boost weights |
+| **Engine Facade** | [`src/canonarc/engine/`](../src/canonarc/engine) | `CanonArcEngine`, `StepTransaction`, `TimelineSession`, `StepTransactionTrace` | Unified Tier 1–6 retrieval, POV projection, `normalize_delta`, consolidation, `plan_resume`, `merge_entities`, `contextvars` sessions |
 | **Series Bible I/O** | [`src/canonarc/bible/`](../src/canonarc/bible) | `BibleBuilder`, `bootstrap_bible`, `BibleSection`, `BibleDraft`, `BibleConflict`, `BibleBootstrapReport`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed`, `BibleExportResult`, `BibleSyncReport` | Sequential LLM Series Bible bootstrapping (with disk cache, conflict logging & duplicate scan), CSV/JSON/Markdown export with optional read-only provenance, and change-aware diff/upsert/merge/replace sync |
-| **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / diff / history / export / import` | Terminal & `--json` inspection and Series Bible I/O for `.sqlite` saves |
+| **QA Audits** | [`src/canonarc/audit/`](../src/canonarc/audit) | `AuditRule`, `AuditReport`, `default_audit_rules`, `run_audit_draft`, `run_audit_step`, `run_audit_timeline`, `find_duplicate_candidates` | Pre-commit draft & timeline continuity/localization QA rules (exonym leaks, register flips, placeholders, omissions, near-duplicates) |
+| **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / epistemic-diff / diff / history / export / import / audit / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing, QA auditing, duplicate merging, and Series Bible I/O for `.sqlite` saves |
 
 ### 8.4 Hands-On Study Exercises & Next Steps
 
