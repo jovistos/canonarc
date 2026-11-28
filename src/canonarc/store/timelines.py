@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -199,6 +199,38 @@ class _TimelineStoreMixin:
             self.conn.executemany(
                 "UPDATE voice_exemplars SET embedding = ? WHERE timeline_id = ? AND exemplar_id = ?",
                 [(emb, tl, xid) for tl, xid, emb in updates],
+            )
+            return len(updates)
+
+    def list_all_epistemic_overrides_for_reembed(self) -> list[tuple[int, str]]:
+        """Returns (epistemic_id, believed_summary) for all overridden episode beliefs."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, believed_payload FROM epistemic_states "
+                "WHERE target_type = 'episode' AND believed_payload IS NOT NULL"
+            ).fetchall()
+        results: list[tuple[int, str]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["believed_payload"])
+            except (TypeError, ValueError):
+                continue
+            if (
+                isinstance(payload, dict)
+                and isinstance(payload.get("summary"), str)
+                and payload["summary"].strip()
+            ):
+                results.append((int(row["id"]), payload["summary"].strip()))
+        return results
+
+    def update_epistemic_embeddings(self, updates: Sequence[tuple[int, bytes]]) -> int:
+        """Updates believed_embedding BLOBs for (epistemic_id, emb_bytes) pairs."""
+        if not updates:
+            return 0
+        with self.transaction():
+            self.conn.executemany(
+                "UPDATE epistemic_states SET believed_embedding = ? WHERE id = ?",
+                [(emb, eid) for eid, emb in updates],
             )
             return len(updates)
 
@@ -612,54 +644,222 @@ class _TimelineStoreMixin:
             )
         return epistemic_entries, lineage_exemplars
 
+    def _collect_snapshot_watermark_revisions(
+        self,
+        timeline_id: str,
+        at_step: int,
+        epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+        active_revs: Sequence[dict[str, Any]],
+    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        """Collects historical graph_revisions needed to preserve stale epistemic watermarks."""
+        exported_steps: set[tuple[str, str, int]] = set()
+        active_subjects: set[tuple[str, str]] = set()
+        for r in active_revs:
+            key = (str(r["record_type"]), str(r["subject_key"]))
+            active_subjects.add(key)
+            exported_steps.add((key[0], key[1], int(r["valid_from_step"])))
+            if r.get("prior_payload") is not None and r.get("prior_step") is not None:
+                exported_steps.add((key[0], key[1], int(r["prior_step"])))
+
+        wm_targets: set[tuple[str, str, int]] = set()
+        for row, _ in epistemic_rows:
+            ttype = str(row["target_type"])
+            if ttype not in ("entity", "edge", "alias"):
+                continue
+            tkey = str(row["target_key"])
+            if row["as_of_step"] is not None:
+                wm_step = min(int(row["as_of_step"]), at_step)
+            elif row["believed_payload"] is None:
+                wm_step = min(int(row["step"]), at_step)
+            else:
+                continue
+            wm_targets.add((ttype, tkey, wm_step))
+
+        if not wm_targets:
+            return {}
+
+        rev_query = (
+            LINEAGE_CTE_SQL
+            + """
+        SELECT r.step, r.record_type, r.subject_key, r.relation_type,
+               r.source_id, r.target_id, r.is_tombstone, r.payload
+        FROM graph_revisions r
+        JOIN lineage l
+          ON r.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR r.step <= l.max_step)
+        WHERE r.record_type = :record_type
+          AND r.subject_key = :subject_key
+          AND r.step <= :wm_step
+        ORDER BY l.depth ASC, r.step DESC, r.revision_id DESC
+        LIMIT 1;
+        """
+        )
+
+        extra_by_subject: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
+
+        def _row_to_rev(rev_row: sqlite3.Row) -> dict[str, Any]:
+            payload_obj = json.loads(rev_row["payload"]) if rev_row["payload"] is not None else {}
+            if isinstance(payload_obj, dict):
+                payload_obj.pop("_revision_count_offset", None)
+                payload_obj.pop("_first_seen_step", None)
+            return {
+                "step": int(rev_row["step"]),
+                "record_type": str(rev_row["record_type"]),
+                "subject_key": str(rev_row["subject_key"]),
+                "relation_type": rev_row["relation_type"],
+                "source_id": rev_row["source_id"],
+                "target_id": rev_row["target_id"],
+                "is_tombstone": int(rev_row["is_tombstone"]),
+                "payload": payload_obj,
+            }
+
+        for rtype, skey, wm_step in sorted(wm_targets):
+            rev_row = self.conn.execute(
+                rev_query,
+                {
+                    "timeline_id": timeline_id,
+                    "cutoff_step": at_step,
+                    "record_type": rtype,
+                    "subject_key": skey,
+                    "wm_step": wm_step,
+                },
+            ).fetchone()
+            if not rev_row:
+                continue
+            rev_step = int(rev_row["step"])
+            if (rtype, skey, rev_step) in exported_steps:
+                continue
+            subj_bucket = extra_by_subject.setdefault((rtype, skey), {})
+            if rev_step not in subj_bucket:
+                subj_bucket[rev_step] = _row_to_rev(rev_row)
+
+            # If this subject was tombstoned by at_step (not in active_revs), also export
+            # its latest revision (tombstone) so ground truth at at_step stays tombstoned.
+            if (rtype, skey) not in active_subjects and not rev_row["is_tombstone"]:
+                latest_row = self.conn.execute(
+                    rev_query,
+                    {
+                        "timeline_id": timeline_id,
+                        "cutoff_step": at_step,
+                        "record_type": rtype,
+                        "subject_key": skey,
+                        "wm_step": at_step,
+                    },
+                ).fetchone()
+                if latest_row:
+                    latest_step = int(latest_row["step"])
+                    if latest_step not in subj_bucket:
+                        subj_bucket[latest_step] = _row_to_rev(latest_row)
+
+        return {
+            subj: [bucket[s] for s in sorted(bucket)]
+            for subj, bucket in extra_by_subject.items()
+        }
+
     @staticmethod
     def _write_snapshot_graph_revisions(
         conn: sqlite3.Connection,
         active_revs: Sequence[dict[str, Any]],
+        extra_revs_by_subject: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
     ) -> None:
         insert_sql = """
             INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
-            VALUES ('main', ?, ?, ?, ?, ?, ?, 0, ?)
+            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?)
         """
+        extra_map = extra_revs_by_subject or {}
+        active_subjects: set[tuple[str, str]] = set()
         for r in active_revs:
+            subj_key = (str(r["record_type"]), str(r["subject_key"]))
+            active_subjects.add(subj_key)
+            extras = list(extra_map.get(subj_key, ()))
             has_prior = r.get("prior_payload") is not None and r.get("prior_step") is not None
-            exported_rows = 2 if has_prior else 1
+            exported_rows = len(extras) + (2 if has_prior else 1)
             rev_offset = max(0, int(r.get("revision_count", 1)) - exported_rows)
             payload_to_export = dict(r["payload"])
             if rev_offset > 0:
                 payload_to_export["_revision_count_offset"] = rev_offset
             orig_first_seen = r.get("first_seen_step")
-            min_exported_step = (
-                min(r["valid_from_step"], r["prior_step"]) if has_prior else r["valid_from_step"]
-            )
+            candidate_steps = [int(r["valid_from_step"])]
+            if has_prior:
+                candidate_steps.append(int(r["prior_step"]))
+            candidate_steps.extend(int(ex["step"]) for ex in extras)
+            min_exported_step = min(candidate_steps)
             if orig_first_seen is not None and int(orig_first_seen) < int(min_exported_step):
                 payload_to_export["_first_seen_step"] = int(orig_first_seen)
 
-            if has_prior:
-                conn.execute(
-                    insert_sql,
+            rows_to_write: list[tuple[int, int, tuple[Any, ...]]] = []
+            for ex in extras:
+                rows_to_write.append(
                     (
-                        r["prior_step"],
+                        int(ex["step"]),
+                        0,
+                        (
+                            int(ex["step"]),
+                            ex["record_type"],
+                            ex["subject_key"],
+                            ex.get("relation_type"),
+                            ex["source_id"],
+                            ex["target_id"],
+                            int(ex["is_tombstone"]),
+                            json.dumps(ex["payload"]),
+                        ),
+                    )
+                )
+            if has_prior:
+                rows_to_write.append(
+                    (
+                        int(r["prior_step"]),
+                        1,
+                        (
+                            r["prior_step"],
+                            r["record_type"],
+                            r["subject_key"],
+                            r.get("relation_type"),
+                            r["source_id"],
+                            r["target_id"],
+                            0,
+                            json.dumps(r["prior_payload"]),
+                        ),
+                    )
+                )
+            rows_to_write.append(
+                (
+                    int(r["valid_from_step"]),
+                    2,
+                    (
+                        r["valid_from_step"],
                         r["record_type"],
                         r["subject_key"],
                         r.get("relation_type"),
                         r["source_id"],
                         r["target_id"],
-                        json.dumps(r["prior_payload"]),
+                        0,
+                        json.dumps(payload_to_export),
                     ),
                 )
-            conn.execute(
-                insert_sql,
-                (
-                    r["valid_from_step"],
-                    r["record_type"],
-                    r["subject_key"],
-                    r.get("relation_type"),
-                    r["source_id"],
-                    r["target_id"],
-                    json.dumps(payload_to_export),
-                ),
             )
+            rows_to_write.sort(key=lambda item: (item[0], item[1]))
+            for _, _, params in rows_to_write:
+                conn.execute(insert_sql, params)
+
+        # Write watermarked revisions (and their tombstones) for subjects not active at at_step
+        for subj_key, orphan_extras in extra_map.items():
+            if subj_key in active_subjects:
+                continue
+            for ex in sorted(orphan_extras, key=lambda item: int(item["step"])):
+                conn.execute(
+                    insert_sql,
+                    (
+                        int(ex["step"]),
+                        ex["record_type"],
+                        ex["subject_key"],
+                        ex.get("relation_type"),
+                        ex["source_id"],
+                        ex["target_id"],
+                        int(ex["is_tombstone"]),
+                        json.dumps(ex["payload"]),
+                    ),
+                )
 
     def export_snapshot(
         self,
@@ -685,9 +885,14 @@ class _TimelineStoreMixin:
             epistemic_rows, lineage_exemplars = self._collect_snapshot_epistemics_and_voice(
                 timeline_id, at_step
             )
+            extra_watermark_revs = self._collect_snapshot_watermark_revisions(
+                timeline_id, at_step, epistemic_rows, active_revs
+            )
 
         with export_store.conn:
-            self._write_snapshot_graph_revisions(export_store.conn, active_revs)
+            self._write_snapshot_graph_revisions(
+                export_store.conn, active_revs, extra_revs_by_subject=extra_watermark_revs
+            )
             for ep, emb_bytes in lineage_episodes:
                 export_store.conn.execute(
                     """
