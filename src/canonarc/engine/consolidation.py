@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..episodic import EpisodeConsolidator, LLMEpisodeConsolidator
 from ..extractors import JsonCompletionClient
-from ..models import EpisodeRecord
+from ..models import EpisodeRecord, EpistemicUpdate
 from ..store import TimelineBranchConflictError
 
 if TYPE_CHECKING:
@@ -49,6 +49,13 @@ def _select_consolidation_targets(
         if preserve_provenance
         else set()
     )
+    def _has_deceived_belief(ep_id: str) -> bool:
+        get_obs_fn = getattr(engine.store, "get_target_observers", None)
+        if not callable(get_obs_fn):
+            return False
+        info = get_obs_fn(timeline_id, step, "episode", ep_id)
+        return bool(info.get("has_divergent_belief"))
+
     targets = [
         ep
         for ep in candidates
@@ -56,7 +63,7 @@ def _select_consolidation_targets(
         and ep.predicate != predicate
         and (chapter_id is None or ep.chapter_id == chapter_id)
         and (not preserve_provenance or ep.episode_id not in pinned_ids)
-        and (not preserve_deceived or "deceived" not in ep.known_by.values())
+        and (not preserve_deceived or not _has_deceived_belief(ep.episode_id))
     ]
     targets.sort(key=lambda ep: (ep.step, ep.episode_id))
     return targets
@@ -141,30 +148,30 @@ def _commit_consolidated_batch(
                 seen_witnesses.add(wid)
                 witnesses.append(wid)
 
-    known_by: dict[str, Literal["direct", "told", "deceived"]] = {}
+    get_obs_fn = getattr(engine.store, "get_target_observers", None)
+    per_ep_observers: list[set[str]] = []
+    any_public = False
+    all_public = bool(targets)
+    for ep in targets:
+        if callable(get_obs_fn):
+            obs_info = get_obs_fn(timeline_id, step, "episode", ep.episode_id)
+            ep_is_pub = bool(obs_info.get("is_public"))
+            any_public = any_public or ep_is_pub
+            all_public = all_public and ep_is_pub
+            deceived_set: set[str] = set(obs_info.get("deceived_observers", ()))
+            clean_obs: set[str] = set(obs_info.get("observers", ())) - deceived_set
+            per_ep_observers.append(clean_obs)
+        else:
+            all_public = False
+            per_ep_observers.append(set(ep.participants.keys()) | set(ep.witnesses))
+
+    merged_public = all_public if epistemic_merge == "intersection" else any_public
     if epistemic_merge == "intersection":
-        per_ep_known: list[dict[str, Literal["direct", "told"]]] = []
-        for ep in targets:
-            ep_map: dict[str, Literal["direct", "told"]] = {
-                eid: mode
-                for eid, mode in ep.known_by.items()
-                if mode != "deceived"
-            }
-            per_ep_known.append(ep_map)
-        if per_ep_known:
-            common_ids = set(per_ep_known[0].keys())
-            for ep_map in per_ep_known[1:]:
-                common_ids &= set(ep_map.keys())
-            for eid in sorted(common_ids):
-                modes = {ep_map[eid] for ep_map in per_ep_known}
-                known_by[eid] = "direct" if modes == {"direct"} else "told"
+        merged_observers = (
+            set.intersection(*per_ep_observers) if per_ep_observers else set()
+        )
     else:
-        for ep in targets:
-            for eid, mode in ep.known_by.items():
-                if mode == "deceived":
-                    continue
-                if known_by.get(eid) != "direct":
-                    known_by[eid] = mode
+        merged_observers = set().union(*per_ep_observers) if per_ep_observers else set()
 
     eff_location = location_id
     if eff_location is None:
@@ -188,7 +195,6 @@ def _commit_consolidated_batch(
         summary=summary,
         participants=participants,
         witnesses=witnesses,
-        known_by=known_by,
         location_id=eff_location,
         chapter_id=eff_chapter,
         consolidated_from=[ep.episode_id for ep in targets if ep.episode_id],
@@ -196,6 +202,63 @@ def _commit_consolidated_batch(
     )
     with engine._store_transaction():
         committed = engine.index_episodes(eff_step, [summary_ep], timeline_id=timeline_id)[0]
+        # Record merged epistemic observers (beyond direct participants/witnesses already recorded by index_episodes)
+        extra_epistemics: list[EpistemicUpdate] = []
+        if merged_public:
+            extra_epistemics.append(
+                EpistemicUpdate(
+                    scope="public",
+                    target_type="episode",
+                    target_key=committed.episode_id,
+                    status="active",
+                    source="memory",
+                    as_of_step=eff_step,
+                )
+            )
+        else:
+            direct_set = set(participants.keys()) | set(witnesses)
+            if epistemic_merge == "intersection":
+                # Suppress any participant/witness who did not know all consolidated episodes
+                for excluded in sorted(direct_set - merged_observers):
+                    extra_epistemics.append(
+                        EpistemicUpdate(
+                            scope="chain",
+                            observer_chain=[excluded],
+                            target_type="episode",
+                            target_key=committed.episode_id,
+                            status="suppressed",
+                            source="memory",
+                        )
+                    )
+            extra_obs = sorted(merged_observers - direct_set)
+            if len(extra_obs) >= 2:
+                extra_epistemics.append(
+                    EpistemicUpdate(
+                        scope="group",
+                        group_members=extra_obs,
+                        target_type="episode",
+                        target_key=committed.episode_id,
+                        status="active",
+                        source="testimony",
+                        as_of_step=eff_step,
+                    )
+                )
+            elif len(extra_obs) == 1:
+                extra_epistemics.append(
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=extra_obs,
+                        target_type="episode",
+                        target_key=committed.episode_id,
+                        status="active",
+                        source="testimony",
+                        as_of_step=eff_step,
+                    )
+                )
+        if extra_epistemics:
+            engine.store.record_epistemic_updates(
+                extra_epistemics, step=eff_step, timeline_id=timeline_id
+            )
         delete_fn = getattr(engine.store, "delete_episodes", None)
         if callable(delete_fn):
             delete_fn([ep.episode_id for ep in targets], timeline_id=timeline_id)

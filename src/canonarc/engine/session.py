@@ -29,11 +29,16 @@ from ..models import (
     EntityMergeReport,
     EntityRecord,
     EpisodeRecord,
-    EpistemicMode,
+    EpistemicRepresentation,
+    EpistemicSource,
+    EpistemicStatus,
+    EpistemicUpdate,
+    ResolvedBelief,
     ResumePlan,
     StepCheckpoint,
     StepContext,
     StepDelta,
+    TargetType,
     VoiceExemplar,
 )
 from .traces import KnownEntityScope
@@ -140,7 +145,9 @@ class TimelineSession:
         top_k_voice: int | None = None,
         top_k_episodes: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        epistemic_default: Literal["closed", "open"] | None = None,
         edge_types: Sequence[str] | None = None,
         location_id: str | None = None,
         inclusive: bool = False,
@@ -159,7 +166,9 @@ class TimelineSession:
             top_k_voice=top_k_voice,
             top_k_episodes=top_k_episodes,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
+            epistemic_default=epistemic_default,
             edge_types=edge_types,
             location_id=location_id,
             inclusive=inclusive,
@@ -181,7 +190,9 @@ class TimelineSession:
         top_k_voice: int | None = None,
         top_k_episodes: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        epistemic_default: Literal["closed", "open"] | None = None,
         edge_types: Sequence[str] | None = None,
         location_id: str | None = None,
         rerun_clean: bool = True,
@@ -198,7 +209,9 @@ class TimelineSession:
             top_k_voice=top_k_voice,
             top_k_episodes=top_k_episodes,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
+            epistemic_default=epistemic_default,
             edge_types=edge_types,
             location_id=location_id,
             timeline_id=self.timeline_id,
@@ -216,21 +229,84 @@ class TimelineSession:
     def index_episodes(self, step: int, episodes: Sequence[EpisodeRecord]) -> list[EpisodeRecord]:
         return self.engine.index_episodes(step, episodes, timeline_id=self.timeline_id)
 
-    def inform_entity(
+    def record_epistemics(
+        self,
+        step: int,
+        updates: Sequence[EpistemicUpdate],
+    ) -> list[int]:
+        return self.engine.record_epistemics(step, updates, timeline_id=self.timeline_id)
+
+    def record_belief(
         self,
         step: int,
         *,
-        episode_id: str,
-        entity_id: str,
-        epistemic: EpistemicMode = "told",
-        believed_summary: str | None = None,
-    ) -> None:
-        self.engine.inform_entity(
+        observer_chain: Sequence[str],
+        target_type: TargetType,
+        target_key: str,
+        status: EpistemicStatus = "active",
+        source: EpistemicSource = "perception",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> list[int]:
+        return self.engine.record_belief(
             step,
-            episode_id=episode_id,
-            entity_id=entity_id,
-            epistemic=epistemic,
-            believed_summary=believed_summary,
+            observer_chain=observer_chain,
+            target_type=target_type,
+            target_key=target_key,
+            status=status,
+            source=source,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=metadata,
+            timeline_id=self.timeline_id,
+        )
+
+    def record_common_knowledge(
+        self,
+        step: int,
+        *,
+        group_members: Sequence[str] = (),
+        target_type: TargetType,
+        target_key: str,
+        public: bool = False,
+        status: EpistemicStatus = "active",
+        source: EpistemicSource = "perception",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> list[int]:
+        return self.engine.record_common_knowledge(
+            step,
+            group_members=group_members,
+            target_type=target_type,
+            target_key=target_key,
+            public=public,
+            status=status,
+            source=source,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=metadata,
+            timeline_id=self.timeline_id,
+        )
+
+    def resolve_pov(
+        self,
+        observer_chain: Sequence[str],
+        *,
+        at_step: int | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+        include_ground_truth: bool = False,
+    ) -> list[ResolvedBelief]:
+        return self.engine.resolve_pov(
+            observer_chain,
+            at_step=at_step,
+            epistemic_default=epistemic_default,
+            include_ground_truth=include_ground_truth,
             timeline_id=self.timeline_id,
         )
 

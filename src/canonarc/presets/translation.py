@@ -323,15 +323,15 @@ class TranslationPreset:
                 if e.kind == "character" and not e.entity_id.startswith("masked:")
             }
             for ep in ctx.episodes:
-                if ep.known_by:
-                    known_ids = sorted(ep.known_by.keys())
+                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
+                if known_ids:
                     known_labels = (
                         known_ids
                         if id_labels is None
                         else [id_labels.get(eid, eid) for eid in known_ids]
                     )
                     known_str = f" | known to: {', '.join(known_labels)}"
-                    ignorant_ids = sorted(scene_char_ids - set(ep.known_by.keys()))
+                    ignorant_ids = sorted(scene_char_ids - set(known_ids))
                     ignorant_labels = (
                         ignorant_ids
                         if id_labels is None

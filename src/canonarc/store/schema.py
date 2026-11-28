@@ -6,11 +6,13 @@ from typing import Any
 
 from ..models import EpisodeRecord
 
+SCHEMA_VERSION = 2
+
 TIMELINE_OWNED_TABLES: tuple[str, ...] = (
     "graph_revisions",
     "voice_exemplars",
     "episodes",
-    "episode_epistemics",
+    "epistemic_states",
     "step_checkpoints",
 )
 
@@ -80,21 +82,41 @@ CREATE TABLE IF NOT EXISTS episodes (
 CREATE INDEX IF NOT EXISTS idx_episodes_lookup
     ON episodes(timeline_id, step DESC);
 
-CREATE TABLE IF NOT EXISTS episode_epistemics (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    timeline_id      TEXT NOT NULL REFERENCES timelines(timeline_id),
-    step             INTEGER NOT NULL,
-    episode_id       TEXT NOT NULL,
-    entity_id        TEXT NOT NULL,
-    epistemic        TEXT NOT NULL DEFAULT 'direct', -- 'direct' | 'told' | 'deceived'
-    believed_summary TEXT
+CREATE TABLE IF NOT EXISTS epistemic_states (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    timeline_id        TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step               INTEGER NOT NULL,
+    scope              TEXT NOT NULL DEFAULT 'chain',        -- 'chain' | 'group' | 'public'
+    observer_chain     TEXT NOT NULL DEFAULT '',             -- 'bob' | 'bob>alice' (when scope='chain')
+    belief_order       INTEGER NOT NULL DEFAULT 1,           -- len(chain) for 'chain'; 0 for 'group'/'public'
+    target_type        TEXT NOT NULL,                        -- 'entity' | 'edge' | 'alias' | 'episode'
+    target_key         TEXT NOT NULL,                        -- graph_revisions.subject_key or episodes.episode_id
+    status             TEXT NOT NULL DEFAULT 'active',       -- 'active' | 'forgotten' | 'suppressed'
+    source             TEXT NOT NULL DEFAULT 'perception',   -- 'perception' | 'testimony' | 'inference' | 'memory' | 'imagination' | 'narration'
+    representation     TEXT NOT NULL DEFAULT 'explicit',     -- 'explicit' | 'implicit'
+    as_of_step         INTEGER,                              -- watermark into ground-truth history
+    believed_payload   TEXT,                                 -- optional JSON override
+    believed_embedding BLOB NOT NULL DEFAULT X'',            -- zero-leak embedding for overridden episodes
+    metadata           TEXT NOT NULL DEFAULT '{}'
 );
 
-CREATE INDEX IF NOT EXISTS idx_episode_epistemics_lookup
-    ON episode_epistemics(timeline_id, episode_id, step DESC);
+CREATE TABLE IF NOT EXISTS epistemic_group_members (
+    epistemic_id INTEGER NOT NULL REFERENCES epistemic_states(id) ON DELETE CASCADE,
+    entity_id    TEXT NOT NULL,
+    PRIMARY KEY (epistemic_id, entity_id)
+);
 
-CREATE INDEX IF NOT EXISTS idx_episode_epistemics_timeline_step
-    ON episode_epistemics(timeline_id, step DESC);
+CREATE INDEX IF NOT EXISTS idx_epistemic_lookup
+    ON epistemic_states(timeline_id, scope, observer_chain, target_type, target_key, step DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_epistemic_target
+    ON epistemic_states(timeline_id, target_type, target_key, step DESC);
+
+CREATE INDEX IF NOT EXISTS idx_epistemic_timeline_step
+    ON epistemic_states(timeline_id, step DESC);
+
+CREATE INDEX IF NOT EXISTS idx_epistemic_group_entity
+    ON epistemic_group_members(entity_id, epistemic_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
     timeline_id UNINDEXED,

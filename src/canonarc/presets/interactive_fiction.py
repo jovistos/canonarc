@@ -89,8 +89,9 @@ class InteractiveFictionPreset:
                 if e.kind == "character" and not e.entity_id.startswith("masked:")
             }
             for ep in ctx.episodes:
-                known_str = f" | known to: {', '.join(sorted(ep.known_by.keys()))}" if ep.known_by else ""
-                ignorant = sorted(scene_char_ids - set(ep.known_by.keys())) if ep.known_by else []
+                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
+                known_str = f" | known to: {', '.join(known_ids)}" if known_ids else ""
+                ignorant = sorted(scene_char_ids - set(known_ids)) if known_ids else []
                 ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
                 loc_str = f" @ {ep.location_id}" if ep.location_id else ""
                 lines.append(f"- [Step {ep.step} | {ep.predicate}{loc_str}{known_str}{ignorant_str}] {ep.summary}")

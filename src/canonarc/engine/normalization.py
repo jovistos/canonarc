@@ -104,9 +104,9 @@ def build_extraction_messages_impl(
     props = raw_schema.get("properties", {})
     defs = raw_schema.get("$defs", {})
     if not policy.has_tier(6):
-        for k in ("episodes", "inform", "is_flashback", "story_time", "chapter_id", "scene_id"):
+        for k in ("episodes", "epistemic_updates", "is_flashback", "story_time", "chapter_id", "scene_id"):
             props.pop(k, None)
-        for d in ("EpisodeRecord", "InformDelta"):
+        for d in ("EpisodeRecord", "EpistemicUpdate"):
             defs.pop(d, None)
     if not policy.has_tier(2):
         props.pop("edges", None)
@@ -152,7 +152,7 @@ def build_extraction_messages_impl(
         user_parts.append(roster_header)
         user_parts.append(roster_body)
     if episode_lines:
-        user_parts.append("### Recent Episode IDs (for caused_by_episode_id or InformDelta):")
+        user_parts.append("### Recent Episode IDs (for caused_by_episode_id or EpistemicUpdate):")
         user_parts.append("\n".join(episode_lines))
     has_halo = bool(prev_text.strip() or next_text.strip())
     if prev_text.strip():
@@ -241,8 +241,6 @@ def _normalize_episodes(
             "episode_id": new_id,
             "participants": {_norm_id(k): v for k, v in ep.participants.items()},
             "witnesses": [_norm_id(w) for w in ep.witnesses],
-            "known_by": {_norm_id(k): v for k, v in ep.known_by.items()},
-            "believed_summaries": {_norm_id(k): v for k, v in ep.believed_summaries.items()},
             "location_id": _norm_id(ep.location_id) if ep.location_id else None,
         }
         if step is not None:
@@ -363,21 +361,38 @@ def normalize_delta_impl(
         )
         for rd in delta.edges
     ]
-    norm_inform = [
-        inf.model_copy(
+    def _norm_target_key(target_type: str, target_key: str) -> str:
+        if target_type == "episode":
+            return ep_id_map.get(target_key, target_key)
+        if target_type == "entity":
+            return _norm_id(target_key)
+        if target_type == "alias" and ":" in target_key:
+            ent_part, alias_part = target_key.split(":", 1)
+            return f"{_norm_id(ent_part)}:{alias_part.strip().lower()}"
+        if target_type == "edge" and "->" in target_key:
+            left, tgt = target_key.rsplit("->", 1)
+            if ":" in left:
+                src, rel = left.split(":", 1)
+                return f"{_norm_id(src)}:{rel}->{_norm_id(tgt)}"
+            return f"{_norm_id(left)}->{_norm_id(tgt)}"
+        return target_key
+
+    norm_epistemics = [
+        upd.model_copy(
             update={
-                "entity_id": _norm_id(inf.entity_id),
-                "episode_id": ep_id_map.get(inf.episode_id, inf.episode_id),
+                "observer_chain": [_norm_id(c) for c in upd.observer_chain],
+                "group_members": [_norm_id(m) for m in upd.group_members],
+                "target_key": _norm_target_key(upd.target_type, upd.target_key),
             }
         )
-        for inf in delta.inform
+        for upd in delta.epistemic_updates
     ]
 
     return StepDelta(
         entities=norm_entities,
         edges=norm_edges,
         episodes=norm_episodes,
-        inform=norm_inform,
+        epistemic_updates=norm_epistemics,
         is_flashback=delta.is_flashback,
         story_time=delta.story_time,
         chapter_id=delta.chapter_id,

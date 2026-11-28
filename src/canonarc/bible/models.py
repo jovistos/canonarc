@@ -230,12 +230,11 @@ def _edge_key(source_id: str, target_id: str, relation_type: str) -> str:
     return f"{source_id}:{relation_type}->{target_id}"
 
 
-def _alias_signature(a: AliasRecord) -> tuple[str, str, str | None, tuple[str, ...] | None, str | None]:
+def _alias_signature(a: AliasRecord) -> tuple[str, str, str | None, str | None]:
     return (
         a.alias.strip().lower(),
         a.kind,
         a.lang.strip().lower() if a.lang else None,
-        tuple(sorted(a.known_to)) if a.known_to is not None else None,
         a.persona_name,
     )
 

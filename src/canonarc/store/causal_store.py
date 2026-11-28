@@ -10,9 +10,10 @@ from typing import Self
 
 from .checkpoints import _CheckpointStoreMixin
 from .episodes import _EpisodeStoreMixin
+from .epistemics import _EpistemicStoreMixin
 from .graph import _GraphStoreMixin
 from .migrations import _MigrationStoreMixin
-from .schema import SCHEMA_SQL
+from .schema import SCHEMA_SQL, SCHEMA_VERSION
 from .timelines import _TimelineStoreMixin
 
 
@@ -20,6 +21,7 @@ class CausalStore(
     _TimelineStoreMixin,
     _CheckpointStoreMixin,
     _GraphStoreMixin,
+    _EpistemicStoreMixin,
     _MigrationStoreMixin,
     _EpisodeStoreMixin,
 ):
@@ -60,13 +62,10 @@ class CausalStore(
             self.conn.execute("PRAGMA busy_timeout = 5000;")
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
-            # Safe migration for existing DBs lacking believed_summary column
-            cols = {
-                row["name"]
-                for row in self.conn.execute("PRAGMA table_info(episode_epistemics)").fetchall()
-            }
-            if "believed_summary" not in cols:
-                self.conn.execute("ALTER TABLE episode_epistemics ADD COLUMN believed_summary TEXT")
+            self.conn.execute(
+                "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
             # Backfill FTS5 index for legacy databases created before episodes_fts existed
             if not self.conn.execute("SELECT 1 FROM episodes_fts LIMIT 1").fetchone():
                 self.conn.execute(

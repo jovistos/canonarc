@@ -35,7 +35,8 @@ class SimulationPreset:
         if ctx.episodes:
             lines.append("Episodic Memory:")
             for ep in ctx.episodes:
-                lines.append(f"  [Tick {ep.step} | {ep.predicate}] {ep.summary} (known_by={list(ep.known_by.keys())})")
+                observers = sorted(set(ep.participants.keys()) | set(ep.witnesses))
+                lines.append(f"  [Tick {ep.step} | {ep.predicate}] {ep.summary} (witnesses={observers})")
         if ctx.voice_exemplars:
             lines.append("Past Utterance Anchors:")
             for ex in ctx.voice_exemplars:

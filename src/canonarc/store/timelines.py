@@ -44,6 +44,7 @@ class _TimelineStoreMixin:
             episode_ids: Sequence[str] | None = None,
             limit: int | None = None,
             pov_entity_ids: Sequence[str] | None = None,
+            pov_chain: Sequence[str] | None = None,
             pov_mode: Literal["any", "all"] = "any",
             cue_entity_ids: Sequence[str] | None = None,
             pinned_episode_ids: Sequence[str] | None = None,
@@ -521,36 +522,53 @@ class _TimelineStoreMixin:
         self,
         timeline_id: str,
         at_step: int,
-    ) -> tuple[list[sqlite3.Row], list[tuple[VoiceExemplar, bytes]]]:
+    ) -> tuple[list[tuple[sqlite3.Row, list[str]]], list[tuple[VoiceExemplar, bytes]]]:
         epistemic_query = (
             LINEAGE_CTE_SQL
-            + """,
-        ranked_epistemics AS (
-            SELECT
-                ep.step,
-                ep.episode_id,
-                ep.entity_id,
-                ep.epistemic,
-                ep.believed_summary,
-                ep.id,
-                ROW_NUMBER() OVER (
-                    PARTITION BY ep.episode_id, ep.entity_id, ep.step
-                    ORDER BY l.depth ASC, ep.id DESC
-                ) AS rn
-            FROM episode_epistemics ep
-            JOIN lineage l
-              ON ep.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR ep.step <= l.max_step)
-        )
-        SELECT step, episode_id, entity_id, epistemic, believed_summary
-        FROM ranked_epistemics
-        WHERE rn = 1
-        ORDER BY step ASC, id ASC;
+            + """
+        SELECT
+            es.id,
+            es.step,
+            es.scope,
+            es.observer_chain,
+            es.belief_order,
+            es.target_type,
+            es.target_key,
+            es.status,
+            es.source,
+            es.representation,
+            es.as_of_step,
+            es.believed_payload,
+            es.believed_embedding,
+            es.metadata,
+            l.depth
+        FROM epistemic_states es
+        JOIN lineage l
+          ON es.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR es.step <= l.max_step)
+        ORDER BY es.step ASC, l.depth DESC, es.id ASC;
         """
         )
         epistemic_rows = self.conn.execute(
             epistemic_query, {"timeline_id": timeline_id, "cutoff_step": at_step}
         ).fetchall()
+
+        group_ids = [int(r["id"]) for r in epistemic_rows if r["scope"] == "group"]
+        group_members_map: dict[int, list[str]] = {}
+        if group_ids:
+            placeholders = ",".join("?" for _ in group_ids)
+            gm_rows = self.conn.execute(
+                f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
+                group_ids,
+            ).fetchall()
+            for gmr in gm_rows:
+                group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
+                    str(gmr["entity_id"])
+                )
+
+        epistemic_entries = [
+            (row, group_members_map.get(int(row["id"]), [])) for row in epistemic_rows
+        ]
 
         voice_query = (
             LINEAGE_CTE_SQL
@@ -592,7 +610,7 @@ class _TimelineStoreMixin:
                     bytes(row["embedding"]),
                 )
             )
-        return epistemic_rows, lineage_exemplars
+        return epistemic_entries, lineage_exemplars
 
     @staticmethod
     def _write_snapshot_graph_revisions(
@@ -690,20 +708,38 @@ class _TimelineStoreMixin:
                         emb_bytes,
                     ),
                 )
-            for row in epistemic_rows:
-                export_store.conn.execute(
+            for row, members in epistemic_rows:
+                cur = export_store.conn.execute(
                     """
-                    INSERT INTO episode_epistemics (timeline_id, step, episode_id, entity_id, epistemic, believed_summary)
-                    VALUES ('main', ?, ?, ?, ?, ?)
+                    INSERT INTO epistemic_states (
+                        timeline_id, step, scope, observer_chain, belief_order,
+                        target_type, target_key, status, source, representation,
+                        as_of_step, believed_payload, believed_embedding, metadata
+                    )
+                    VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["step"],
-                        row["episode_id"],
-                        row["entity_id"],
-                        row["epistemic"],
-                        row["believed_summary"],
+                        row["scope"],
+                        row["observer_chain"],
+                        row["belief_order"],
+                        row["target_type"],
+                        row["target_key"],
+                        row["status"],
+                        row["source"],
+                        row["representation"],
+                        row["as_of_step"],
+                        row["believed_payload"],
+                        row["believed_embedding"],
+                        row["metadata"],
                     ),
                 )
+                new_id = int(cur.lastrowid or 0)
+                if members:
+                    export_store.conn.executemany(
+                        "INSERT OR IGNORE INTO epistemic_group_members (epistemic_id, entity_id) VALUES (?, ?)",
+                        [(new_id, m) for m in members],
+                    )
             if lineage_exemplars:
                 export_store.insert_voice_exemplars(lineage_exemplars, timeline_id="main")
             for cp in lineage_checkpoints:

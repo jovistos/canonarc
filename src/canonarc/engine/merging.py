@@ -50,23 +50,6 @@ def _is_empty_val(val: Any) -> bool:
     return val is None or (isinstance(val, str) and not val.strip())
 
 
-def _remap_known_to(
-    known_to: list[str] | None,
-    dup_id: str,
-    canon_id: str,
-) -> list[str] | None:
-    if known_to is None:
-        return None
-    out: list[str] = []
-    seen: set[str] = set()
-    for eid in known_to:
-        mapped = canon_id if eid == dup_id else eid
-        if mapped not in seen:
-            seen.add(mapped)
-            out.append(mapped)
-    return out
-
-
 def _validate_merge_args(
     duplicate_id: str,
     canonical_id: str,
@@ -118,7 +101,6 @@ def _plan_alias_migration(
                 update={
                     "alias": clean,
                     "entity_id": canon_id,
-                    "known_to": _remap_known_to(rec.known_to, dup_id, canon_id),
                 }
             )
         )
@@ -156,15 +138,6 @@ def _plan_alias_migration(
         _queue_alias(dup_alias, allow_canonical=dup_alias.lang is not None)
 
     other_alias_updates: dict[str, list[AliasRecord]] = {}
-    for a in active_aliases:
-        if a.entity_id in (dup_id, canon_id):
-            continue
-        if a.known_to and dup_id in a.known_to:
-            other_alias_updates.setdefault(a.entity_id, []).append(
-                a.model_copy(
-                    update={"known_to": _remap_known_to(a.known_to, dup_id, canon_id)}
-                )
-            )
 
     return _AliasMigrationPlan(
         aliases_to_add=aliases_to_add,

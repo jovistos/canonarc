@@ -71,7 +71,9 @@ class EpisodeRanker(Protocol):
         scene_entity_ids: set[str],
         pinned_episode_ids: set[str] | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        episode_beliefs: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
         policy: EpisodicScoringPolicy = DEFAULT_EPISODIC_POLICY,
         top_k: int = 5,
     ) -> list[EpisodeRecord]: ...
@@ -79,7 +81,7 @@ class EpisodeRanker(Protocol):
 
 class DefaultEpisodeRanker:
     """Hybrid 4-signal Tier 6 episodic memory scorer:
-    1. Epistemic POV filtering (direct / told / deceived awareness)
+    1. Epistemic POV filtering & zero-leak believed_embedding override
     2. Causal provenance pinning (why an active entity/edge is in its current state)
     3. Entity / Location / Artifact cue overlap (with dyadic co-occurrence boost)
     4. Semantic cue similarity (deceived-POV aware) + Salience-modulated recency decay
@@ -97,7 +99,9 @@ class DefaultEpisodeRanker:
         scene_entity_ids: set[str],
         pinned_episode_ids: set[str] | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        episode_beliefs: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
         policy: EpisodicScoringPolicy = DEFAULT_EPISODIC_POLICY,
         top_k: int = 5,
     ) -> list[EpisodeRecord]:
@@ -107,40 +111,40 @@ class DefaultEpisodeRanker:
         q_vec = self.embedder.embed_text(query_text) if query_text else None
         q_norm = float(np.linalg.norm(q_vec)) if q_vec is not None else 0.0
         pinned = pinned_episode_ids or set()
-        pov_set = set(pov_entity_ids) if pov_entity_ids else set()
+        has_pov = bool(pov_chain or pov_entity_ids)
 
         scored: list[tuple[float, int, EpisodeRecord]] = []
 
         for ep, emb_bytes in candidates:
-            # 1. Hard Epistemic POV filter (prevent metagaming)
-            if pov_set:
-                known_entities = set(ep.known_by.keys())
-                if pov_mode == "all":
-                    if not pov_set.issubset(known_entities):
-                        continue
-                else:
-                    if not (pov_set & known_entities):
-                        continue
-
-            # Resolve POV-projected summary before semantic scoring so deceived observers
-            # match against their believed_summary rather than the hidden ground truth.
             effective_summary = ep.summary
+            effective_emb_bytes = emb_bytes
             is_deceived_view = False
-            if pov_set:
-                matched_povs = sorted(pid for pid in pov_set if pid in ep.known_by)
-                if matched_povs and all(
-                    ep.known_by[pid] == "deceived" and pid in ep.believed_summaries
-                    for pid in matched_povs
-                ):
-                    believed_vals = {ep.believed_summaries[pid] for pid in matched_povs}
-                    if pov_mode == "all" and len(believed_vals) > 1:
+
+            # 1. Hard Epistemic POV filter & believed_payload / believed_embedding projection
+            if has_pov and episode_beliefs is not None:
+                matched_beliefs = episode_beliefs.get(ep.episode_id, ())
+                if not matched_beliefs:
+                    continue
+
+                overridden = [
+                    b
+                    for b in matched_beliefs
+                    if isinstance(b.get("believed_payload"), Mapping)
+                    and isinstance(b["believed_payload"].get("summary"), str)
+                ]
+                if len(overridden) == len(matched_beliefs):
+                    believed_summaries = {
+                        str(b["believed_payload"]["summary"]) for b in overridden
+                    }
+                    if pov_mode == "all" and len(believed_summaries) > 1:
                         continue
-                    effective_summary = ep.believed_summaries[matched_povs[0]]
+                    chosen = overridden[0]
+                    effective_summary = str(chosen["believed_payload"]["summary"])
+                    raw_b_emb = chosen.get("believed_embedding", b"")
+                    effective_emb_bytes = bytes(raw_b_emb) if raw_b_emb else b""
                     is_deceived_view = True
-                elif pov_mode == "all" and any(
-                    ep.known_by[pid] == "deceived" for pid in matched_povs
-                ):
-                    # Mixed deceived + direct/told POVs do not share ground-truth common ground
+                elif pov_mode == "all" and overridden:
+                    # Mixed deceived + truthful POVs do not share ground-truth common ground
                     continue
 
             # 2. Causal provenance pin
@@ -160,15 +164,14 @@ class DefaultEpisodeRanker:
 
             location_bonus = (
                 policy.location_bonus
-                if (ep.location_id and ep.location_id in scene_entity_ids)
+                if (not is_deceived_view and ep.location_id and ep.location_id in scene_entity_ids)
                 else 0.0
             )
 
-            # 4. Semantic cue similarity
+            # 4. Semantic cue similarity (0% secret vector leakage on overridden episodes)
             if q_vec is not None and q_norm > 1e-6:
-                emb_for_sim = b"" if effective_summary != ep.summary else emb_bytes
                 sim = cosine_similarity(
-                    self.embedder, q_vec, q_norm, emb_for_sim, effective_summary
+                    self.embedder, q_vec, q_norm, effective_emb_bytes, effective_summary
                 )
                 semantic_score = policy.semantic_weight * max(0.0, sim)
             else:
