@@ -5,8 +5,10 @@ from typing import Any, Literal
 
 from ..models import (
     AliasRecord,
+    BeliefGap,
     DirectedEdgeRecord,
     EntityRecord,
+    EpistemicDiffReport,
     EpistemicRepresentation,
     EpistemicScope,
     EpistemicSource,
@@ -351,6 +353,131 @@ def resolve_pov(
 
     resolved.sort(key=lambda b: (b.target_type, b.target_key))
     return resolved
+
+
+def _classify_gap_kind(
+    ba: ResolvedBelief | None,
+    bb: ResolvedBelief | None,
+    *,
+    perspective: Literal["subjective", "omniscient"],
+) -> Literal["missing", "stale", "deceived", "false", "divergent"]:
+    if ba is None or bb is None:
+        return "missing"
+
+    if perspective == "omniscient":
+        statuses = (ba.truth_status, bb.truth_status)
+        if "deceived" in statuses:
+            return "deceived"
+        if "false" in statuses:
+            return "false"
+        if "stale" in statuses:
+            return "stale"
+        return "divergent"
+
+    # Subjective (anti-metagaming): classify strictly from A's 1st-order belief (ba)
+    # vs. A's 2nd-order belief about B (bb), never consulting omniscient ground truth.
+    if bb.as_of_step is None:
+        if bb.source == "testimony":
+            return "deceived"
+        if bb.source == "inference":
+            return "false"
+    if (
+        bb.as_of_step is not None
+        and ba.as_of_step is not None
+        and bb.as_of_step < ba.as_of_step
+    ):
+        return "stale"
+    if bb.formed_at_step < ba.formed_at_step and bb.source in ("perception", "memory"):
+        return "stale"
+    if bb.source == "testimony":
+        return "deceived"
+    if bb.source == "inference":
+        return "false"
+    return "divergent"
+
+
+def epistemic_diff(
+    store: MemoryStore,
+    timeline_id: str,
+    cutoff_step: int,
+    observer_a: str,
+    observer_b: str,
+    *,
+    perspective: Literal["subjective", "omniscient"] = "subjective",
+    target_types: Sequence[TargetType] | None = None,
+    epistemic_default: Literal["closed", "open"] = "open",
+) -> EpistemicDiffReport:
+    """Compares epistemic states between observer_a and observer_b at cutoff_step.
+
+    - ``perspective="subjective"`` (anti-metagaming): compares ``resolve_pov([observer_a])``
+      against ``resolve_pov([observer_a, observer_b])`` without leaking omniscient ground truth.
+    - ``perspective="omniscient"``: compares ``resolve_pov([observer_a])`` against
+      ``resolve_pov([observer_b])`` with ground truth attached.
+    """
+    include_gt = perspective == "omniscient"
+    beliefs_a_list = resolve_pov(
+        store,
+        timeline_id,
+        cutoff_step,
+        [observer_a],
+        epistemic_default=epistemic_default,
+        include_ground_truth=include_gt,
+    )
+    chain_b = [observer_a, observer_b] if perspective == "subjective" else [observer_b]
+    beliefs_b_list = resolve_pov(
+        store,
+        timeline_id,
+        cutoff_step,
+        chain_b,
+        epistemic_default=epistemic_default,
+        include_ground_truth=include_gt,
+    )
+
+    allowed_types: set[TargetType] | None = set(target_types) if target_types is not None else None
+
+    map_a: dict[tuple[TargetType, str], ResolvedBelief] = {}
+    for b in beliefs_a_list:
+        if allowed_types is None or b.target_type in allowed_types:
+            map_a[(b.target_type, b.target_key)] = b
+
+    map_b: dict[tuple[TargetType, str], ResolvedBelief] = {}
+    for b in beliefs_b_list:
+        if allowed_types is None or b.target_type in allowed_types:
+            map_b[(b.target_type, b.target_key)] = b
+
+    all_keys = sorted(set(map_a.keys()) | set(map_b.keys()))
+    gaps: list[BeliefGap] = []
+    for ttype, tkey in all_keys:
+        ba = map_a.get((ttype, tkey))
+        bb = map_b.get((ttype, tkey))
+        if ba is not None and bb is not None and ba.believed_value == bb.believed_value:
+            continue
+        gap_kind = _classify_gap_kind(ba, bb, perspective=perspective)
+        gt_val: dict[str, Any] | str | None = None
+        if include_gt:
+            if ba is not None and ba.ground_truth_value is not None:
+                gt_val = ba.ground_truth_value
+            elif bb is not None and bb.ground_truth_value is not None:
+                gt_val = bb.ground_truth_value
+        gaps.append(
+            BeliefGap(
+                target_type=ttype,
+                target_key=tkey,
+                gap_kind=gap_kind,
+                observer_a_belief=ba,
+                observer_b_belief=bb,
+                ground_truth_value=gt_val,
+            )
+        )
+
+    return EpistemicDiffReport(
+        timeline_id=timeline_id,
+        step=cutoff_step,
+        observer_a=observer_a,
+        observer_b=observer_b,
+        perspective=perspective,
+        gaps=gaps,
+    )
 
 
 def resolve_epistemic_disguises(

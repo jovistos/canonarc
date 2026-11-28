@@ -130,6 +130,11 @@ from .models import (
     VoiceExemplar,
     VoiceHarvestTrace,
 )
+from .observability import (
+    CoLocationObservabilityPolicy,
+    ExplicitWitnessPolicy,
+    ObservabilityPolicy,
+)
 from .presets import (
     ALL_TIERS,
     DEFAULT_SCHEMA_POLICY,
@@ -215,6 +220,7 @@ __all__ = [
     "CanonArcEngine",
     "CausalStore",
     "CheckpointStore",
+    "CoLocationObservabilityPolicy",
     "ConsolidationSummary",
     "DefaultEpisodeRanker",
     "DefaultLexicalResolver",
@@ -243,6 +249,7 @@ __all__ = [
     "EpistemicUpdate",
     "EpisodicScoringPolicy",
     "ExonymLeakRule",
+    "ExplicitWitnessPolicy",
     "HeuristicEpisodeConsolidator",
     "HeuristicVoiceQualityScorer",
     "InflectionGenerator",
@@ -258,6 +265,7 @@ __all__ = [
     "MentionResolver",
     "MetadataStore",
     "NearDuplicateEntityRule",
+    "ObservabilityPolicy",
     "OfflineNgramEmbedder",
     "OllamaEmbedder",
     "OmissionGuardRule",

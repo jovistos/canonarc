@@ -61,6 +61,7 @@ from ..models import (
     EntityMergeReport,
     EntityRecord,
     EpisodeRecord,
+    EpistemicDiffReport,
     EpistemicRepresentation,
     EpistemicSource,
     EpistemicStatus,
@@ -75,6 +76,7 @@ from ..models import (
     TimelineInfo,
     VoiceExemplar,
 )
+from ..observability import ExplicitWitnessPolicy, ObservabilityPolicy
 from ..presets import (
     DEFAULT_SCHEMA_POLICY,
     DomainPreset,
@@ -106,6 +108,7 @@ from .embeddings import (
     record_embedder_metadata_impl,
     reindex_embeddings_impl,
 )
+from .epistemics import epistemic_diff as _epistemic_diff
 from .epistemics import resolve_pov as _resolve_pov
 from .harvesting import (
     extract_dialogue_candidates_with_delta,
@@ -159,11 +162,15 @@ class CanonArcEngine:
         audit_rules: Sequence[AuditRule] | None = None,
         on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn",
         epistemic_default: Literal["closed", "open"] = "open",
+        observability_policy: ObservabilityPolicy | None = None,
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
     ) -> None:
         self.store: MemoryStore = store if store is not None else CausalStore(db_path)
         self.epistemic_default: Literal["closed", "open"] = epistemic_default
+        self.observability_policy: ObservabilityPolicy = (
+            observability_policy if observability_policy is not None else ExplicitWitnessPolicy()
+        )
         self._default_timeline = timeline_id
         self._timeline_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
             f"canonarc_timeline_{id(self)}", default=None
@@ -787,6 +794,38 @@ class CanonArcEngine:
             observer_chain,
             epistemic_default=eff_default,
             include_ground_truth=include_ground_truth,
+        )
+
+    def epistemic_diff(
+        self,
+        observer_a: str,
+        observer_b: str,
+        *,
+        at_step: int | None = None,
+        perspective: Literal["subjective", "omniscient"] = "subjective",
+        target_types: Sequence[TargetType] | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+        timeline_id: str | None = None,
+    ) -> EpistemicDiffReport:
+        """Compares epistemic beliefs between observer_a and observer_b at at_step."""
+        tl = timeline_id or self.active_timeline
+        if at_step is None:
+            tl_info = self.store.get_timeline(tl)
+            eff_step = tl_info.head_step if tl_info is not None else 0
+        else:
+            eff_step = at_step
+        eff_default = (
+            epistemic_default if epistemic_default is not None else self.epistemic_default
+        )
+        return _epistemic_diff(
+            self.store,
+            tl,
+            eff_step,
+            observer_a,
+            observer_b,
+            perspective=perspective,
+            target_types=target_types,
+            epistemic_default=eff_default,
         )
 
     def query_episodes(

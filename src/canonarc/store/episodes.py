@@ -52,6 +52,7 @@ class _EpisodeStoreMixin:
         episodes: Sequence[tuple[EpisodeRecord, bytes]],
         *,
         timeline_id: str = "main",
+        auto_witness_epistemics: bool = True,
     ) -> None:
         for ep, emb_bytes in episodes:
             ep_id = ep.episode_id or f"ep_{ep.step}_{uuid.uuid4().hex[:8]}"
@@ -75,6 +76,8 @@ class _EpisodeStoreMixin:
                     emb_bytes,
                 ),
             )
+            if not auto_witness_epistemics:
+                continue
             direct_witnesses = sorted(
                 {eid for eid in (*ep.participants.keys(), *ep.witnesses) if eid}
             )

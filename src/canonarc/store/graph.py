@@ -35,6 +35,7 @@ class _GraphStoreMixin:
             episodes: Sequence[tuple[EpisodeRecord, bytes]],
             *,
             timeline_id: str = "main",
+            auto_witness_epistemics: bool = True,
         ) -> None: ...
         def _insert_epistemic_updates_in_tx(
             self,
@@ -544,6 +545,7 @@ class _GraphStoreMixin:
         timeline_id: str = "main",
         episode_embeddings: dict[str, bytes] | None = None,
         epistemic_embeddings: Mapping[int, bytes] | None = None,
+        auto_witness_epistemics: bool = True,
     ) -> list[EpisodeRecord]:
         """Applies StepDelta by resolving current active state and writing complete materialized revisions."""
         committed_episodes: list[EpisodeRecord] = []
@@ -561,7 +563,11 @@ class _GraphStoreMixin:
                     )
                     to_insert.append((item, emb))
                     committed_episodes.append(item)
-                self._insert_episodes_in_tx(to_insert, timeline_id=timeline_id)
+                self._insert_episodes_in_tx(
+                    to_insert,
+                    timeline_id=timeline_id,
+                    auto_witness_epistemics=auto_witness_epistemics,
+                )
 
             if delta.epistemic_updates:
                 self._insert_epistemic_updates_in_tx(

@@ -29,6 +29,7 @@ from ..models import (
     EntityMergeReport,
     EntityRecord,
     EpisodeRecord,
+    EpistemicDiffReport,
     EpistemicRepresentation,
     EpistemicSource,
     EpistemicStatus,
@@ -307,6 +308,26 @@ class TimelineSession:
             at_step=at_step,
             epistemic_default=epistemic_default,
             include_ground_truth=include_ground_truth,
+            timeline_id=self.timeline_id,
+        )
+
+    def epistemic_diff(
+        self,
+        observer_a: str,
+        observer_b: str,
+        *,
+        at_step: int | None = None,
+        perspective: Literal["subjective", "omniscient"] = "subjective",
+        target_types: Sequence[TargetType] | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+    ) -> EpistemicDiffReport:
+        return self.engine.epistemic_diff(
+            observer_a,
+            observer_b,
+            at_step=at_step,
+            perspective=perspective,
+            target_types=target_types,
+            epistemic_default=epistemic_default,
             timeline_id=self.timeline_id,
         )
 

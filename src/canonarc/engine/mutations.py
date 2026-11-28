@@ -5,7 +5,17 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..embedders import embed_texts_batch
-from ..models import EntityDelta, EpisodeRecord, EpistemicUpdate, StepDelta, VoiceExemplar
+from ..models import (
+    DirectedEdgeRecord,
+    EntityDelta,
+    EntityRecord,
+    EpisodeRecord,
+    EpistemicUpdate,
+    StepDelta,
+    VoiceExemplar,
+)
+from ..observability import ExplicitWitnessPolicy
+from ..store.protocols import fetch_active_graph_state
 from .traces import _ACTIVE_COMMIT_EPISODES
 
 if TYPE_CHECKING:
@@ -125,21 +135,40 @@ def apply_delta_impl(
         delta_updates["edges"] = []
 
     delta_to_apply = delta.model_copy(update=delta_updates) if delta_updates else delta
-    epistemic_embeddings = embed_epistemic_updates(engine, delta_to_apply.epistemic_updates)
-    if epistemic_embeddings:
-        return engine.store.apply_delta(
-            step,
-            delta_to_apply,
-            timeline_id=tl,
-            episode_embeddings=ep_embeddings,
-            epistemic_embeddings=epistemic_embeddings,
+
+    obs_policy = engine.observability_policy
+    active_entities: Sequence[EntityRecord] = ()
+    active_edges: Sequence[DirectedEdgeRecord] = ()
+    if type(obs_policy) is not ExplicitWitnessPolicy:
+        active_entities, _, active_edges = fetch_active_graph_state(
+            engine.store, tl, step, include_edges=has_edges
         )
-    return engine.store.apply_delta(
-        step,
-        delta_to_apply,
-        timeline_id=tl,
-        episode_embeddings=ep_embeddings,
+    derived_epistemics = obs_policy.derive_epistemics(
+        step=step,
+        delta=delta_to_apply,
+        active_entities=active_entities,
+        active_edges=active_edges,
     )
+    if not has_episodes:
+        derived_epistemics = [u for u in derived_epistemics if u.target_type != "episode"]
+    if derived_epistemics != delta_to_apply.epistemic_updates:
+        delta_to_apply = delta_to_apply.model_copy(
+            update={"epistemic_updates": derived_epistemics}
+        )
+
+    epistemic_embeddings = embed_epistemic_updates(engine, delta_to_apply.epistemic_updates)
+    apply_kwargs: dict[str, Any] = {
+        "timeline_id": tl,
+        "episode_embeddings": ep_embeddings,
+        "auto_witness_epistemics": False,
+    }
+    if epistemic_embeddings:
+        apply_kwargs["epistemic_embeddings"] = epistemic_embeddings
+    try:
+        return engine.store.apply_delta(step, delta_to_apply, **apply_kwargs)
+    except TypeError:
+        apply_kwargs.pop("auto_witness_epistemics", None)
+        return engine.store.apply_delta(step, delta_to_apply, **apply_kwargs)
 
 
 def index_episodes_impl(
