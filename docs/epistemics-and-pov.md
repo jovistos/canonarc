@@ -259,3 +259,79 @@ When `pov_chain` or `pov_entity_ids` is active, `retrieve_context()` enforces fo
 - **Multiple 1st-Order Observers (`pov_entity_ids=["char_arthur", "char_lancelot"]`):**
   - **`pov_mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it.
   - **`pov_mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value).
+
+---
+
+## 7. Epistemic Diff & Introspection (`epistemic_diff`)
+
+Use `engine.epistemic_diff(observer_a, observer_b, *, at_step=..., perspective=...) -> EpistemicDiffReport` (also available on `TimelineSession` and via CLI) to detect knowledge gaps and communication needs between two agents:
+
+- **`perspective="subjective"` *(default — anti-metagaming)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_a, observer_b])`. Returns only the discrepancies `observer_a` *believes* exist between itself and `observer_b`, with `ground_truth_value=None`. If `observer_a` is unaware that `observer_b` secretly moved an object, `epistemic_diff(observer_a, observer_b, perspective="subjective")` reports **zero gaps**.
+- **`perspective="omniscient"` *(evaluation / GM debugging)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_b])` and attaches `ground_truth_value` to every `BeliefGap`.
+
+Each `BeliefGap` classifies the discrepancy as `"missing"`, `"stale"`, `"deceived"`, `"false"`, or `"divergent"`.
+
+```python
+# Anne knows the marble moved to the box (step 2), and knows Sally still thinks it is in the basket (step 1)
+anne_diff = engine.epistemic_diff("char_anne", "char_sally", at_step=2, perspective="subjective")
+assert anne_diff.gaps[0].target_key == "item_marble"
+assert anne_diff.gaps[0].gap_kind == "stale"
+assert anne_diff.gaps[0].ground_truth_value is None  # no ground-truth leakage
+
+# Sally does NOT metagame Anne's secret move
+sally_diff = engine.epistemic_diff("char_sally", "char_anne", at_step=2, perspective="subjective")
+assert sally_diff.gaps == []
+
+# Omniscient evaluation view exposes the ground truth gap
+omni_diff = engine.epistemic_diff("char_sally", "char_anne", at_step=2, perspective="omniscient")
+assert omni_diff.gaps[0].ground_truth_value == {"location": "box"}
+```
+
+**CLI Inspection & Diff:**
+
+```bash
+# Inspect higher-order POV world state (what char_anne believes char_sally knows)
+canonarc inspect world.sqlite --pov-chain char_anne>char_sally --step 4 --epistemic-default closed
+
+# Compare subjective (anti-metagaming) or omniscient belief gaps
+canonarc epistemic-diff world.sqlite char_anne char_sally --step 2 --perspective subjective
+canonarc epistemic-diff world.sqlite char_sally char_anne --step 2 --perspective omniscient --target-types entity --json
+```
+
+---
+
+## 8. Pluggable Write-Side Observability (`ObservabilityPolicy`)
+
+Domain physics (who sees what when a `StepDelta` mutates the world) stay decoupled from core storage via `ObservabilityPolicy` (`canonarc.observability`), injected into `CanonArcEngine(observability_policy=...)`:
+
+- **`ExplicitWitnessPolicy` *(default)*:** Compiles `EpisodeRecord.participants` and `EpisodeRecord.witnesses` into a single `scope="group"` common-knowledge row (or `scope="chain"` for a single witness) and appends explicit `delta.epistemic_updates` afterward so manual overrides and suppressions take precedence at the same step.
+- **`CoLocationObservabilityPolicy` *(opt-in for spatial / embodied simulations)*:** Parameterized by `restricted_rooms: dict[str, set[str]]` and `hidden_triggers: dict[str, set[str]]`. Whenever an entity, edge, or episode mutates at `step` in `location_id`, it automatically emits a single `scope="group"` common-knowledge watermark (`as_of_step=step`) for all co-located, unrestricted agents (covering Orders 1, 2, 3+ in $O(N)$ writes). Absent agents receive no update, so their prior `as_of_step` automatically resolves as `"stale"` on read.
+
+```python
+from canonarc import (
+    CanonArcEngine,
+    CoLocationObservabilityPolicy,
+    EntityDelta,
+    EntityRecord,
+    StepDelta,
+)
+
+policy = CoLocationObservabilityPolicy(
+    restricted_rooms={"loc_vault": {"char_charlie"}},
+    hidden_triggers={"item_switch": {"secret_armed"}},
+)
+engine = CanonArcEngine(":memory:", epistemic_default="closed", observability_policy=policy)
+
+engine.register_entity(EntityRecord(entity_id="char_sally", canonical_name="Sally", state={"location": "loc_kitchen"}), step=0)
+engine.register_entity(EntityRecord(entity_id="char_anne", canonical_name="Anne", state={"location": "loc_kitchen"}), step=0)
+engine.register_entity(EntityRecord(entity_id="item_marble", kind="artifact", canonical_name="Marble", state={"location": "loc_kitchen"}), step=0)
+
+# Step 1: Co-located mutation in loc_kitchen -> automatic group common-knowledge watermark for Sally & Anne
+engine.apply_delta(1, StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location": "loc_kitchen", "container": "basket"})]))
+
+# Step 2: Sally leaves for loc_garden
+engine.apply_delta(2, StepDelta(entities=[EntityDelta(entity_id="char_sally", state={"location": "loc_garden"})]))
+
+# Step 3: Anne moves marble to box -> only Anne gets watermarked; Sally automatically resolves as "stale"
+engine.apply_delta(3, StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location": "loc_kitchen", "container": "box"})]))
+```

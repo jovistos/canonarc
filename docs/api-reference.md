@@ -25,6 +25,7 @@ class CanonArcEngine:
         audit_rules: Sequence[AuditRule] | None = None,
         on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn",
         epistemic_default: Literal["closed", "open"] = "open",
+        observability_policy: ObservabilityPolicy | None = None,
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
     ) -> None: ...
@@ -56,6 +57,7 @@ Supports Python context management (`with CanonArcEngine("save.sqlite") as engin
 ### Retrieval & Query Methods
 - `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_chain: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", epistemic_default: Literal["closed", "open"] | None = None, edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Supports arbitrary-depth nested belief projection via `pov_chain` (e.g., `["char_bob", "char_alice"]`) alongside 1st-order `pov_entity_ids`, and per-call `epistemic_default` (`"open"` or `"closed"`). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`).
 - `resolve_pov(observer_chain: Sequence[str], *, at_step: int | None = None, epistemic_default: Literal["closed", "open"] | None = None, include_ground_truth: bool = False, timeline_id: str | None = None) -> list[ResolvedBelief]`: Resolves the unified epistemic world view for an arbitrary-depth `observer_chain` at `at_step` (defaults to timeline head), returning `ResolvedBelief` objects with deterministically derived `truth_status` (`"aligned" | "stale" | "deceived" | "false" | "unknown"`). Also available on `TimelineSession`.
+- `epistemic_diff(observer_a: str, observer_b: str, *, at_step: int | None = None, perspective: Literal["subjective", "omniscient"] = "subjective", target_types: Sequence[TargetType] | None = None, epistemic_default: Literal["closed", "open"] | None = None, timeline_id: str | None = None) -> EpistemicDiffReport`: Compares epistemic beliefs between `observer_a` and `observer_b` at `at_step` (defaults to timeline head). In `"subjective"` mode (anti-metagaming), compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_a, observer_b])` without exposing ground truth; in `"omniscient"` mode, compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_b])` with `ground_truth_value` attached. Also available on `TimelineSession`.
 - `query_episodes(cutoff_step: int = 999999999, participants: Sequence[str] = (), match_all_participants: bool = False, predicate: str | None = None, location_id: str | None = None, known_to: Sequence[str] = (), min_salience: float = 0.0, step_range: tuple[int, int] | None = None, timeline_id: str | None = None) -> list[EpisodeRecord]`: Queries episodic ledger by participants, predicate, location, and epistemic visibility.
 - `format_context(ctx: StepContext) -> str`: Formats `StepContext` using the configured `DomainPreset`.
 
@@ -234,6 +236,22 @@ class ResolvedBelief(BaseModel):
     formed_at_step: int
     believed_value: dict[str, Any] | str
     ground_truth_value: dict[str, Any] | str | None = None
+
+class BeliefGap(BaseModel):
+    target_type: TargetType
+    target_key: str
+    gap_kind: Literal["missing", "stale", "deceived", "false", "divergent"]
+    observer_a_belief: ResolvedBelief | None = None
+    observer_b_belief: ResolvedBelief | None = None
+    ground_truth_value: dict[str, Any] | str | None = None
+
+class EpistemicDiffReport(BaseModel):
+    timeline_id: str
+    step: int
+    observer_a: str
+    observer_b: str
+    perspective: Literal["subjective", "omniscient"]
+    gaps: list[BeliefGap] = []
 ```
 
 ### `VoiceExemplar`
@@ -441,6 +459,7 @@ class EntityMergeReport(BaseModel):
   - **Vetted built-in pattern constants:** `COMMON_MARKUP_PATTERNS` bundles `MARKUP_HTML_COMMENTS`, `MARKUP_MARKDOWN_IMAGES`, `MARKUP_MARKDOWN_LINK_URLS` (masks `(url)` while keeping visible `[anchor]` prose), `MARKUP_HTML_TAGS` (masks tags without erasing inner prose), `MARKUP_BRACKET_PLACEHOLDERS` (`[[IMG_1]]`), `MARKUP_BRACE_PLACEHOLDERS` (`{player_name}`), and `MARKUP_PRINTF_PLACEHOLDERS` (`%s`). `COMMON_PLACEHOLDER_PATTERNS` bundles only the strict verbatim placeholder patterns (`MARKUP_BRACKET_PLACEHOLDERS`, `MARKUP_BRACE_PLACEHOLDERS`, `MARKUP_PRINTF_PLACEHOLDERS`) for use with `PlaceholderPreservationRule`.
   - **Caveat:** Prefer specific non-greedy patterns (avoid `<b>.*?</b>` which erases inner prose), and note that `text_normalizer: Callable[[str], str]` changes string length so audit snippets fall back to `AuditContext.target_snippet_text` (normalized text).
 - `EpisodeRanker` / `EpisodicScoringPolicy`: Pluggable Tier 6 episodic memory ranker (`DefaultEpisodeRanker`) decoupled from `VoiceBank`, configurable via `SchemaPolicy.episodic_policy`.
+- `ObservabilityPolicy` (`canonarc.observability`): Write-side middleware protocol (`derive_epistemics(*, step, delta, active_entities, active_edges) -> list[EpistemicUpdate]`) injected via `CanonArcEngine(observability_policy=...)`. Ships with `ExplicitWitnessPolicy` (default: compiles `EpisodeRecord.participants`/`witnesses` into `scope="group"`/`"chain"` updates and passes through explicit `delta.epistemic_updates`) and `CoLocationObservabilityPolicy(*, restricted_rooms=None, hidden_triggers=None, location_state_key="location", location_relation="located_at", agent_kinds=("character", "agent"))` (opt-in spatial/embodied policy emitting common-knowledge watermarks for co-located unrestricted agents while leaving absent agents to resolve as `"stale"`).
 - `EpisodeConsolidator` / `ConsolidationSummary` (`canonarc.episodic`): Pluggable Tier 6 episode summarizer protocol used by `consolidate_episodes_auto()` and `consolidate_chapter()`. Ships with `LLMEpisodeConsolidator(client: JsonCompletionClient, max_retries=1, max_tokens=512, temperature=0.0, min_salience=4.5, max_salience=7.5)` (reuses any `OpenAICompatibleExtractor`, `CallableExtractor`, or `CachedDeltaExtractor` with unified `TokenUsage` tracking), `CallableEpisodeConsolidator(fn)`, `HeuristicEpisodeConsolidator(max_chars=600, default_salience=6.0, max_participants=5)`, and `build_consolidation_prompt(episodes, entity_names=..., chapter_id=...)`.
 - `EngineHooks` / `BaseEngineHooks`: Middleware callbacks (`on_before_commit`, `on_after_commit`, `on_rollback`, `on_branch`, `on_gate_rejected`).
 - `AuditRule` / `CallableAuditRule` (`canonarc.audit`): Pluggable QA rule protocol (`name`, `required_tiers`, `check(ctx: AuditContext) -> Sequence[AuditIssue]`). Also exposes `run_audit_draft(...)` for pre-commit draft auditing. Built-in rules (`default_audit_rules()`):
@@ -523,8 +542,11 @@ Installed as a console script via `[project.scripts]` (`canonarc.cli:main`):
 # Render the hierarchical timeline branch tree (pass --json for machine-readable output)
 canonarc tree story_save.sqlite [--json]
 
-# Inspect active point-in-time world state on a timeline
-canonarc inspect story_save.sqlite [--timeline main] [--step 85] [--inclusive] [--pov char_arthur] [--text "scene cue"] [--json]
+# Inspect active point-in-time world state on a timeline (supports higher-order --pov-chain)
+canonarc inspect story_save.sqlite [--timeline main] [--step 85] [--inclusive] [--pov char_arthur] [--pov-chain bob>alice] [--epistemic-default open|closed] [--text "scene cue"] [--json]
+
+# Compare epistemic beliefs between two observers (subjective anti-metagaming or omniscient)
+canonarc epistemic-diff story_save.sqlite char_alice char_bob [--timeline main] [--step 85] [--perspective subjective|omniscient] [--target-types entity,episode] [--epistemic-default open|closed] [--json]
 
 # Diff active entities, edges, and aliases between two branches at a specific step
 canonarc diff story_save.sqlite timeline_a timeline_b --step 85 [--json]

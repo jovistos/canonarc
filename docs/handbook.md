@@ -713,6 +713,10 @@ flowchart LR
 - `pov_mode="any"` *(default — union)*: Visible if **at least one** POV entity knows it.
 - `pov_mode="all"` *(intersection — common ground)*: Visible **only if every** POV entity knows it and shares the same believed value.
 
+**Epistemic Diff (`epistemic_diff`) & Pluggable `ObservabilityPolicy`:**
+- Use `engine.epistemic_diff(observer_a, observer_b, at_step=..., perspective="subjective")` for anti-metagaming gap detection (comparing `[A]` vs. `[A, B]` without leaking ground truth) or `perspective="omniscient"` for evaluation/GM debugging (comparing `[A]` vs. `[B]` with `ground_truth_value` attached).
+- Inject `observability_policy=CoLocationObservabilityPolicy(restricted_rooms=..., hidden_triggers=...)` on `CanonArcEngine` to auto-emit $O(N)$ common-knowledge watermarks for co-located unrestricted agents on every `apply_delta()` (default is `ExplicitWitnessPolicy`).
+
 ### 5.3 The 4-Signal Tier 6 Episodic Ranker Math ([`episodic.py`](../src/canonarc/episodic.py))
 
 `DefaultEpisodeRanker` ranks POV-eligible candidates using `EpisodicScoringPolicy`:
@@ -1202,11 +1206,15 @@ canonarc tree arthur_study.sqlite
 # main [head=92]
 # └─ peaceful_council (fork@50) [head=50]
 
-# 2. Inspect world state through Mordred's POV at Step 95
+# 2. Inspect world state through Mordred's POV (or a higher-order --pov-chain) at Step 95
 canonarc inspect arthur_study.sqlite --timeline main --step 95 --pov char_mordred \
     --text "Arthur addressed the grey pilgrim while Mordred listened intently."
+canonarc inspect arthur_study.sqlite --timeline main --step 95 --pov-chain char_arthur>char_mordred
 
-# 3. Compare two divergent timelines
+# 3. Compare subjective (anti-metagaming) or omniscient belief gaps between two characters
+canonarc epistemic-diff arthur_study.sqlite char_arthur char_mordred --step 95 --perspective subjective
+
+# 4. Compare two divergent timelines
 canonarc diff arthur_study.sqlite main peaceful_council --step 95
 
 # 4. Trace Arthur's full revision trajectory across steps

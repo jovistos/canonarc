@@ -275,6 +275,9 @@ print(mordred_deceived.episodes[0].summary)
 
 # Inspect resolved beliefs with deterministic truth_status ('aligned' | 'stale' | 'deceived' | 'false')
 beliefs = engine.resolve_pov(["char_mordred"], at_step=87, epistemic_default="closed")
+
+# Detect knowledge gaps without metagaming (subjective compares [A] vs [A, B]; omniscient compares [A] vs [B])
+diff_report = engine.epistemic_diff("char_arthur", "char_mordred", at_step=87, perspective="subjective")
 ```
 
 ### Zero-Copy Branching & Fast Rollback
@@ -425,6 +428,8 @@ Diff main vs reconciliation_route @ step 85:
 
 # Additional commands:
 canonarc inspect story_save.sqlite --timeline main --step 85 --pov char_arthur
+canonarc inspect story_save.sqlite --timeline main --step 85 --pov-chain char_arthur>char_mordred
+canonarc epistemic-diff story_save.sqlite char_arthur char_mordred --step 85 --perspective subjective
 canonarc history story_save.sqlite char_arthur --timeline main
 canonarc export story_save.sqlite bible.md --step 85 --include-state --include-provenance
 canonarc import story_save.sqlite glossary.csv --step 0 --if-changed --dry-run

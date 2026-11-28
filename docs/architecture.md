@@ -54,6 +54,7 @@
   - Supports arbitrary-depth higher-order observer chains (`observer_chain`, e.g. `["bob", "alice"]`), $O(N)$ common knowledge (`scope="group"` automatically matching any chain whose members are in the group), zero-duplication stale beliefs via temporal watermarks (`as_of_step`), selective retraction (`status="forgotten" | "suppressed"`), and deterministic `truth_status` derivation (`aligned | stale | deceived | false | unknown`).
   - When `pov_chain` or `pov_entity_ids` is specified in `retrieve_context()`, the engine resolves POV beliefs via `resolve_pov()` (respecting `epistemic_default="open" | "closed"`): unpierced `disguise` aliases (resolved via `target_type="alias"` beliefs) are masked to `persona_name`, `private_state` and unwitnessed/deceived causal provenance (`reason` / `caused_by_episode_id`) are redacted, watermarked/overridden states project onto entities and edges, and `facade` edges hide private `stance` edges while driving outward voice exemplar selection.
   - **Deceived-POV Vector Isolation**: For overridden episodes (`believed_payload={"summary": "..."}`), `believed_embedding` is computed at write time and scored directly by `DefaultEpisodeRanker` so secret ground-truth embeddings never leak into semantic retrieval.
+  - **Epistemic Diff & Pluggable Observability**: `epistemic_diff()` compares subjective (`[A]` vs. `[A, B]`, anti-metagaming) or omniscient (`[A]` vs. `[B]`) belief states to surface `BeliefGap` reports, while pluggable `ObservabilityPolicy` write middleware (`ExplicitWitnessPolicy` default, or `CoLocationObservabilityPolicy` for spatial simulations) derives `EpistemicUpdate` rows from `StepDelta` mutations without embedding domain physics in SQLite storage.
 - **Hybrid 4-Signal Scorer & Compaction**: `DefaultEpisodeRanker` (configured via `EpisodicScoringPolicy`) ranks candidate episodes using POV visibility, causal provenance pinning, entity/location cue overlap, semantic cosine similarity, and salience-modulated recency decay. `retrieve_context()` bounds candidate loading in SQL via `CausalStore.get_lineage_episodes(..., limit=...)` (combining POV filtering, pinned provenance, `participants`/`witnesses`/`location_id` cue matching, and `episodes_fts` FTS5 summary matching) and checks provenance visibility via `get_known_episode_ids()`. Older low-salience episodes can be compacted manually via `consolidate_episodes()` or automatically via `consolidate_episodes_auto()` / `consolidate_chapter()` using pluggable `EpisodeConsolidator` implementations (`LLMEpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator`) with provenance, deceived-POV, participant-cap, chronological-anchoring, and child-branch safety guards (`consolidated_from`).
 
 ---
@@ -304,7 +305,8 @@ WHERE rn = 1 AND is_tombstone = 0;
 
 | Module | Responsibility |
 | :--- | :--- |
-| `models.py` | Pydantic v2 schemas for Tiers 1–6, `EpistemicUpdate`, `ResolvedBelief`, `StepDelta`, `StepContext`, and `ResolvedMention` |
+| `models.py` | Pydantic v2 schemas for Tiers 1–6, `EpistemicUpdate`, `ResolvedBelief`, `BeliefGap`, `EpistemicDiffReport`, `StepDelta`, `StepContext`, and `ResolvedMention` |
+| `observability.py` | Write-side `ObservabilityPolicy` protocol, `ExplicitWitnessPolicy` (default), and `CoLocationObservabilityPolicy` (spatial/embodied sims) |
 | `store/` | `MemoryStore` protocol & SQLite `CausalStore` (`schema`, `graph`, `epistemics`, `episodes`, `timelines`, `checkpoints`, `migrations`) |
 | `embedders.py` | `Embedder` protocol, `OfflineNgramEmbedder` (CJK + signed hashing), `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder` |
 | `voice/` | `IngestionGate`, `VoiceBank`, and `VoiceQualityScorer` (`gate`, `bank`, `scoring`) |
@@ -316,4 +318,4 @@ WHERE rn = 1 AND is_tombstone = 0;
 | `bible/` | Sequential LLM Series Bible bootstrapping (`builder`), lossless CSV/JSON/Markdown export, and idempotent diff/upsert sync (`export`, `parsers`, `sync`, `models`) |
 | `audit/` | Pluggable deterministic QA & continuity audit engine (`models`, `runner`, `rules_continuity`, `rules_translation`, `text_utils`) |
 | `engine/` | `CanonArcEngine`, `StepTransaction`, `TimelineSession`, retrieval, epistemics, seeding, mutations, embeddings, harvesting, normalization, consolidation, merging, resume, traces |
-| `cli.py` | `canonarc` CLI inspector (`tree`, `inspect`, `diff`, `history`, `export`, `import`, `audit`, `duplicates`, `merge`) |
+| `cli.py` | `canonarc` CLI inspector (`tree`, `inspect`, `epistemic-diff`, `diff`, `history`, `export`, `import`, `audit`, `duplicates`, `merge`) |
