@@ -584,10 +584,19 @@ def project_scene_for_pov(
     disguise_masks: dict[str, AliasRecord],
     pierced_disguises: dict[str, AliasRecord],
     policy: SchemaPolicy = DEFAULT_SCHEMA_POLICY,
+    inactive_keys_by_chain: Sequence[set[tuple[str, str]]] | None = None,
 ) -> tuple[list[EntityRecord], list[DirectedEdgeRecord]]:
     """Projects scene entities and edges through unified ResolvedBelief state."""
     has_pov = len(observer_chains) > 0
     is_multipov_all = len(observer_chains) > 1 and pov_mode == "all"
+
+    def _is_suppressed_for_pov(target_type: str, target_key: str) -> bool:
+        if not has_pov or not inactive_keys_by_chain:
+            return False
+        key = (target_type, target_key)
+        if pov_mode == "all":
+            return any(key in chain_inactive for chain_inactive in inactive_keys_by_chain)
+        return all(key in chain_inactive for chain_inactive in inactive_keys_by_chain)
 
     # Self-visibility for private_state: only when a 1st-order observer_chain matches entity_id
     first_order_self_ids: set[str] = set()
@@ -632,6 +641,8 @@ def project_scene_for_pov(
 
     projected_entities: list[EntityRecord] = []
     for ent in scene_entities:
+        if _is_suppressed_for_pov("entity", ent.entity_id):
+            continue
         ent_belief_list = entity_beliefs.get(ent.entity_id, [])
         if has_pov and epistemic_default == "closed":
             if pov_mode == "all":
@@ -676,6 +687,8 @@ def project_scene_for_pov(
         ekey = _GraphStoreMixin.edge_subject_key(
             edge.source_id, edge.target_id, edge.relation_type
         )
+        if _is_suppressed_for_pov("edge", ekey):
+            continue
         edge_belief_list = edge_beliefs.get(ekey, [])
         if has_pov and epistemic_default == "closed":
             if pov_mode == "all":

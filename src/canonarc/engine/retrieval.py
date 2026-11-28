@@ -479,6 +479,7 @@ def retrieve_context_impl(
 
     has_pov = len(observer_chains) > 0
     resolved_beliefs_by_chain: list[list[ResolvedBelief]] = []
+    inactive_keys_by_chain: list[set[tuple[str, str]]] = []
     alias_beliefs: dict[str, list[ResolvedBelief]] = {}
     if has_pov:
         for chain in observer_chains:
@@ -490,6 +491,16 @@ def retrieve_context_impl(
                 epistemic_default=eff_default,
             )
             resolved_beliefs_by_chain.append(chain_beliefs)
+            all_latest = engine.store.get_active_beliefs(
+                tl, cutoff_step, chain, include_inactive=True
+            )
+            inactive_keys_by_chain.append(
+                {
+                    (str(b["target_type"]), str(b["target_key"]))
+                    for b in all_latest
+                    if b["status"] != "active"
+                }
+            )
             for b in chain_beliefs:
                 if b.target_type == "alias":
                     alias_beliefs.setdefault(b.target_key, []).append(b)
@@ -555,6 +566,7 @@ def retrieve_context_impl(
         disguise_masks=disguise_masks,
         pierced_disguises=pierced_disguises,
         policy=policy,
+        inactive_keys_by_chain=inactive_keys_by_chain,
     )
     projected_related_entities, projected_background_edges = project_scene_for_pov(
         scene_entities=neighbor_entities,
@@ -567,6 +579,7 @@ def retrieve_context_impl(
         disguise_masks={},
         pierced_disguises=pierced_disguises,
         policy=policy,
+        inactive_keys_by_chain=inactive_keys_by_chain,
     )
 
     voice_exemplars = _retrieve_voice_exemplars(
