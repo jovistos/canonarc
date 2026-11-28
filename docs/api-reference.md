@@ -24,6 +24,7 @@ class CanonArcEngine:
         hooks: Sequence[EngineHooks] = (),
         audit_rules: Sequence[AuditRule] | None = None,
         on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn",
+        epistemic_default: Literal["closed", "open"] = "open",
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
     ) -> None: ...
@@ -53,7 +54,8 @@ Supports Python context management (`with CanonArcEngine("save.sqlite") as engin
 *(All three methods are also available on `TimelineSession`.)*
 
 ### Retrieval & Query Methods
-- `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`).
+- `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_chain: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", epistemic_default: Literal["closed", "open"] | None = None, edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Supports arbitrary-depth nested belief projection via `pov_chain` (e.g., `["char_bob", "char_alice"]`) alongside 1st-order `pov_entity_ids`, and per-call `epistemic_default` (`"open"` or `"closed"`). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`).
+- `resolve_pov(observer_chain: Sequence[str], *, at_step: int | None = None, epistemic_default: Literal["closed", "open"] | None = None, include_ground_truth: bool = False, timeline_id: str | None = None) -> list[ResolvedBelief]`: Resolves the unified epistemic world view for an arbitrary-depth `observer_chain` at `at_step` (defaults to timeline head), returning `ResolvedBelief` objects with deterministically derived `truth_status` (`"aligned" | "stale" | "deceived" | "false" | "unknown"`). Also available on `TimelineSession`.
 - `query_episodes(cutoff_step: int = 999999999, participants: Sequence[str] = (), match_all_participants: bool = False, predicate: str | None = None, location_id: str | None = None, known_to: Sequence[str] = (), min_salience: float = 0.0, step_range: tuple[int, int] | None = None, timeline_id: str | None = None) -> list[EpisodeRecord]`: Queries episodic ledger by participants, predicate, location, and epistemic visibility.
 - `format_context(ctx: StepContext) -> str`: Formats `StepContext` using the configured `DomainPreset`.
 
@@ -78,7 +80,9 @@ Supports Python context management (`with CanonArcEngine("save.sqlite") as engin
 - `consolidate_episodes_auto(step: int, *, before_step: int, consolidator: EpisodeConsolidator | None = None, client: JsonCompletionClient | None = None, max_salience: float = 4.0, min_episodes: int = 3, max_episodes_per_batch: int = 30, predicate: str = "consolidated_summary", chapter_id: str | None = None, salience: float | None = None, default_salience: float = 6.0, max_participants: int | None = 5, preserve_provenance: bool = True, preserve_deceived: bool = True, epistemic_merge: Literal["union", "intersection"] = "union", anchor_step: Literal["last_target", "current"] = "last_target", force: bool = False, timeline_id: str | None = None) -> list[EpisodeRecord]`: High-level one-call consolidation helper that queries eligible episodes, resolves canonical entity names, summarizes them in bounded batches via `consolidator` / `client` / `engine.episode_consolidator` / `engine.extractor`, and commits compacted episodes atomically. Skips LLM calls when fewer than `min_episodes` match or Tier 6 is disabled, and verifies child-branch safety before calling the LLM. Also available on `TimelineSession`.
 - `consolidate_chapter(step: int, chapter_id: str, *, before_step: int | None = None, ...) -> list[EpisodeRecord]`: Convenience wrapper around `consolidate_episodes_auto()` scoped to a single `chapter_id` (`before_step` defaults to `step + 1`). Also available on `TimelineSession`.
 - `reindex_embeddings(batch_size: int = 128) -> dict[str, int]`: Re-embeds all stored episodes and voice exemplars in batches using the active embedder and updates `store_metadata` (`embedder_id`, `embedding_dim`). Returns `{"episodes": n_ep, "voice_exemplars": n_vo}`.
-- `inform_entity(step: int, episode_id: str, entity_id: str, epistemic: EpistemicMode = "told", believed_summary: str | None = None, timeline_id: str | None = None) -> None`: Records secondhand, delayed, deceptive (`"deceived"`), or erased (`"forgotten"` / `"suppressed"`) epistemic awareness of an episode.
+- `record_belief(step: int, *, observer_chain: Sequence[str], target_type: TargetType, target_key: str, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records a private or higher-order (`scope="chain"`) epistemic belief update (automatically computing `believed_embedding` when `target_type="episode"` and `believed_payload` contains `"summary"`). Also available on `TimelineSession`.
+- `record_common_knowledge(step: int, *, group_members: Sequence[str] = (), target_type: TargetType, target_key: str, public: bool = False, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records shared common knowledge (`scope="group"` or `scope="public"` when `public=True`). Also available on `TimelineSession`.
+- `record_epistemics(step: int, updates: Sequence[EpistemicUpdate], *, timeline_id: str | None = None) -> list[int]`: Batch-records `EpistemicUpdate` items atomically (with batch `believed_embedding` computation for overridden episodes). Also available on `TimelineSession`.
 - `extract_dialogue_candidates(text: str, source_text: str = "") -> list[DialogueCandidate]`: Extracts candidate dialogue lines passing Gate 1.
 - `index_voice_exemplars(step: int, exemplars: Sequence[VoiceExemplar], bypass_gate: bool = False, timeline_id: str | None = None) -> list[VoiceExemplar]`: Indexes voice exemplars into Tier 5 Vector DB.
 - `commit_step(step: int, delta: StepDelta | None = None, exemplars: Sequence[VoiceExemplar] = (), episodes: Sequence[EpisodeRecord] = (), bypass_gate: bool = False, timeline_id: str | None = None, content_hash: str | None = None, checkpoint_metadata: dict[str, Any] | None = None) -> list[VoiceExemplar]`: Atomically commits deltas, episodes, voice exemplars, and a `step_checkpoints` row for the step (even when all mutations are empty).
@@ -153,7 +157,6 @@ class AliasRecord(BaseModel):
     entity_id: str
     kind: Literal["permanent", "epithet", "disguise", "title", "inflection"] = "epithet"
     lang: str | None = None              # Optional ISO/BCP-47 tag (e.g. 'en', 'sr'); None = universal
-    known_to: list[str] | None = None    # None = universal; list[str] = scoped to observers
     persona_name: str | None = None      # Surface identity shown to fooled observers
     valid_from_step: int = 0
     valid_to_step: int | None = None
@@ -177,8 +180,6 @@ class DirectedEdgeRecord(BaseModel):
 
 ### `EpisodeRecord` (Tier 6)
 ```python
-EpistemicMode = Literal["direct", "told", "deceived", "forgotten", "suppressed"]
-
 class EpisodeRecord(BaseModel):
     episode_id: str = ""
     timeline_id: str = "main"
@@ -186,9 +187,7 @@ class EpisodeRecord(BaseModel):
     predicate: str = "event"
     summary: str
     participants: dict[str, str] = {}    # entity_id -> semantic role
-    witnesses: list[str] = []             # entity_ids with direct observation
-    known_by: dict[str, Literal["direct", "told", "deceived"]] = {}
-    believed_summaries: dict[str, str] = {}
+    witnesses: list[str] = []            # compiled into group/chain EpistemicUpdate on write
     location_id: str | None = None
     story_time: int | float | str | None = None
     chapter_id: str | None = None
@@ -199,13 +198,42 @@ class EpisodeRecord(BaseModel):
     match_score: float = 0.0
 ```
 
-### `InformDelta`
+### `EpistemicUpdate` & `ResolvedBelief`
 ```python
-class InformDelta(BaseModel):
-    episode_id: str
-    entity_id: str
-    epistemic: EpistemicMode = "told"    # "direct" | "told" | "deceived" | "forgotten" | "suppressed"
-    believed_summary: str | None = None
+EpistemicScope = Literal["chain", "group", "public"]
+EpistemicStatus = Literal["active", "forgotten", "suppressed"]
+EpistemicSource = Literal["perception", "testimony", "inference", "memory", "imagination", "narration"]
+EpistemicRepresentation = Literal["explicit", "implicit"]
+TruthStatus = Literal["aligned", "stale", "deceived", "false", "unknown"]
+TargetType = Literal["entity", "edge", "alias", "episode"]
+
+class EpistemicUpdate(BaseModel):
+    scope: EpistemicScope = "chain"
+    observer_chain: list[str] = []       # required when scope='chain'
+    group_members: list[str] = []        # required when scope='group'
+    target_type: TargetType
+    target_key: str
+    status: EpistemicStatus = "active"
+    source: EpistemicSource = "perception"
+    representation: EpistemicRepresentation = "explicit"
+    as_of_step: int | None = None
+    believed_payload: dict[str, Any] | None = None
+    metadata: dict[str, Any] = {}
+
+class ResolvedBelief(BaseModel):
+    observer_chain: list[str]
+    belief_order: int
+    scope: EpistemicScope
+    target_type: TargetType
+    target_key: str
+    status: EpistemicStatus
+    source: EpistemicSource
+    representation: EpistemicRepresentation
+    truth_status: TruthStatus
+    as_of_step: int | None = None
+    formed_at_step: int
+    believed_value: dict[str, Any] | str
+    ground_truth_value: dict[str, Any] | str | None = None
 ```
 
 ### `VoiceExemplar`
@@ -243,7 +271,7 @@ class StepDelta(BaseModel):
     entities: list[EntityDelta] = []
     edges: list[EdgeDelta] = []
     episodes: list[EpisodeRecord] = []
-    inform: list[InformDelta] = []
+    epistemic_updates: list[EpistemicUpdate] = []
     is_flashback: bool = False
     story_time: int | float | str | None = None
     chapter_id: str | None = None

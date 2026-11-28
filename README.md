@@ -73,7 +73,7 @@ Most LLM memory frameworks (`mem0`, `Zep`, `LangMem`) are built for **conversati
 | :--- | :--- | :--- | :--- |
 | **Time Model** | Continuous wall-clock timestamps | Wall-clock or linear chapter order | **Discrete causal steps (`step: int`)** + flashback-safe `story_time` |
 | **Branching & Rollback** | Linear history only | None or heavy subgraph copies | **Zero-copy SQLite lineage tree** (`0.09 ms` branch, `0.07 ms` undo) |
-| **Character POV & Secrets** | Omniscient queries | Omniscient world graph | **Per-POV epistemic projection** (`direct`, `told`, `deceived`, disguise masking) |
+| **Character POV & Secrets** | Omniscient queries | Omniscient world graph | **Unified higher-order epistemic layer** (`chain` / `group` common knowledge / `public`, watermarks, deception & disguise masking) |
 | **Dialogue Voice Control** | None | Unfiltered prose retrieval (prone to drift) | **Tier 5 Voice Bank** (2-stage anti-drift gate + dyadic register filtering) |
 | **State + Event Provenance** | Flat facts or key-value dicts | Nodes/edges or text chunks | **Tiers 1–4 State Graph** linked to **Tier 6 Episodes** via `caused_by_episode_id` |
 | **Storage & Dependencies** | Cloud APIs / Vector DB + Graph DB | Neo4j / Kuzu / FalkorDB + Vector DB | **Single `.sqlite` file** (`pydantic`, `numpy`, `rapidfuzz` only) |
@@ -237,9 +237,9 @@ print(engine.format_context(context))
 
 ## Core Capabilities
 
-### Anti-Metagaming, POV Projection & Deception
+### Anti-Metagaming, Higher-Order POV Projection & Deception
 
-Project the entire 6-tier world state through a character's eyes so NPCs never act on secrets they didn't witness (see [Epistemic State, Disguises & POV Projection](docs/epistemics-and-pov.md)):
+Project the entire 6-tier world state through any character's eyes — or an arbitrary-depth nested belief chain (`pov_chain=["char_bob", "char_alice"]`) — so agents never act on secrets they didn't witness (see [Epistemic State, Common Knowledge & POV Projection](docs/epistemics-and-pov.md)):
 
 ```python
 # Query Step 85 strictly from Mordred's POV (absent at Step 82)
@@ -253,16 +253,17 @@ mordred_pov = engine.retrieve_context(
 # mordred_pov.episodes == []
 # arthur.reason is None
 
-# Feed Mordred a deceptive cover story at Step 86
-engine.inform_entity(
+# Feed Mordred a deceptive cover story at Step 86 (zero-leak believed_embedding computed on write)
+engine.record_belief(
     step=86,
-    episode_id="ep_step82_prophecy_dispute",
-    entity_id="char_mordred",
-    epistemic="deceived",
-    believed_summary="Arthur reprimanded Merlin over a missing supply ledger.",
+    observer_chain=["char_mordred"],
+    target_type="episode",
+    target_key="ep_step82_prophecy_dispute",
+    source="testimony",
+    believed_payload={"summary": "Arthur reprimanded Merlin over a missing supply ledger."},
 )
 
-# Mordred recalls the cover story — and vector search embeds believed_summary, never the secret!
+# Mordred recalls the cover story — scored directly against believed_embedding, never the secret!
 mordred_deceived = engine.retrieve_context(
     step=87,
     text="Mordred asked about the dispute.",
@@ -271,6 +272,9 @@ mordred_deceived = engine.retrieve_context(
 )
 print(mordred_deceived.episodes[0].summary)
 # -> "Arthur reprimanded Merlin over a missing supply ledger."
+
+# Inspect resolved beliefs with deterministic truth_status ('aligned' | 'stale' | 'deceived' | 'false')
+beliefs = engine.resolve_pov(["char_mordred"], at_step=87, epistemic_default="closed")
 ```
 
 ### Zero-Copy Branching & Fast Rollback
@@ -482,7 +486,7 @@ jupyter lab examples/
 
 - [**The `canonarc` Handbook**](docs/handbook.md): End-to-end tutorial & architectural book covering ontology, recursive CTE lineage, anti-drift gates, epistemic POV projection, live LLM extraction, and worked examples.
 - [**Architecture Guide**](docs/architecture.md): Deep dive into the 6-tier state superset, SQLite schema, and windowed recursive CTE.
-- [**Epistemic State, Disguises & POV Projection**](docs/epistemics-and-pov.md): Guide to anti-metagaming, `"direct"` / `"told"` / `"deceived"` / `"forgotten"` modes, scoped disguises (`known_to`), and `facade` vs. `stance` edges.
+- [**Epistemic State, Common Knowledge & POV Projection**](docs/epistemics-and-pov.md): Guide to anti-metagaming, unified `epistemic_states` (`chain` / `group` common knowledge / `public`), arbitrary-depth `pov_chain`, stale belief watermarks, deception vector isolation, disguise piercing, and `facade` vs. `stance` edges.
 - [**Causal Time Travel**](docs/time-travel.md): Lineage trees, copy-on-write branching, atomic rollback, non-linear flashbacks, and save-slot exports.
 - [**Voice Bank & Anti-Drift**](docs/voice-bank.md): The 2-stage ingestion gate, multi-party dyadic register resolution, and embedder migration.
 - [**Domain Presets**](docs/presets.md): Pre-built prompt formatters and `SchemaPolicy` configuration for Interactive Fiction, Localization, and Multi-Agent Simulations.

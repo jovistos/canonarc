@@ -49,10 +49,11 @@
 ### Tier 6: Episodic Event Ledger & Epistemic Visibility
 - Stores discrete, N-ary plot events (betrayals, arguments, item transfers, discoveries) anchored at `step`, with optional non-linear narrative coordinates (`story_time`, `chapter_id`, `scene_id`) and flashback-safe ingestion (`StepDelta.is_flashback=True`).
 - **Causal Provenance**: Entities and edges point to triggering episodes via `caused_by_episode_id` and `reason`, ensuring the LLM knows *why* a character is furious or untrusting.
-- **Epistemic Tracking, Retraction & POV Projection**:
-  - Tracks who witnessed an event (`"direct"`), who learned secondhand (`"told"`), who holds a false belief (`"deceived"` with `believed_summary`), and who later forgot or had memory erased (`"forgotten"` / `"suppressed"` via `InformDelta`).
-  - When `pov_entity_ids` is specified in `retrieve_context()`, the engine projects Tiers 1–6 through the observer's epistemic lens (`pov_mode="any"` or shared intersection `pov_mode="all"`): unpierced `disguise` aliases (`AliasRecord.known_to`) are masked to `persona_name`, `private_state` and unwitnessed causal provenance (`reason` / `caused_by_episode_id`) are redacted, `belief_state` edges override stale ground-truth state, and `facade` edges hide private `stance` edges while driving outward voice exemplar selection.
-  - **Deceived-POV Vector Isolation**: For deceived observers, `DefaultEpisodeRanker` embeds `believed_summary` rather than ground-truth `emb_bytes` so secret event vectors never leak into semantic retrieval.
+- **Unified Epistemic Layer, Common Knowledge & POV Projection**:
+  - Replaces legacy per-episode join tables, `belief_state` edges, and `AliasRecord.known_to` with a single append-only `epistemic_states` + `epistemic_group_members` layer supporting `scope: "chain" | "group" | "public"` across `entity`, `edge`, `alias`, and `episode` targets.
+  - Supports arbitrary-depth higher-order observer chains (`observer_chain`, e.g. `["bob", "alice"]`), $O(N)$ common knowledge (`scope="group"` automatically matching any chain whose members are in the group), zero-duplication stale beliefs via temporal watermarks (`as_of_step`), selective retraction (`status="forgotten" | "suppressed"`), and deterministic `truth_status` derivation (`aligned | stale | deceived | false | unknown`).
+  - When `pov_chain` or `pov_entity_ids` is specified in `retrieve_context()`, the engine resolves POV beliefs via `resolve_pov()` (respecting `epistemic_default="open" | "closed"`): unpierced `disguise` aliases (resolved via `target_type="alias"` beliefs) are masked to `persona_name`, `private_state` and unwitnessed/deceived causal provenance (`reason` / `caused_by_episode_id`) are redacted, watermarked/overridden states project onto entities and edges, and `facade` edges hide private `stance` edges while driving outward voice exemplar selection.
+  - **Deceived-POV Vector Isolation**: For overridden episodes (`believed_payload={"summary": "..."}`), `believed_embedding` is computed at write time and scored directly by `DefaultEpisodeRanker` so secret ground-truth embeddings never leak into semantic retrieval.
 - **Hybrid 4-Signal Scorer & Compaction**: `DefaultEpisodeRanker` (configured via `EpisodicScoringPolicy`) ranks candidate episodes using POV visibility, causal provenance pinning, entity/location cue overlap, semantic cosine similarity, and salience-modulated recency decay. `retrieve_context()` bounds candidate loading in SQL via `CausalStore.get_lineage_episodes(..., limit=...)` (combining POV filtering, pinned provenance, `participants`/`witnesses`/`location_id` cue matching, and `episodes_fts` FTS5 summary matching) and checks provenance visibility via `get_known_episode_ids()`. Older low-salience episodes can be compacted manually via `consolidate_episodes()` or automatically via `consolidate_episodes_auto()` / `consolidate_chapter()` using pluggable `EpisodeConsolidator` implementations (`LLMEpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator`) with provenance, deceived-POV, participant-cap, chronological-anchoring, and child-branch safety guards (`consolidated_from`).
 
 ---
@@ -128,19 +129,39 @@ CREATE TABLE IF NOT EXISTS episodes (
 CREATE INDEX IF NOT EXISTS idx_episodes_lookup
     ON episodes(timeline_id, step DESC);
 
--- 5. Tier 6 Epistemic Awareness Join Table
-CREATE TABLE IF NOT EXISTS episode_epistemics (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    timeline_id      TEXT NOT NULL REFERENCES timelines(timeline_id),
-    step             INTEGER NOT NULL,
-    episode_id       TEXT NOT NULL,
-    entity_id        TEXT NOT NULL,
-    epistemic        TEXT NOT NULL DEFAULT 'direct', -- 'direct' | 'told' | 'deceived' | 'forgotten' | 'suppressed'
-    believed_summary TEXT
+-- 5. Unified Epistemic States & Common-Knowledge Groups (Schema v2)
+CREATE TABLE IF NOT EXISTS epistemic_states (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    timeline_id        TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step               INTEGER NOT NULL,
+    scope              TEXT NOT NULL DEFAULT 'chain',        -- 'chain' | 'group' | 'public'
+    observer_chain     TEXT NOT NULL DEFAULT '',             -- 'bob' | 'bob>alice' (when scope='chain')
+    belief_order       INTEGER NOT NULL DEFAULT 1,           -- len(chain) for 'chain'; 0 for 'group'/'public'
+    target_type        TEXT NOT NULL,                        -- 'entity' | 'edge' | 'alias' | 'episode'
+    target_key         TEXT NOT NULL,                        -- graph_revisions.subject_key or episodes.episode_id
+    status             TEXT NOT NULL DEFAULT 'active',       -- 'active' | 'forgotten' | 'suppressed'
+    source             TEXT NOT NULL DEFAULT 'perception',   -- 'perception' | 'testimony' | 'inference' | 'memory' | 'imagination' | 'narration'
+    representation     TEXT NOT NULL DEFAULT 'explicit',     -- 'explicit' | 'implicit'
+    as_of_step         INTEGER,                              -- watermark into ground-truth history
+    believed_payload   TEXT,                                 -- optional JSON override
+    believed_embedding BLOB NOT NULL DEFAULT X'',            -- zero-leak embedding for overridden episodes
+    metadata           TEXT NOT NULL DEFAULT '{}'
 );
 
-CREATE INDEX IF NOT EXISTS idx_episode_epistemics_lookup
-    ON episode_epistemics(timeline_id, episode_id, step DESC);
+CREATE TABLE IF NOT EXISTS epistemic_group_members (
+    epistemic_id INTEGER NOT NULL REFERENCES epistemic_states(id) ON DELETE CASCADE,
+    entity_id    TEXT NOT NULL,
+    PRIMARY KEY (epistemic_id, entity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_epistemic_lookup
+    ON epistemic_states(timeline_id, scope, observer_chain, target_type, target_key, step DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_epistemic_target
+    ON epistemic_states(timeline_id, target_type, target_key, step DESC);
+CREATE INDEX IF NOT EXISTS idx_epistemic_timeline_step
+    ON epistemic_states(timeline_id, step DESC);
+CREATE INDEX IF NOT EXISTS idx_epistemic_group_entity
+    ON epistemic_group_members(entity_id, epistemic_id);
 
 -- 6. FTS5 Summary Index & Sync Triggers for Bounded Candidate Pre-Filtering
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
@@ -283,8 +304,8 @@ WHERE rn = 1 AND is_tombstone = 0;
 
 | Module | Responsibility |
 | :--- | :--- |
-| `models.py` | Pydantic v2 schemas for Tiers 1–6, `EpistemicMode`, `StepDelta`, `StepContext`, and `ResolvedMention` |
-| `store/` | `MemoryStore` protocol & SQLite `CausalStore` (`schema`, `graph`, `episodes`, `timelines`, `checkpoints`, `migrations`) |
+| `models.py` | Pydantic v2 schemas for Tiers 1–6, `EpistemicUpdate`, `ResolvedBelief`, `StepDelta`, `StepContext`, and `ResolvedMention` |
+| `store/` | `MemoryStore` protocol & SQLite `CausalStore` (`schema`, `graph`, `epistemics`, `episodes`, `timelines`, `checkpoints`, `migrations`) |
 | `embedders.py` | `Embedder` protocol, `OfflineNgramEmbedder` (CJK + signed hashing), `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder` |
 | `voice/` | `IngestionGate`, `VoiceBank`, and `VoiceQualityScorer` (`gate`, `bank`, `scoring`) |
 | `episodic.py` | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, and `EpisodeConsolidator` implementations |

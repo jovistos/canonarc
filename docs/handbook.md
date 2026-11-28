@@ -231,9 +231,9 @@ disguise = AliasRecord(
     alias="the hooded beggar",
     entity_id="char_odysseus",
     kind="disguise",                      # "permanent" | "epithet" | "disguise" | "title"
-    known_to=["char_odysseus", "char_eurycleia"],  # None = universally known
     persona_name="The Hooded Beggar",
 )
+# Piercing the disguise is recorded via epistemic_states (target_type="alias")
 ```
 
 During `retrieve_context()`, Tier 4 cleanly partitions the resolved graph into two zones inside `StepContext`:
@@ -243,8 +243,8 @@ During `retrieve_context()`, Tier 4 cleanly partitions the resolved graph into t
 ### Tier 5: Gated Dynamic Voice Bank (`VoiceExemplar`, `DialogueCandidate`)
 Stores vetted historical dialogue lines with `speaker_id`, optional `addressee_id`, `metadata` (such as `register` and `tone`), `quality_score`, `distinctiveness_score`, and a float32 embedding vector. Covered in depth in **Chapter 4**.
 
-### Tier 6: Episodic Event Ledger (`EpisodeRecord`, `InformDelta`)
-Stores immutable N-ary plot events with semantic participant roles (`participants={"char_arthur": "giver", "item_excalibur": "instrument", "char_lancelot": "recipient"}`), `witnesses`, optional diegetic coordinates (`story_time`, `chapter_id`, `scene_id`), `salience` ($\in [0.0, 10.0]$), `consolidated_from`, and per-observer epistemic modes (`direct`, `told`, `deceived`, `forgotten`, `suppressed`). Covered in depth in **Chapter 5**.
+### Tier 6: Episodic Event Ledger (`EpisodeRecord`, `EpistemicUpdate`)
+Stores immutable N-ary plot events with semantic participant roles (`participants={"char_arthur": "giver", "item_excalibur": "instrument", "char_lancelot": "recipient"}`), `witnesses` (compiled into `scope="group"`/`"chain"` epistemic rows), optional diegetic coordinates (`story_time`, `chapter_id`, `scene_id`), `salience` ($\in [0.0, 10.0]$), `consolidated_from`, and unified higher-order epistemic tracking via `epistemic_states` + `epistemic_group_members`. Covered in depth in **Chapter 5**.
 
 ---
 
@@ -313,15 +313,29 @@ CREATE TABLE IF NOT EXISTS episodes (
     PRIMARY KEY (timeline_id, episode_id)
 );
 
--- 5. Tier 6 Epistemic Awareness Log (append-only per timeline/step)
-CREATE TABLE IF NOT EXISTS episode_epistemics (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    timeline_id      TEXT NOT NULL REFERENCES timelines(timeline_id),
-    step             INTEGER NOT NULL,
-    episode_id       TEXT NOT NULL,
-    entity_id        TEXT NOT NULL,
-    epistemic        TEXT NOT NULL DEFAULT 'direct', -- direct | told | deceived | forgotten | suppressed
-    believed_summary TEXT
+-- 5. Unified Epistemic States & Common-Knowledge Groups (append-only per timeline/step)
+CREATE TABLE IF NOT EXISTS epistemic_states (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    timeline_id        TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step               INTEGER NOT NULL,
+    scope              TEXT NOT NULL DEFAULT 'chain',        -- 'chain' | 'group' | 'public'
+    observer_chain     TEXT NOT NULL DEFAULT '',             -- 'bob' | 'bob>alice' (when scope='chain')
+    belief_order       INTEGER NOT NULL DEFAULT 1,           -- len(chain) for 'chain'; 0 for 'group'/'public'
+    target_type        TEXT NOT NULL,                        -- 'entity' | 'edge' | 'alias' | 'episode'
+    target_key         TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'active',       -- 'active' | 'forgotten' | 'suppressed'
+    source             TEXT NOT NULL DEFAULT 'perception',   -- 'perception' | 'testimony' | 'inference' | 'memory' | 'imagination' | 'narration'
+    representation     TEXT NOT NULL DEFAULT 'explicit',     -- 'explicit' | 'implicit'
+    as_of_step         INTEGER,
+    believed_payload   TEXT,
+    believed_embedding BLOB NOT NULL DEFAULT X'',
+    metadata           TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS epistemic_group_members (
+    epistemic_id INTEGER NOT NULL REFERENCES epistemic_states(id) ON DELETE CASCADE,
+    entity_id    TEXT NOT NULL,
+    PRIMARY KEY (epistemic_id, entity_id)
 );
 
 -- 6. SQLite FTS5 Virtual Table (kept in sync via AFTER INSERT / DELETE / UPDATE triggers)
@@ -665,54 +679,39 @@ For semantic dense embeddings, plug in any adapter:
 
 ## Chapter 5: Tier 6 Episodic Event Ledger, Epistemic Visibility & POV Projection
 
-> **Learning Objectives:** Model asymmetric character knowledge across all 5 `EpistemicMode` states, enforce anti-metagaming via POV projection, understand deceived-POV vector isolation, tune the 4-signal episodic ranker, and compact old history.
+> **Learning Objectives:** Model asymmetric character knowledge and higher-order beliefs via `epistemic_states` (`chain` / `group` common knowledge / `public`), enforce anti-metagaming via `resolve_pov()` and `pov_chain` projection, understand zero-leak `believed_embedding` vector isolation, tune the 4-signal episodic ranker, and compact old history.
 
-### 5.1 The Five Epistemic Modes (`EpistemicMode`)
+### 5.1 Unified Epistemic States (`EpistemicUpdate` & `ResolvedBelief`)
 
-Every Tier 6 `EpisodeRecord` tracks per-character knowledge in `episode_epistemics` over time:
+Every epistemic belief across `entity`, `edge`, `alias`, and `episode` targets is stored in `epistemic_states` + `epistemic_group_members`:
 
-```mermaid
-stateDiagram-v2
-    [*] --> unaware : Episode occurs off-screen
-    [*] --> direct : Present in witnesses / participants
-    unaware --> told : InformDelta(epistemic="told")
-    unaware --> deceived : InformDelta(epistemic="deceived", believed_summary=...)
-    deceived --> told : Later learns truth (overturns cover story)
-    direct --> forgotten : InformDelta(epistemic="forgotten")
-    told --> forgotten : InformDelta(epistemic="forgotten")
-    deceived --> forgotten : InformDelta(epistemic="forgotten")
-    direct --> suppressed : InformDelta(epistemic="suppressed")
-    told --> suppressed : InformDelta(epistemic="suppressed")
-    deceived --> suppressed : InformDelta(epistemic="suppressed")
-```
-
-| Mode | Meaning | Effect under `retrieve_context(pov_entity_ids=[...])` |
-| :--- | :--- | :--- |
-| `"direct"` | Firsthand witness | Visible; `ep.known_by[cid] == "direct"`. |
-| `"told"` | Learned secondhand via `inform_entity()` / `InformDelta` | Visible; `ep.known_by[cid] == "told"`. |
-| `"deceived"` | Fed a false cover story (`believed_summary`) | Visible, **but** `ep.summary` is replaced with `believed_summary` and semantic scoring embeds `believed_summary` instead of ground-truth `emb_bytes`. |
-| `"forgotten"` | Natural memory loss at `step >= inform_step` | Removes prior awareness; invisible to observer. |
-| `"suppressed"` | Magical / neural / administrative wipe | Removes prior awareness; invisible to observer. |
+- **`scope="chain"`**: Private or nested higher-order belief for an exact `observer_chain` (e.g., `["char_bob"]`, `["char_bob", "char_alice"]`, `["char_bob", "char_alice", "char_bob"]`).
+- **`scope="group"`**: Common knowledge ($C_G(\varphi)$) shared by `group_members` in $O(N)$ storage — automatically resolving arbitrary-depth chains where `set(observer_chain) ⊆ group_members`.
+- **`scope="public"`**: Universal common knowledge (1 row).
+- **`status`**: `"active"` | `"forgotten"` | `"suppressed"` — later `"forgotten"` / `"suppressed"` rows selectively retract beliefs for a specific chain without altering other observers or higher-order beliefs.
+- **`as_of_step`**: Temporal watermark referencing `graph_revisions` for zero-duplication stale beliefs.
+- **`believed_payload` & `believed_embedding`**: Optional JSON override for deception (`source="testimony"` → `truth_status="deceived"`) or false inference (`source="inference"` → `truth_status="false"`).
 
 > [!CAUTION]
-> **Why Deceived-POV Vector Isolation Matters:** If Mordred is told *"Merlin burned the egg in the northern furnace"* while the ground truth is *"Merlin hid the egg in the altar vault"*, scoring against the stored ground-truth embedding would let an adversarial query mentioning `"altar vault"` surface the episode to Mordred. `DefaultEpisodeRanker` discards stored `emb_bytes` whenever `effective_summary != ep.summary` and embeds `believed_summary` on the fly—guaranteeing **zero ground-truth vector leakage**.
+> **Why Deceived-POV Vector Isolation Matters:** If Mordred is told *"Merlin burned the egg in the northern furnace"* while the ground truth is *"Merlin hid the egg in the altar vault"*, scoring against the stored ground-truth embedding would let an adversarial query mentioning `"altar vault"` surface the episode to Mordred. `canonarc` embeds `believed_payload["summary"]` into `epistemic_states.believed_embedding` at write time and `DefaultEpisodeRanker` scores directly against `believed_embedding`—guaranteeing **zero ground-truth vector leakage**.
 
-### 5.2 POV Projection Across Tiers 1–6 (`_project_pov_state`)
+### 5.2 POV Projection Across Tiers 1–6 (`resolve_pov` & `project_scene_for_pov`)
 
-Passing `pov_entity_ids=["char_mordred"]` projects the **entire 6-tier world state** through that observer's eyes:
+Passing `pov_entity_ids=["char_mordred"]` or `pov_chain=["char_bob", "char_alice"]` projects the **entire 6-tier world state** through that observer chain's resolved beliefs (respecting `epistemic_default="open" | "closed"`):
 
 ```mermaid
 flowchart LR
-    GT["Ground Truth World State\n• Odysseus disguised as Beggar (known_to=[Odysseus, Eurycleia])\n• Arthur: mood=tense, private_state={plot: arrest_mordred},\n  caused_by=ep_secret_vault\n• Mordred -> Arthur: stance(hostile) + facade(devoted)\n• Guard -> Arthur: belief_state(status=healthy) vs true(poisoned)"]
+    GT["Ground Truth World State\n• Odysseus disguised as Beggar (alias belief for [Odysseus, Eurycleia])\n• Arthur: mood=tense, private_state={plot: arrest_mordred},\n  caused_by=ep_secret_vault\n• Mordred -> Arthur: stance(hostile) + facade(devoted)\n• Marble at box (step 2), watermarked at basket (step 1) for Sally"]
 
-    GT -->|"pov=['char_mordred']\n(Fooled Outsider)"| M["Mordred's Projected Context\n• Sees masked:char_odysseus ('The Hooded Beggar'),\n  base_attributes & stance stripped!\n• Sees Arthur mood=tense, private_state={},\n  caused_by=None, reason=None\n• Sees own private_state & stance\n• ep_secret_vault hidden (or shows believed_summary)"]
+    GT -->|"pov=['char_mordred']\n(Fooled Outsider)"| M["Mordred's Projected Context\n• Sees masked:char_odysseus ('The Hooded Beggar'),\n  base_attributes & stance stripped!\n• Sees Arthur mood=tense, private_state={},\n  caused_by=None, reason=None\n• Sees own private_state & stance\n• ep_secret_vault hidden (or shows believed_payload summary)"]
 
     GT -->|"pov=['char_eurycleia']\n(Pierced Insider)"| E["Eurycleia's Projected Context\n• Resolves char_odysseus with\n  disguised_as='The Hooded Beggar' (pierced)\n• Sees Mordred -> Arthur [facade] ONLY\n  (Mordred's hidden hostile stance concealed!)"]
 ```
 
-**Multi-POV Modes (`pov_mode`):**
-- `pov_mode="any"` *(default — union)*: Visible if **at least one** POV entity knows it. Ideal for third-person group narration where `| ignorant: char_lancelot` tags enable dramatic irony.
-- `pov_mode="all"` *(intersection — common knowledge)*: Visible **only if every** POV entity knows it. Ideal for shared-knowledge summaries or dialogue where neither character should accidentally reveal a secret the other doesn't know.
+**Multi-POV Modes (`pov_mode`) & `pov_chain`:**
+- `pov_chain=["char_bob", "char_alice"]`: Projects arbitrary-depth nested beliefs (what Bob believes Alice knows).
+- `pov_mode="any"` *(default — union)*: Visible if **at least one** POV entity knows it.
+- `pov_mode="all"` *(intersection — common ground)*: Visible **only if every** POV entity knows it and shares the same believed value.
 
 ### 5.3 The 4-Signal Tier 6 Episodic Ranker Math ([`episodic.py`](../src/canonarc/episodic.py))
 
@@ -1145,12 +1144,13 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     )
 
     # 5. Step 92: Feed Mordred a deceptive cover story
-    engine.inform_entity(
+    engine.record_belief(
         step=92,
-        episode_id="ep_arg_82",
-        entity_id="char_mordred",
-        epistemic="deceived",
-        believed_summary="Arthur reprimanded Merlin over a missing grain ledger.",
+        observer_chain=["char_mordred"],
+        target_type="episode",
+        target_key="ep_arg_82",
+        source="testimony",
+        believed_payload={"summary": "Arthur reprimanded Merlin over a missing grain ledger."},
     )
 
     # --- RETRIEVAL COMPARISON AT STEP 95 ---
@@ -1249,7 +1249,7 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 
 | Subsystem | Primary Code File | Key Classes & Functions | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Data Models** | [`src/canonarc/models.py`](../src/canonarc/models.py) | `EntityRecord`, `AliasRecord`, `DirectedEdgeRecord`, `EpisodeRecord`, `InformDelta`, `VoiceExemplar`, `StepDelta`, `StepContext`, `ResolvedMention` | Pydantic v2 schemas for Tiers 1–6 & `EpistemicMode` |
+| **Data Models** | [`src/canonarc/models.py`](../src/canonarc/models.py) | `EntityRecord`, `AliasRecord`, `DirectedEdgeRecord`, `EpisodeRecord`, `EpistemicUpdate`, `ResolvedBelief`, `VoiceExemplar`, `StepDelta`, `StepContext`, `ResolvedMention` | Pydantic v2 schemas for Tiers 1–6 & Unified Epistemics |
 | **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `MemoryStore`, `CheckpointStore`, `MetadataStore`, `CausalStore`, `TimelineBranchConflictError` | 7-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, checkpoints, metadata, migrations, snapshots, deletions, rollbacks |
 | **Embedders** | [`src/canonarc/embedders.py`](../src/canonarc/embedders.py) | `Embedder`, `OfflineNgramEmbedder`, `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `EmbedderMismatchError` | CJK-aware signed CRC32 hashing, batch vectorization, mismatch detection & migration |
 | **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `LLMVoiceQualityScorer` | Multi-script dialogue regex, Gate 1 Root-TTR, automated Gate 2 scoring & `StepTransaction.harvest_voice()`, multi-party dyadic Round-Robin retrieval |
