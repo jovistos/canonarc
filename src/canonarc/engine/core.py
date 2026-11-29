@@ -450,6 +450,7 @@ class CanonArcEngine:
         scene_id: str | None = None,
         voice_constraints: dict[str, str] | None = None,
         lang: str | None = None,
+        include_epistemic_gaps: bool = False,
     ) -> StepContext:
         return retrieve_context_impl(
             self,
@@ -473,6 +474,7 @@ class CanonArcEngine:
             scene_id=scene_id,
             voice_constraints=voice_constraints,
             lang=lang,
+            include_epistemic_gaps=include_epistemic_gaps,
         )
 
     # --- Transactional Context Manager ---

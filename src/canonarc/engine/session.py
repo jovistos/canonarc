@@ -159,6 +159,7 @@ class TimelineSession:
         scene_id: str | None = None,
         voice_constraints: dict[str, str] | None = None,
         lang: str | None = None,
+        include_epistemic_gaps: bool = False,
     ) -> StepContext:
         return self.engine.retrieve_context(
             step,
@@ -181,6 +182,7 @@ class TimelineSession:
             scene_id=scene_id,
             voice_constraints=voice_constraints,
             lang=lang,
+            include_epistemic_gaps=include_epistemic_gaps,
         )
 
     def step_transaction(
