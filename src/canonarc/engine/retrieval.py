@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..episodic import DEFAULT_EPISODIC_POLICY
 from ..models import (
@@ -9,6 +9,7 @@ from ..models import (
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
+    ResolvedBelief,
     ResolvedMention,
     StepContext,
     VoiceExemplar,
@@ -16,8 +17,9 @@ from ..models import (
 from ..presets import SchemaPolicy
 from ..store.protocols import fetch_active_graph_state
 from .epistemics import (
-    apply_epistemic_disguises,
-    project_pov_state,
+    project_scene_for_pov,
+    resolve_epistemic_disguises,
+    resolve_pov,
     resolve_speaker_voice_targets,
 )
 
@@ -33,8 +35,10 @@ def _resolve_mentions_with_halo(
     explicit_mentions: Sequence[str],
     active_entities: Sequence[EntityRecord],
     active_aliases: Sequence[AliasRecord],
-    pov_set: set[str],
+    alias_beliefs: dict[str, list[ResolvedBelief]],
+    has_pov: bool,
     pov_mode: Literal["any", "all"],
+    pov_chain_count: int,
     lang: str | None,
     allow_halo: bool,
 ) -> tuple[list[ResolvedMention], dict[str, AliasRecord], dict[str, AliasRecord]]:
@@ -45,11 +49,13 @@ def _resolve_mentions_with_halo(
         aliases=active_aliases,
         lang=lang,
     )
-    resolved_mentions, disguise_masks, pierced_disguises = apply_epistemic_disguises(
+    resolved_mentions, disguise_masks, pierced_disguises = resolve_epistemic_disguises(
         raw_mentions=raw_mentions,
         aliases=active_aliases,
-        pov_set=pov_set,
+        alias_beliefs=alias_beliefs,
+        has_pov=has_pov,
         pov_mode=pov_mode,
+        pov_chain_count=pov_chain_count,
     )
 
     entity_by_id = {e.entity_id: e for e in active_entities}
@@ -67,11 +73,13 @@ def _resolve_mentions_with_halo(
             aliases=active_aliases,
             lang=lang,
         )
-        halo_mentions, halo_masks, halo_pierced = apply_epistemic_disguises(
+        halo_mentions, halo_masks, halo_pierced = resolve_epistemic_disguises(
             raw_mentions=halo_raw,
             aliases=active_aliases,
-            pov_set=pov_set,
+            alias_beliefs=alias_beliefs,
+            has_pov=has_pov,
             pov_mode=pov_mode,
+            pov_chain_count=pov_chain_count,
         )
         seen_resolved_ids = {m.entity_id for m in resolved_mentions}
         for m in halo_mentions:
@@ -101,9 +109,8 @@ def _partition_scene_graph(
     masked_real_ids: set[str],
     disguise_masks: dict[str, AliasRecord],
     location_id: str | None,
-    pov_set: set[str],
+    pov_root_ids: set[str],
     fallback_on_empty_mentions: Literal["all", "pov_only", "none"],
-    belief_relation: str,
 ) -> tuple[
     list[EntityRecord],
     list[EntityRecord],
@@ -133,17 +140,15 @@ def _partition_scene_graph(
             present_entity_ids = {
                 e.entity_id for e in active_entities if e.entity_id not in masked_real_ids
             }
-        elif fallback_on_empty_mentions == "pov_only" and pov_set:
+        elif fallback_on_empty_mentions == "pov_only" and pov_root_ids:
             present_entity_ids = {
-                eid for eid in pov_set if eid not in masked_real_ids
+                eid for eid in pov_root_ids if eid not in masked_real_ids
             }
 
     in_scene_edges: list[DirectedEdgeRecord] = []
     background_edges: list[DirectedEdgeRecord] = []
     neighbor_entity_ids: set[str] = set()
     for edge in active_edges:
-        if edge.relation_type == belief_relation:
-            continue
         if edge.source_id in masked_real_ids or edge.target_id in masked_real_ids:
             continue
         src_present = edge.source_id in present_entity_ids
@@ -174,13 +179,13 @@ def _fetch_pov_known_episode_ids(
     timeline_id: str,
     cutoff_step: int,
     pov_entity_ids: Sequence[str] | None,
-    pov_set: set[str],
+    pov_chain: Sequence[str] | None,
     pov_mode: Literal["any", "all"],
     scene_entities: Sequence[EntityRecord],
     neighbor_entities: Sequence[EntityRecord],
     in_scene_edges: Sequence[DirectedEdgeRecord],
     background_edges: Sequence[DirectedEdgeRecord],
-) -> tuple[set[str], list[tuple[EpisodeRecord, bytes]] | None]:
+) -> set[str]:
     provenance_ep_ids = {
         eid
         for eid in (
@@ -192,27 +197,19 @@ def _fetch_pov_known_episode_ids(
         if eid
     }
     if not provenance_ep_ids:
-        return set(), None
+        return set()
 
     get_known_fn = getattr(engine.store, "get_known_episode_ids", None)
     if callable(get_known_fn):
-        known = get_known_fn(
+        return get_known_fn(
             timeline_id,
             cutoff_step,
             pov_entity_ids or (),
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
             episode_ids=sorted(provenance_ep_ids),
         )
-        return known, None
-
-    fallback_lineage_episodes = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
-    matcher = all if pov_mode == "all" else any
-    known = {
-        ep.episode_id
-        for ep, _ in fallback_lineage_episodes
-        if matcher(ep.known_by.get(pid) in ("direct", "told") for pid in pov_set)
-    }
-    return known, fallback_lineage_episodes
+    return set()
 
 
 def _retrieve_voice_exemplars(
@@ -308,10 +305,11 @@ def _retrieve_episodes(
     resolved_entity_ids: set[str],
     active_location_ids: set[str],
     pov_entity_ids: Sequence[str] | None,
+    pov_chain: Sequence[str] | None,
+    observer_chains: Sequence[Sequence[str]],
     pov_mode: Literal["any", "all"],
     policy: SchemaPolicy,
     top_k_episodes: int,
-    fallback_lineage_episodes: list[tuple[EpisodeRecord, bytes]] | None,
 ) -> list[EpisodeRecord]:
     if top_k_episodes <= 0:
         return []
@@ -331,27 +329,37 @@ def _retrieve_episodes(
     )
     clean_query = engine._strip_text(text)
 
-    if fallback_lineage_episodes is not None:
-        candidate_episodes = fallback_lineage_episodes
-    else:
-        candidate_limit = max(top_k_episodes * 20, 200)
-        sql_cue_ids = sorted(cue_entity_ids | active_location_ids)
-        try:
-            candidate_episodes = engine.store.get_lineage_episodes(
-                timeline_id,
-                cutoff_step,
-                limit=candidate_limit,
-                pov_entity_ids=pov_entity_ids,
-                pov_mode=pov_mode,
-                cue_entity_ids=sql_cue_ids,
-                pinned_episode_ids=sorted(pinned_episode_ids),
-                query_text=clean_query,
-            )
-        except TypeError:
-            candidate_episodes = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
+    candidate_limit = max(top_k_episodes * 20, 200)
+    sql_cue_ids = sorted(cue_entity_ids | active_location_ids)
+    try:
+        candidate_episodes = engine.store.get_lineage_episodes(
+            timeline_id,
+            cutoff_step,
+            limit=candidate_limit,
+            pov_entity_ids=pov_entity_ids if not pov_chain else None,
+            pov_chain=pov_chain,
+            pov_mode=pov_mode,
+            cue_entity_ids=sql_cue_ids,
+            pinned_episode_ids=sorted(pinned_episode_ids),
+            query_text=clean_query,
+        )
+    except TypeError:
+        candidate_episodes = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
 
     if not candidate_episodes:
         return []
+
+    episode_beliefs: dict[str, list[dict[str, Any]]] | None = None
+    if observer_chains:
+        get_ep_beliefs_fn = getattr(engine.store, "get_known_episode_beliefs", None)
+        if callable(get_ep_beliefs_fn):
+            episode_beliefs = get_ep_beliefs_fn(
+                timeline_id,
+                cutoff_step,
+                observer_chains,
+                pov_mode=pov_mode,
+                episode_ids=[ep.episode_id for ep, _ in candidate_episodes],
+            )
 
     episodic_policy = getattr(policy, "episodic_policy", DEFAULT_EPISODIC_POLICY)
     return engine.voice_bank.rank_episodes(
@@ -361,7 +369,9 @@ def _retrieve_episodes(
         scene_entity_ids=cue_entity_ids,
         pinned_episode_ids=pinned_episode_ids,
         pov_entity_ids=pov_entity_ids,
+        pov_chain=pov_chain,
         pov_mode=pov_mode,
+        episode_beliefs=episode_beliefs,
         policy=episodic_policy,
         top_k=top_k_episodes,
     )
@@ -393,7 +403,8 @@ def _build_entity_names_map(
         if ex.addressee_id:
             referenced_ids.add(ex.addressee_id)
     for ep in episodes:
-        referenced_ids.update(ep.known_by.keys())
+        referenced_ids.update(ep.participants.keys())
+        referenced_ids.update(ep.witnesses)
     for missing_id in sorted(referenced_ids - entity_names.keys()):
         if missing_id.startswith("masked:"):
             continue
@@ -415,7 +426,9 @@ def retrieve_context_impl(
     top_k_voice: int | None = None,
     top_k_episodes: int | None = None,
     pov_entity_ids: Sequence[str] | None = None,
+    pov_chain: Sequence[str] | None = None,
     pov_mode: Literal["any", "all"] = "any",
+    epistemic_default: Literal["closed", "open"] | None = None,
     edge_types: Sequence[str] | None = None,
     location_id: str | None = None,
     inclusive: bool = False,
@@ -430,6 +443,9 @@ def retrieve_context_impl(
     tl = timeline_id or engine.active_timeline
     policy = engine._policy
     cutoff_step = step if inclusive else (step - 1)
+    eff_default: Literal["closed", "open"] = (
+        epistemic_default if epistemic_default is not None else engine.epistemic_default
+    )
 
     has_edges = policy.has_tier(2)
     has_state = policy.has_tier(3)
@@ -446,7 +462,49 @@ def retrieve_context_impl(
         include_edges=has_edges,
     )
 
-    pov_set = set(pov_entity_ids) if pov_entity_ids else set()
+    clean_pov_chain = [c.strip() for c in (pov_chain or ()) if isinstance(c, str) and c.strip()]
+    if clean_pov_chain:
+        observer_chains: list[list[str]] = [clean_pov_chain]
+        eff_pov_mode: Literal["any", "all"] = "all"
+        pov_root_ids = {clean_pov_chain[0]}
+    elif pov_entity_ids:
+        pov_list = [pid.strip() for pid in pov_entity_ids if isinstance(pid, str) and pid.strip()]
+        observer_chains = [[pid] for pid in pov_list]
+        eff_pov_mode = pov_mode
+        pov_root_ids = set(pov_list)
+    else:
+        observer_chains = []
+        eff_pov_mode = pov_mode
+        pov_root_ids = set()
+
+    has_pov = len(observer_chains) > 0
+    resolved_beliefs_by_chain: list[list[ResolvedBelief]] = []
+    inactive_keys_by_chain: list[set[tuple[str, str]]] = []
+    alias_beliefs: dict[str, list[ResolvedBelief]] = {}
+    if has_pov:
+        for chain in observer_chains:
+            chain_beliefs = resolve_pov(
+                engine.store,
+                tl,
+                cutoff_step,
+                chain,
+                epistemic_default=eff_default,
+            )
+            resolved_beliefs_by_chain.append(chain_beliefs)
+            all_latest = engine.store.get_active_beliefs(
+                tl, cutoff_step, chain, include_inactive=True
+            )
+            inactive_keys_by_chain.append(
+                {
+                    (str(b["target_type"]), str(b["target_key"]))
+                    for b in all_latest
+                    if b["status"] != "active"
+                }
+            )
+            for b in chain_beliefs:
+                if b.target_type == "alias":
+                    alias_beliefs.setdefault(b.target_key, []).append(b)
+
     resolved_mentions, disguise_masks, pierced_disguises = _resolve_mentions_with_halo(
         engine,
         text=text,
@@ -454,8 +512,10 @@ def retrieve_context_impl(
         explicit_mentions=mentions,
         active_entities=active_entities,
         active_aliases=active_aliases,
-        pov_set=pov_set,
-        pov_mode=pov_mode,
+        alias_beliefs=alias_beliefs,
+        has_pov=has_pov,
+        pov_mode=eff_pov_mode,
+        pov_chain_count=len(observer_chains),
         lang=lang,
         allow_halo=has_edges or has_state,
     )
@@ -476,48 +536,50 @@ def retrieve_context_impl(
         masked_real_ids=masked_real_ids,
         disguise_masks=disguise_masks,
         location_id=location_id,
-        pov_set=pov_set,
+        pov_root_ids=pov_root_ids,
         fallback_on_empty_mentions=fallback_on_empty_mentions,
-        belief_relation=policy.belief_relation,
     )
 
     pov_known_episode_ids: set[str] = set()
-    fallback_lineage_episodes: list[tuple[EpisodeRecord, bytes]] | None = None
-    if pov_set and has_episodes:
-        pov_known_episode_ids, fallback_lineage_episodes = _fetch_pov_known_episode_ids(
+    if has_pov and has_episodes:
+        pov_known_episode_ids = _fetch_pov_known_episode_ids(
             engine,
             timeline_id=tl,
             cutoff_step=cutoff_step,
-            pov_entity_ids=pov_entity_ids,
-            pov_set=pov_set,
-            pov_mode=pov_mode,
+            pov_entity_ids=pov_entity_ids if not clean_pov_chain else None,
+            pov_chain=clean_pov_chain or None,
+            pov_mode=eff_pov_mode,
             scene_entities=scene_entities,
             neighbor_entities=neighbor_entities,
             in_scene_edges=in_scene_edges,
             background_edges=background_edges,
         )
 
-    projected_entities, projected_edges = project_pov_state(
+    projected_entities, projected_edges = project_scene_for_pov(
         scene_entities=scene_entities,
         scene_edges=in_scene_edges,
-        all_active_edges=active_edges,
-        pov_set=pov_set,
-        pov_mode=pov_mode,
+        observer_chains=observer_chains,
+        resolved_beliefs_by_chain=resolved_beliefs_by_chain,
+        pov_mode=eff_pov_mode,
+        epistemic_default=eff_default,
         pov_known_episode_ids=pov_known_episode_ids,
         disguise_masks=disguise_masks,
         pierced_disguises=pierced_disguises,
         policy=policy,
+        inactive_keys_by_chain=inactive_keys_by_chain,
     )
-    projected_related_entities, projected_background_edges = project_pov_state(
+    projected_related_entities, projected_background_edges = project_scene_for_pov(
         scene_entities=neighbor_entities,
         scene_edges=background_edges,
-        all_active_edges=active_edges,
-        pov_set=pov_set,
-        pov_mode=pov_mode,
+        observer_chains=observer_chains,
+        resolved_beliefs_by_chain=resolved_beliefs_by_chain,
+        pov_mode=eff_pov_mode,
+        epistemic_default=eff_default,
         pov_known_episode_ids=pov_known_episode_ids,
         disguise_masks={},
         pierced_disguises=pierced_disguises,
         policy=policy,
+        inactive_keys_by_chain=inactive_keys_by_chain,
     )
 
     voice_exemplars = _retrieve_voice_exemplars(
@@ -547,11 +609,12 @@ def retrieve_context_impl(
         projected_edges=projected_edges,
         resolved_entity_ids=resolved_entity_ids,
         active_location_ids=active_location_ids,
-        pov_entity_ids=pov_entity_ids,
-        pov_mode=pov_mode,
+        pov_entity_ids=pov_entity_ids if not clean_pov_chain else None,
+        pov_chain=clean_pov_chain or None,
+        observer_chains=observer_chains,
+        pov_mode=eff_pov_mode,
         policy=policy,
         top_k_episodes=eff_top_k_episodes,
-        fallback_lineage_episodes=fallback_lineage_episodes,
     )
 
     entity_names = _build_entity_names_map(

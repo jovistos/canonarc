@@ -10,7 +10,8 @@ from typing import Any, Literal
 from .audit import infer_audit_export_format
 from .bible import infer_export_format
 from .engine import CanonArcEngine
-from .models import TimelineInfo
+from .models import TargetType, TimelineInfo
+from .store.epistemics import parse_observer_chain
 
 
 def _render_tree(timelines: Sequence[TimelineInfo]) -> str:
@@ -61,10 +62,13 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             return 1
         target_step = args.step if args.step is not None else tl_info.head_step
         inclusive = args.step is None or bool(args.inclusive)
+        pov_chain = parse_observer_chain(args.pov_chain) if args.pov_chain else None
         ctx = engine.retrieve_context(
             target_step,
             text=args.text or "",
             pov_entity_ids=args.pov or None,
+            pov_chain=pov_chain,
+            epistemic_default=args.epistemic_default,
             inclusive=inclusive,
             timeline_id=args.timeline,
             fallback_on_empty_mentions="all" if not args.text else "pov_only",
@@ -73,6 +77,81 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             print(json.dumps(ctx.model_dump(), indent=2))
         else:
             print(engine.format_context(ctx))
+    return 0
+
+
+def _cmd_epistemic_diff(args: argparse.Namespace) -> int:
+    target_types: list[TargetType] | None = None
+    if args.target_types:
+        valid_type_map: dict[str, TargetType] = {
+            "entity": "entity",
+            "edge": "edge",
+            "alias": "alias",
+            "episode": "episode",
+        }
+        parsed_types: list[TargetType] = []
+        for raw_t in args.target_types.split(","):
+            t = raw_t.strip()
+            if not t:
+                continue
+            mapped = valid_type_map.get(t)
+            if mapped is None:
+                print(
+                    f"Error: invalid target type {t!r}; expected one of {sorted(valid_type_map)}.",
+                    file=sys.stderr,
+                )
+                return 2
+            parsed_types.append(mapped)
+        target_types = parsed_types or None
+
+    with CanonArcEngine(
+        args.db_path,
+        timeline_id=args.timeline,
+        epistemic_default=args.epistemic_default,
+        on_embedder_mismatch="ignore",
+    ) as engine:
+        tl_info = engine.store.get_timeline(args.timeline)
+        if tl_info is None:
+            print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
+            return 1
+        report = engine.epistemic_diff(
+            args.observer_a,
+            args.observer_b,
+            at_step=args.step,
+            perspective=args.perspective,
+            target_types=target_types,
+            epistemic_default=args.epistemic_default,
+            timeline_id=args.timeline,
+        )
+
+    if args.json:
+        print(json.dumps(report.model_dump(), indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"Epistemic diff ({report.perspective}) {report.observer_a} vs {report.observer_b} "
+            f"[timeline={report.timeline_id}, step={report.step}]:"
+        )
+        if not report.gaps:
+            print("  (no epistemic gaps)")
+        else:
+            for gap in report.gaps:
+                a_val = (
+                    json.dumps(gap.observer_a_belief.believed_value, ensure_ascii=False)
+                    if gap.observer_a_belief is not None
+                    else "<unknown>"
+                )
+                b_val = (
+                    json.dumps(gap.observer_b_belief.believed_value, ensure_ascii=False)
+                    if gap.observer_b_belief is not None
+                    else "<unknown>"
+                )
+                gt_suffix = ""
+                if gap.ground_truth_value is not None:
+                    gt_suffix = f" | ground_truth={json.dumps(gap.ground_truth_value, ensure_ascii=False)}"
+                print(
+                    f"  - [{gap.gap_kind}] {gap.target_type}:{gap.target_key} "
+                    f"| A={a_val} | B={b_val}{gt_suffix}"
+                )
     return 0
 
 
@@ -402,9 +481,49 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
     p_inspect.add_argument("--step", type=int, default=None, help="Step to inspect (default: head).")
     p_inspect.add_argument("--inclusive", action="store_true", help="Include changes at --step.")
     p_inspect.add_argument("--pov", action="append", default=[], help="POV entity_id (repeatable).")
+    p_inspect.add_argument(
+        "--pov-chain",
+        default=None,
+        help="Higher-order observer chain delimited by '>' (e.g. 'bob>alice').",
+    )
+    p_inspect.add_argument(
+        "--epistemic-default",
+        default=None,
+        choices=["open", "closed"],
+        help="Epistemic default policy for untracked facts (open or closed).",
+    )
     p_inspect.add_argument("--text", default="", help="Optional scene cue text.")
     p_inspect.add_argument("--json", action="store_true", help="Output JSON.")
     p_inspect.set_defaults(func=_cmd_inspect)
+
+    p_ediff = sub.add_parser(
+        "epistemic-diff",
+        help="Compare epistemic beliefs between two observers at a step.",
+    )
+    p_ediff.add_argument("db_path", help="Path to SQLite database file.")
+    p_ediff.add_argument("observer_a", help="Primary observer entity_id.")
+    p_ediff.add_argument("observer_b", help="Target observer entity_id.")
+    p_ediff.add_argument("--timeline", default="main", help="Timeline ID (default: main).")
+    p_ediff.add_argument("--step", type=int, default=None, help="Step to inspect (default: head).")
+    p_ediff.add_argument(
+        "--perspective",
+        default="subjective",
+        choices=["subjective", "omniscient"],
+        help="Comparison perspective: subjective (anti-metagaming) or omniscient (default: subjective).",
+    )
+    p_ediff.add_argument(
+        "--target-types",
+        default=None,
+        help="Optional comma-separated target types (entity,edge,alias,episode).",
+    )
+    p_ediff.add_argument(
+        "--epistemic-default",
+        default="open",
+        choices=["open", "closed"],
+        help="Epistemic default policy (default: open).",
+    )
+    p_ediff.add_argument("--json", action="store_true", help="Output JSON.")
+    p_ediff.set_defaults(func=_cmd_epistemic_diff)
 
     p_diff = sub.add_parser("diff", help="Diff active world state between two timelines.")
     p_diff.add_argument("db_path", help="Path to SQLite database file.")

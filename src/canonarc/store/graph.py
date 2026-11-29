@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +13,7 @@ from ..models import (
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
+    EpistemicUpdate,
     StepDelta,
 )
 from .schema import (
@@ -34,7 +35,16 @@ class _GraphStoreMixin:
             episodes: Sequence[tuple[EpisodeRecord, bytes]],
             *,
             timeline_id: str = "main",
+            auto_witness_epistemics: bool = True,
         ) -> None: ...
+        def _insert_epistemic_updates_in_tx(
+            self,
+            updates: Sequence[EpistemicUpdate],
+            *,
+            step: int,
+            timeline_id: str = "main",
+            embeddings: Mapping[int, bytes] | None = None,
+        ) -> list[int]: ...
 
     # --- Lineage Queries ---
 
@@ -179,7 +189,6 @@ class _GraphStoreMixin:
             entity_id=rev["source_id"],
             kind=p.get("kind", "epithet"),
             lang=p.get("lang"),
-            known_to=p.get("known_to"),
             persona_name=p.get("persona_name"),
             valid_from_step=rev["valid_from_step"],
         )
@@ -309,15 +318,13 @@ class _GraphStoreMixin:
         alias: str | AliasRecord,
         default_kind: str = "epithet",
     ) -> None:
-        """Inserts an alias revision preserving kind, lang, known_to, and persona_name."""
+        """Inserts an alias revision preserving kind, lang, and persona_name."""
         if isinstance(alias, AliasRecord):
             alias_str = alias.alias.strip()
             target_entity_id = alias.entity_id or entity_id
             alias_payload: dict[str, Any] = {"alias": alias_str, "kind": alias.kind}
             if alias.lang is not None and alias.lang.strip():
                 alias_payload["lang"] = alias.lang.strip().lower()
-            if alias.known_to is not None:
-                alias_payload["known_to"] = alias.known_to
             if alias.persona_name is not None:
                 alias_payload["persona_name"] = alias.persona_name
         else:
@@ -335,7 +342,6 @@ class _GraphStoreMixin:
             if (
                 existing_payload.get("kind") == "disguise"
                 and alias_payload.get("kind") == "epithet"
-                and alias_payload.get("known_to") is None
             ):
                 return
             if existing_payload == alias_payload:
@@ -538,6 +544,8 @@ class _GraphStoreMixin:
         *,
         timeline_id: str = "main",
         episode_embeddings: dict[str, bytes] | None = None,
+        epistemic_embeddings: Mapping[int, bytes] | None = None,
+        auto_witness_epistemics: bool = True,
     ) -> list[EpisodeRecord]:
         """Applies StepDelta by resolving current active state and writing complete materialized revisions."""
         committed_episodes: list[EpisodeRecord] = []
@@ -555,15 +563,18 @@ class _GraphStoreMixin:
                     )
                     to_insert.append((item, emb))
                     committed_episodes.append(item)
-                self._insert_episodes_in_tx(to_insert, timeline_id=timeline_id)
+                self._insert_episodes_in_tx(
+                    to_insert,
+                    timeline_id=timeline_id,
+                    auto_witness_epistemics=auto_witness_epistemics,
+                )
 
-            for inf in delta.inform:
-                self.conn.execute(
-                    """
-                    INSERT INTO episode_epistemics (timeline_id, step, episode_id, entity_id, epistemic, believed_summary)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (timeline_id, step, inf.episode_id, inf.entity_id, inf.epistemic, inf.believed_summary),
+            if delta.epistemic_updates:
+                self._insert_epistemic_updates_in_tx(
+                    delta.epistemic_updates,
+                    step=step,
+                    timeline_id=timeline_id,
+                    embeddings=epistemic_embeddings,
                 )
 
             for ed in delta.entities:

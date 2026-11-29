@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -9,9 +9,10 @@ from ..models import (
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
+    EpistemicUpdate,
     StepCheckpoint,
     StepDelta,
+    TargetType,
     TimelineInfo,
     VoiceExemplar,
 )
@@ -67,6 +68,7 @@ class MemoryStore(Protocol):
         *,
         timeline_id: str = "main",
         episode_embeddings: dict[str, bytes] | None = None,
+        epistemic_embeddings: Mapping[int, bytes] | None = None,
     ) -> list[EpisodeRecord]: ...
     def insert_episodes(
         self,
@@ -74,13 +76,48 @@ class MemoryStore(Protocol):
         *,
         timeline_id: str = "main",
     ) -> None: ...
-    def record_epistemic(
+    def record_epistemic_updates(
         self,
-        inform: InformDelta,
+        updates: Sequence[EpistemicUpdate],
         *,
         step: int,
         timeline_id: str = "main",
-    ) -> None: ...
+        embeddings: Mapping[int, bytes] | None = None,
+    ) -> list[int]: ...
+    def get_active_beliefs(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+        observer_chain: Sequence[str],
+        *,
+        target_types: Sequence[TargetType] | None = None,
+        target_keys: Sequence[str] | None = None,
+        include_inactive: bool = False,
+    ) -> list[dict[str, Any]]: ...
+    def resolve_watermarked_graph(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+        observer_chain: Sequence[str],
+        *,
+        target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
+    ) -> list[dict[str, Any]]: ...
+    def get_known_episode_beliefs(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+        observer_chains: Sequence[Sequence[str]],
+        *,
+        pov_mode: Literal["any", "all"] = "any",
+        episode_ids: Sequence[str] | None = None,
+    ) -> dict[str, list[dict[str, Any]]]: ...
+    def get_target_observers(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+        target_type: TargetType,
+        target_key: str,
+    ) -> dict[str, Any]: ...
     def get_lineage_episodes(
         self,
         timeline_id: str,
@@ -90,6 +127,7 @@ class MemoryStore(Protocol):
         episode_ids: Sequence[str] | None = None,
         limit: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
         cue_entity_ids: Sequence[str] | None = None,
         pinned_episode_ids: Sequence[str] | None = None,
@@ -101,6 +139,7 @@ class MemoryStore(Protocol):
         cutoff_step: int | None,
         pov_entity_ids: Sequence[str],
         *,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
         episode_ids: Sequence[str] | None = None,
     ) -> set[str]: ...

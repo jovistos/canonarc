@@ -46,7 +46,9 @@ class StepTransaction:
         top_k_voice: int | None = None,
         top_k_episodes: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        epistemic_default: Literal["closed", "open"] | None = None,
         edge_types: Sequence[str] | None = None,
         location_id: str | None = None,
         timeline_id: str | None = None,
@@ -64,7 +66,9 @@ class StepTransaction:
         self.top_k_voice = top_k_voice
         self.top_k_episodes = top_k_episodes
         self.pov_entity_ids = pov_entity_ids
+        self.pov_chain = pov_chain
         self.pov_mode = pov_mode
+        self.epistemic_default = epistemic_default
         self.edge_types = edge_types
         self.location_id = location_id
         self.timeline_id = timeline_id or engine.active_timeline
@@ -128,7 +132,9 @@ class StepTransaction:
             top_k_voice=self.top_k_voice,
             top_k_episodes=self.top_k_episodes,
             pov_entity_ids=self.pov_entity_ids,
+            pov_chain=self.pov_chain,
             pov_mode=self.pov_mode,
+            epistemic_default=self.epistemic_default,
             edge_types=self.edge_types,
             location_id=self.location_id,
             timeline_id=self.timeline_id,
@@ -433,7 +439,7 @@ class StepTransaction:
                 "entities": len(self._staged_delta.entities),
                 "edges": len(self._staged_delta.edges),
                 "episodes": len(self._staged_delta.episodes),
-                "inform": len(self._staged_delta.inform),
+                "epistemic_updates": len(self._staged_delta.epistemic_updates),
             }
 
         if self._voice_harvested_count > 0:

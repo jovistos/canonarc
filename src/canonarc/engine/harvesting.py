@@ -236,7 +236,7 @@ def resolve_harvest_metadata(
                     meta[k] = str(val).strip()
 
         for (_, _, rel_type), state in edge_map.items():
-            if rel_type in policy.edge_layer_order or rel_type == policy.belief_relation:
+            if rel_type in policy.edge_layer_order:
                 continue
             for k in target_keys:
                 if k not in meta:

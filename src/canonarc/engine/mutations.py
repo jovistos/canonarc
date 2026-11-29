@@ -5,7 +5,17 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..embedders import embed_texts_batch
-from ..models import EntityDelta, EpisodeRecord, StepDelta, VoiceExemplar
+from ..models import (
+    DirectedEdgeRecord,
+    EntityDelta,
+    EntityRecord,
+    EpisodeRecord,
+    EpistemicUpdate,
+    StepDelta,
+    VoiceExemplar,
+)
+from ..observability import ExplicitWitnessPolicy
+from ..store.protocols import fetch_active_graph_state
 from .traces import _ACTIVE_COMMIT_EPISODES
 
 if TYPE_CHECKING:
@@ -21,6 +31,29 @@ def _embed_prepared_episodes(
     vectors = embed_texts_batch(engine.voice_bank.embedder, [ep.summary for ep in episodes])
     engine._record_embedder_metadata(vectors)
     return [(ep, vec.tobytes()) for ep, vec in zip(episodes, vectors)]
+
+
+def embed_epistemic_updates(
+    engine: CanonArcEngine,
+    updates: Sequence[EpistemicUpdate],
+) -> dict[int, bytes]:
+    """Batch-embeds believed_payload['summary'] for overridden episode beliefs (zero-leak vector isolation)."""
+    to_embed_indices: list[int] = []
+    to_embed_texts: list[str] = []
+    for idx, upd in enumerate(updates):
+        if (
+            upd.target_type == "episode"
+            and isinstance(upd.believed_payload, dict)
+            and isinstance(upd.believed_payload.get("summary"), str)
+            and upd.believed_payload["summary"].strip()
+        ):
+            to_embed_indices.append(idx)
+            to_embed_texts.append(upd.believed_payload["summary"].strip())
+    if not to_embed_texts:
+        return {}
+    vectors = embed_texts_batch(engine.voice_bank.embedder, to_embed_texts)
+    engine._record_embedder_metadata(vectors)
+    return {idx: vec.tobytes() for idx, vec in zip(to_embed_indices, vectors)}
 
 
 def apply_delta_impl(
@@ -61,8 +94,10 @@ def apply_delta_impl(
     else:
         if delta.episodes:
             delta_updates["episodes"] = []
-        if delta.inform:
-            delta_updates["inform"] = []
+        if delta.epistemic_updates:
+            non_ep = [u for u in delta.epistemic_updates if u.target_type != "episode"]
+            if len(non_ep) != len(delta.epistemic_updates):
+                delta_updates["epistemic_updates"] = non_ep
 
     if not has_edges and delta.edges:
         delta_updates["edges"] = []
@@ -100,9 +135,40 @@ def apply_delta_impl(
         delta_updates["edges"] = []
 
     delta_to_apply = delta.model_copy(update=delta_updates) if delta_updates else delta
-    return engine.store.apply_delta(
-        step, delta_to_apply, timeline_id=tl, episode_embeddings=ep_embeddings
+
+    obs_policy = engine.observability_policy
+    active_entities: Sequence[EntityRecord] = ()
+    active_edges: Sequence[DirectedEdgeRecord] = ()
+    if type(obs_policy) is not ExplicitWitnessPolicy:
+        active_entities, _, active_edges = fetch_active_graph_state(
+            engine.store, tl, step, include_edges=has_edges
+        )
+    derived_epistemics = obs_policy.derive_epistemics(
+        step=step,
+        delta=delta_to_apply,
+        active_entities=active_entities,
+        active_edges=active_edges,
     )
+    if not has_episodes:
+        derived_epistemics = [u for u in derived_epistemics if u.target_type != "episode"]
+    if derived_epistemics != delta_to_apply.epistemic_updates:
+        delta_to_apply = delta_to_apply.model_copy(
+            update={"epistemic_updates": derived_epistemics}
+        )
+
+    epistemic_embeddings = embed_epistemic_updates(engine, delta_to_apply.epistemic_updates)
+    apply_kwargs: dict[str, Any] = {
+        "timeline_id": tl,
+        "episode_embeddings": ep_embeddings,
+        "auto_witness_epistemics": False,
+    }
+    if epistemic_embeddings:
+        apply_kwargs["epistemic_embeddings"] = epistemic_embeddings
+    try:
+        return engine.store.apply_delta(step, delta_to_apply, **apply_kwargs)
+    except TypeError:
+        apply_kwargs.pop("auto_witness_epistemics", None)
+        return engine.store.apply_delta(step, delta_to_apply, **apply_kwargs)
 
 
 def index_episodes_impl(

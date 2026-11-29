@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 
@@ -206,7 +206,9 @@ class VoiceBank:
         scene_entity_ids: set[str],
         pinned_episode_ids: set[str] | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        episode_beliefs: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
         policy: EpisodicScoringPolicy = DEFAULT_EPISODIC_POLICY,
         top_k: int = 5,
     ) -> list[EpisodeRecord]:
@@ -218,7 +220,9 @@ class VoiceBank:
             scene_entity_ids=scene_entity_ids,
             pinned_episode_ids=pinned_episode_ids,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
+            episode_beliefs=episode_beliefs,
             policy=policy,
             top_k=top_k,
         )

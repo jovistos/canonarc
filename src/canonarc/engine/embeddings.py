@@ -105,11 +105,13 @@ def _reembed_rows_batched(
 
 
 def reindex_embeddings_impl(engine: CanonArcEngine, *, batch_size: int = 128) -> dict[str, int]:
-    """Re-embeds all stored episodes and voice exemplars in batches using the active embedder."""
+    """Re-embeds all stored episodes, voice exemplars, and epistemic overrides in batches using the active embedder."""
     list_ep = getattr(engine.store, "list_all_episodes_for_reembed", None)
     list_vo = getattr(engine.store, "list_all_voice_exemplars_for_reembed", None)
     upd_ep = getattr(engine.store, "update_episode_embeddings", None)
     upd_vo = getattr(engine.store, "update_voice_embeddings", None)
+    list_epi = getattr(engine.store, "list_all_epistemic_overrides_for_reembed", None)
+    upd_epi = getattr(engine.store, "update_epistemic_embeddings", None)
     set_meta = getattr(engine.store, "set_embedding_metadata", None)
     if not (
         callable(list_ep)
@@ -131,6 +133,17 @@ def reindex_embeddings_impl(engine: CanonArcEngine, *, batch_size: int = 128) ->
         engine, vo_rows, step_size=step_size, detected_dim=detected_dim
     )
 
+    epi_updates: list[tuple[int, bytes]] = []
+    if callable(list_epi) and callable(upd_epi):
+        epi_rows: list[tuple[int, str]] = list_epi()
+        for i in range(0, len(epi_rows), step_size):
+            chunk = epi_rows[i : i + step_size]
+            vecs = embed_texts_batch(engine.voice_bank.embedder, [r[1] for r in chunk])
+            if vecs and detected_dim is None:
+                detected_dim = len(vecs[0])
+            for (epi_id, _), vec in zip(chunk, vecs):
+                epi_updates.append((epi_id, vec.tobytes()))
+
     current_id, known_dim = get_embedder_info(engine.voice_bank.embedder)
     final_dim = detected_dim or known_dim
     if final_dim is None:
@@ -140,6 +153,7 @@ def reindex_embeddings_impl(engine: CanonArcEngine, *, batch_size: int = 128) ->
     with engine._store_transaction():
         n_ep = upd_ep(ep_updates)
         n_vo = upd_vo(vo_updates)
+        n_epi = upd_epi(epi_updates) if (callable(list_epi) and callable(upd_epi)) else 0
         set_meta(current_id, final_dim)
     engine._embedder_verified = True
-    return {"episodes": n_ep, "voice_exemplars": n_vo}
+    return {"episodes": n_ep, "voice_exemplars": n_vo, "epistemic_overrides": n_epi}

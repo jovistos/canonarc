@@ -235,7 +235,6 @@ def _render_json(
                         "alias": a.alias,
                         "kind": a.kind,
                         "lang": a.lang,
-                        "known_to": a.known_to,
                         "persona_name": a.persona_name,
                     }.items()
                     if v is not None

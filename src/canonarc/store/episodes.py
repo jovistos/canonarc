@@ -4,11 +4,12 @@ import json
 import sqlite3
 import threading
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import EpisodeRecord, InformDelta, VoiceExemplar
+from ..models import EpisodeRecord, EpistemicUpdate, VoiceExemplar
+from .epistemics import canonical_observer_chain
 from .schema import (
     LINEAGE_CTE_SQL,
     _bind_in_clause,
@@ -26,6 +27,23 @@ class _EpisodeStoreMixin:
         _lock: threading.RLock
 
         def transaction(self) -> AbstractContextManager[None]: ...
+        def _insert_epistemic_updates_in_tx(
+            self,
+            updates: Sequence[EpistemicUpdate],
+            *,
+            step: int,
+            timeline_id: str = "main",
+            embeddings: Mapping[int, bytes] | None = None,
+        ) -> list[int]: ...
+        def get_known_episode_beliefs(
+            self,
+            timeline_id: str,
+            cutoff_step: int | None,
+            observer_chains: Sequence[Sequence[str]],
+            *,
+            pov_mode: Literal["any", "all"] = "any",
+            episode_ids: Sequence[str] | None = None,
+        ) -> dict[str, list[dict[str, Any]]]: ...
 
     # --- Tier 6: Episodic Event Ledger Storage & Retrieval ---
 
@@ -34,6 +52,7 @@ class _EpisodeStoreMixin:
         episodes: Sequence[tuple[EpisodeRecord, bytes]],
         *,
         timeline_id: str = "main",
+        auto_witness_epistemics: bool = True,
     ) -> None:
         for ep, emb_bytes in episodes:
             ep_id = ep.episode_id or f"ep_{ep.step}_{uuid.uuid4().hex[:8]}"
@@ -57,21 +76,42 @@ class _EpisodeStoreMixin:
                     emb_bytes,
                 ),
             )
-            initial_known: dict[str, str] = {}
-            for ent_id in ep.participants:
-                initial_known[ent_id] = "direct"
-            for wit_id in ep.witnesses:
-                initial_known[wit_id] = "direct"
-            for ent_id, mode in ep.known_by.items():
-                initial_known[ent_id] = mode
-
-            for ent_id, raw_mode in initial_known.items():
-                self.conn.execute(
-                    """
-                    INSERT INTO episode_epistemics (timeline_id, step, episode_id, entity_id, epistemic, believed_summary)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (timeline_id, ep.step, ep_id, ent_id, raw_mode, ep.believed_summaries.get(ent_id)),
+            if not auto_witness_epistemics:
+                continue
+            direct_witnesses = sorted(
+                {eid for eid in (*ep.participants.keys(), *ep.witnesses) if eid}
+            )
+            if len(direct_witnesses) >= 2:
+                self._insert_epistemic_updates_in_tx(
+                    [
+                        EpistemicUpdate(
+                            scope="group",
+                            group_members=direct_witnesses,
+                            target_type="episode",
+                            target_key=ep_id,
+                            status="active",
+                            source="perception",
+                            as_of_step=ep.step,
+                        )
+                    ],
+                    step=ep.step,
+                    timeline_id=timeline_id,
+                )
+            elif len(direct_witnesses) == 1:
+                self._insert_epistemic_updates_in_tx(
+                    [
+                        EpistemicUpdate(
+                            scope="chain",
+                            observer_chain=direct_witnesses,
+                            target_type="episode",
+                            target_key=ep_id,
+                            status="active",
+                            source="perception",
+                            as_of_step=ep.step,
+                        )
+                    ],
+                    step=ep.step,
+                    timeline_id=timeline_id,
                 )
 
     def insert_episodes(
@@ -82,22 +122,6 @@ class _EpisodeStoreMixin:
     ) -> None:
         with self.transaction():
             self._insert_episodes_in_tx(episodes, timeline_id=timeline_id)
-
-    def record_epistemic(
-        self,
-        inform: InformDelta,
-        *,
-        step: int,
-        timeline_id: str = "main",
-    ) -> None:
-        with self.transaction():
-            self.conn.execute(
-                """
-                INSERT INTO episode_epistemics (timeline_id, step, episode_id, entity_id, epistemic, believed_summary)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (timeline_id, step, inform.episode_id, inform.entity_id, inform.epistemic, inform.believed_summary),
-            )
 
     def delete_episodes(
         self,
@@ -116,7 +140,7 @@ class _EpisodeStoreMixin:
                 (timeline_id, *ids),
             )
             c2 = self.conn.execute(
-                f"DELETE FROM episode_epistemics WHERE timeline_id = ? AND episode_id IN ({placeholders})",
+                f"DELETE FROM epistemic_states WHERE timeline_id = ? AND target_type = 'episode' AND target_key IN ({placeholders})",
                 (timeline_id, *ids),
             )
             return c1.rowcount + c2.rowcount
@@ -137,61 +161,38 @@ class _EpisodeStoreMixin:
         cutoff_step: int | None,
         pov_entity_ids: Sequence[str],
         *,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
         episode_ids: Sequence[str] | None = None,
     ) -> set[str]:
-        """Returns the subset of episode_ids known to pov_entity_ids under pov_mode."""
-        pov_list = sorted({pid for pid in pov_entity_ids if pid})
-        if not pov_list:
-            return set()
-        if episode_ids is not None and len(episode_ids) == 0:
-            return set()
-
-        params: dict[str, Any] = {"timeline_id": timeline_id, "cutoff_step": cutoff_step}
-        pov_in = _bind_in_clause("pov", pov_list, params)
-        ep_filter = ""
-        if episode_ids is not None:
-            ep_list = sorted({eid for eid in episode_ids if eid})
-            if not ep_list:
-                return set()
-            ep_in = _bind_in_clause("ep", ep_list, params)
-            ep_filter = f"AND ep.episode_id IN ({ep_in})"
-
-        if pov_mode == "all":
-            params["pov_count"] = len(pov_list)
-            outer_select = (
-                "SELECT episode_id FROM latest_epistemics "
-                "WHERE ep_rn = 1 AND epistemic NOT IN ('forgotten', 'suppressed', 'deceived') "
-                "GROUP BY episode_id HAVING COUNT(DISTINCT entity_id) = :pov_count"
-            )
+        """Returns the subset of episode_ids actively and truthfully known to the observer(s)."""
+        if pov_chain:
+            chains: list[list[str]] = [[c.strip() for c in pov_chain if c and c.strip()]]
+            eff_mode: Literal["any", "all"] = "all"
         else:
-            outer_select = (
-                "SELECT DISTINCT episode_id FROM latest_epistemics "
-                "WHERE ep_rn = 1 AND epistemic NOT IN ('forgotten', 'suppressed', 'deceived')"
-            )
+            pov_list = sorted({pid for pid in pov_entity_ids if pid})
+            if not pov_list:
+                return set()
+            chains = [[pid] for pid in pov_list]
+            eff_mode = pov_mode
 
-        query = (
-            LINEAGE_CTE_SQL
-            + f""",
-        latest_epistemics AS (
-            SELECT ep.episode_id, ep.entity_id, ep.epistemic,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY ep.episode_id, ep.entity_id
-                       ORDER BY ep.step DESC, l.depth ASC, ep.id DESC
-                   ) AS ep_rn
-            FROM episode_epistemics ep
-            JOIN lineage l
-              ON ep.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR ep.step <= l.max_step)
-            WHERE ep.entity_id IN ({pov_in})
-            {ep_filter}
+        beliefs_by_ep = self.get_known_episode_beliefs(
+            timeline_id,
+            cutoff_step,
+            chains,
+            pov_mode=eff_mode,
+            episode_ids=episode_ids,
         )
-        {outer_select};
-        """
-        )
-        with self._lock:
-            rows = self.conn.execute(query, params).fetchall()
-        return {row["episode_id"] for row in rows}
+        known: set[str] = set()
+        for ep_id, beliefs in beliefs_by_ep.items():
+            # Exclude deceived/overridden beliefs from true provenance knowledge
+            non_deceived = [b for b in beliefs if b.get("believed_payload") is None]
+            if eff_mode == "all":
+                if len(non_deceived) == len(chains):
+                    known.add(ep_id)
+            elif non_deceived:
+                known.add(ep_id)
+        return known
 
     @staticmethod
     def _build_lineage_episodes_query(
@@ -202,6 +203,7 @@ class _EpisodeStoreMixin:
         episode_ids: Sequence[str] | None,
         limit: int | None,
         pov_entity_ids: Sequence[str] | None,
+        pov_chain: Sequence[str] | None,
         pov_mode: Literal["any", "all"],
         cue_entity_ids: Sequence[str] | None,
         pinned_episode_ids: Sequence[str] | None,
@@ -222,22 +224,73 @@ class _EpisodeStoreMixin:
         ep_where_sql = ("WHERE " + " AND ".join(ep_where_clauses)) if ep_where_clauses else ""
 
         ctes: list[str] = []
+        clean_chain = [c.strip() for c in (pov_chain or ()) if isinstance(c, str) and c.strip()]
         pov_list = sorted({pid for pid in (pov_entity_ids or ()) if pid})
         pov_filter_sql = ""
-        if pov_list:
-            pov_in = _bind_in_clause("pov", pov_list, params)
+
+        if clean_chain:
+            params["pov_chain_str"] = canonical_observer_chain(clean_chain)
+            u_agents = sorted(set(clean_chain))
+            params["pov_u_count"] = len(u_agents)
+            u_in = _bind_in_clause("pov_u", u_agents, params)
             ctes.append(
                 f"""latest_epistemics AS (
-            SELECT ep.episode_id, ep.entity_id, ep.epistemic,
+            SELECT es.target_key AS episode_id, es.status,
                    ROW_NUMBER() OVER (
-                       PARTITION BY ep.episode_id, ep.entity_id
-                       ORDER BY ep.step DESC, l.depth ASC, ep.id DESC
+                       PARTITION BY es.target_key
+                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
                    ) AS ep_rn
-            FROM episode_epistemics ep
+            FROM epistemic_states es
             JOIN lineage l
-              ON ep.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR ep.step <= l.max_step)
-            WHERE ep.entity_id IN ({pov_in})
+              ON es.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR es.step <= l.max_step)
+            WHERE es.target_type = 'episode'
+              AND (
+                  (es.scope = 'chain' AND es.observer_chain = :pov_chain_str)
+                  OR (es.scope = 'public')
+                  OR (es.scope = 'group' AND (
+                      SELECT COUNT(*)
+                      FROM epistemic_group_members gm
+                      WHERE gm.epistemic_id = es.id
+                        AND gm.entity_id IN ({u_in})
+                  ) = :pov_u_count)
+              )
+        )"""
+            )
+            ctes.append(
+                """pov_visible AS (
+            SELECT episode_id
+            FROM latest_epistemics
+            WHERE ep_rn = 1 AND status = 'active'
+        )"""
+            )
+            pov_filter_sql = "AND episode_id IN (SELECT episode_id FROM pov_visible)"
+        elif pov_list:
+            agent_values: list[str] = []
+            for idx, pid in enumerate(pov_list):
+                key = f"pov_{idx}"
+                params[key] = pid
+                agent_values.append(f"(:{key})")
+            ctes.append(f"pov_agents(agent_id) AS (VALUES {', '.join(agent_values)})")
+            ctes.append(
+                """latest_epistemics AS (
+            SELECT es.target_key AS episode_id, pa.agent_id, es.status,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY es.target_key, pa.agent_id
+                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
+                   ) AS ep_rn
+            FROM epistemic_states es
+            JOIN lineage l
+              ON es.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR es.step <= l.max_step)
+            JOIN pov_agents pa
+              ON (es.scope = 'chain' AND es.observer_chain = pa.agent_id)
+              OR (es.scope = 'public')
+              OR (es.scope = 'group' AND EXISTS (
+                  SELECT 1 FROM epistemic_group_members gm
+                  WHERE gm.epistemic_id = es.id AND gm.entity_id = pa.agent_id
+              ))
+            WHERE es.target_type = 'episode'
         )"""
             )
             if pov_mode == "all":
@@ -246,9 +299,9 @@ class _EpisodeStoreMixin:
                     """pov_visible AS (
             SELECT episode_id
             FROM latest_epistemics
-            WHERE ep_rn = 1 AND epistemic NOT IN ('forgotten', 'suppressed')
+            WHERE ep_rn = 1 AND status = 'active'
             GROUP BY episode_id
-            HAVING COUNT(DISTINCT entity_id) = :pov_count
+            HAVING COUNT(DISTINCT agent_id) = :pov_count
         )"""
                 )
             else:
@@ -256,7 +309,7 @@ class _EpisodeStoreMixin:
                     """pov_visible AS (
             SELECT DISTINCT episode_id
             FROM latest_epistemics
-            WHERE ep_rn = 1 AND epistemic NOT IN ('forgotten', 'suppressed')
+            WHERE ep_rn = 1 AND status = 'active'
         )"""
                 )
             pov_filter_sql = "AND episode_id IN (SELECT episode_id FROM pov_visible)"
@@ -333,39 +386,6 @@ class _EpisodeStoreMixin:
         )
         return ep_query, params
 
-    @staticmethod
-    def _resolve_epistemic_maps(
-        epistemic_rows: Sequence[sqlite3.Row],
-    ) -> tuple[
-        dict[str, dict[str, Literal["direct", "told", "deceived"]]],
-        dict[str, dict[str, str]],
-    ]:
-        known_map: dict[str, dict[str, Literal["direct", "told", "deceived"]]] = {}
-        believed_map: dict[str, dict[str, str]] = {}
-        for row in epistemic_rows:
-            ep_id = row["episode_id"]
-            ent_id = row["entity_id"]
-            raw_mode = row["epistemic"]
-            if raw_mode in ("forgotten", "suppressed"):
-                if ep_id in known_map:
-                    known_map[ep_id].pop(ent_id, None)
-                if ep_id in believed_map:
-                    believed_map[ep_id].pop(ent_id, None)
-                continue
-            if raw_mode == "direct":
-                mode: Literal["direct", "told", "deceived"] = "direct"
-            elif raw_mode == "deceived":
-                mode = "deceived"
-            else:
-                mode = "told"
-            known_map.setdefault(ep_id, {})[ent_id] = mode
-            if mode == "deceived":
-                if row["believed_summary"]:
-                    believed_map.setdefault(ep_id, {})[ent_id] = row["believed_summary"]
-            elif ep_id in believed_map and ent_id in believed_map[ep_id]:
-                believed_map[ep_id].pop(ent_id, None)
-        return known_map, believed_map
-
     def get_lineage_episodes(
         self,
         timeline_id: str,
@@ -375,12 +395,13 @@ class _EpisodeStoreMixin:
         episode_ids: Sequence[str] | None = None,
         limit: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
         cue_entity_ids: Sequence[str] | None = None,
         pinned_episode_ids: Sequence[str] | None = None,
         query_text: str = "",
     ) -> list[tuple[EpisodeRecord, bytes]]:
-        """Retrieves episodes visible along the lineage with step <= cutoff_step, with resolved epistemic map."""
+        """Retrieves episodes visible along the lineage with step <= cutoff_step."""
         if episode_ids is not None and len(episode_ids) == 0:
             return []
 
@@ -391,6 +412,7 @@ class _EpisodeStoreMixin:
             episode_ids=episode_ids,
             limit=limit,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
             cue_entity_ids=cue_entity_ids,
             pinned_episode_ids=pinned_episode_ids,
@@ -406,37 +428,6 @@ class _EpisodeStoreMixin:
             ep_rows = cursor.fetchall()
             if not ep_rows:
                 return []
-
-            epistemic_params: dict[str, Any] = {
-                "timeline_id": timeline_id,
-                "cutoff_step": cutoff_step,
-            }
-            if episode_id is not None:
-                epistemic_params["episode_id"] = episode_id
-                epistemic_filter = "WHERE ep.episode_id = :episode_id"
-            elif limit is not None or episode_ids is not None:
-                selected_ids = [row["episode_id"] for row in ep_rows]
-                sel_in = _bind_in_clause("sel_ep", selected_ids, epistemic_params)
-                epistemic_filter = f"WHERE ep.episode_id IN ({sel_in})"
-            else:
-                epistemic_filter = ""
-
-            epistemic_query = (
-                LINEAGE_CTE_SQL
-                + f"""
-            SELECT ep.episode_id, ep.entity_id, ep.epistemic, ep.believed_summary, ep.step, l.depth
-            FROM episode_epistemics ep
-            JOIN lineage l
-              ON ep.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR ep.step <= l.max_step)
-            {epistemic_filter}
-            ORDER BY ep.step ASC, l.depth DESC, ep.id ASC;
-            """
-            )
-            cursor.execute(epistemic_query, epistemic_params)
-            epistemic_rows = cursor.fetchall()
-
-        known_map, believed_map = self._resolve_epistemic_maps(epistemic_rows)
 
         items: list[tuple[EpisodeRecord, bytes]] = []
         seen_ids: set[str] = set()
@@ -462,8 +453,6 @@ class _EpisodeStoreMixin:
                 salience=row["salience"],
                 participants=json.loads(row["participants"]),
                 witnesses=json.loads(row["witnesses"]),
-                known_by=known_map.get(ep_id, {}),
-                believed_summaries=believed_map.get(ep_id, {}),
                 metadata=meta,
             )
             items.append((rec, bytes(row["embedding"])))
@@ -494,10 +483,18 @@ class _EpisodeStoreMixin:
         step_range: tuple[int, int] | None = None,
     ) -> list[EpisodeRecord]:
         """Structured episodic query supporting participant co-occurrence, epistemic filters, and step intervals."""
-        all_eps = [ep for ep, _ in self.get_lineage_episodes(timeline_id, cutoff_step)]
+        known_list = sorted({eid for eid in known_to if eid})
+        all_eps = [
+            ep
+            for ep, _ in self.get_lineage_episodes(
+                timeline_id,
+                cutoff_step,
+                pov_entity_ids=known_list if known_list else None,
+                pov_mode="any",
+            )
+        ]
         results: list[EpisodeRecord] = []
         part_set = set(participants)
-        known_set = set(known_to)
 
         for ep in all_eps:
             if ep.salience < min_salience:
@@ -516,8 +513,6 @@ class _EpisodeStoreMixin:
                 else:
                     if not (part_set & ep_entities):
                         continue
-            if known_set and not (known_set & set(ep.known_by.keys())):
-                continue
             results.append(ep)
 
         results.sort(key=lambda e: e.step)

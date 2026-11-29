@@ -61,16 +61,23 @@ from ..models import (
     EntityMergeReport,
     EntityRecord,
     EpisodeRecord,
-    EpistemicMode,
-    InformDelta,
+    EpistemicDiffReport,
+    EpistemicRepresentation,
+    EpistemicSource,
+    EpistemicStatus,
+    EpistemicUpdate,
+    ResolvedBelief,
     ResolvedMention,
     ResumePlan,
     StepCheckpoint,
     StepContext,
     StepDelta,
+    TargetAwarenessReport,
+    TargetType,
     TimelineInfo,
     VoiceExemplar,
 )
+from ..observability import ExplicitWitnessPolicy, ObservabilityPolicy
 from ..presets import (
     DEFAULT_SCHEMA_POLICY,
     DomainPreset,
@@ -102,13 +109,21 @@ from .embeddings import (
     record_embedder_metadata_impl,
     reindex_embeddings_impl,
 )
+from .epistemics import epistemic_diff as _epistemic_diff
+from .epistemics import query_awareness as _query_awareness
+from .epistemics import resolve_pov as _resolve_pov
 from .harvesting import (
     extract_dialogue_candidates_with_delta,
     index_voice_exemplars_impl,
     resolve_harvest_metadata,
 )
 from .merging import merge_entities_impl
-from .mutations import apply_delta_impl, commit_step_impl, index_episodes_impl
+from .mutations import (
+    apply_delta_impl,
+    commit_step_impl,
+    embed_epistemic_updates,
+    index_episodes_impl,
+)
 from .normalization import (
     build_extraction_messages_impl,
     normalize_delta_impl,
@@ -148,10 +163,16 @@ class CanonArcEngine:
         hooks: Sequence[EngineHooks] = (),
         audit_rules: Sequence[AuditRule] | None = None,
         on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn",
+        epistemic_default: Literal["closed", "open"] = "open",
+        observability_policy: ObservabilityPolicy | None = None,
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
     ) -> None:
         self.store: MemoryStore = store if store is not None else CausalStore(db_path)
+        self.epistemic_default: Literal["closed", "open"] = epistemic_default
+        self.observability_policy: ObservabilityPolicy = (
+            observability_policy if observability_policy is not None else ExplicitWitnessPolicy()
+        )
         self._default_timeline = timeline_id
         self._timeline_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
             f"canonarc_timeline_{id(self)}", default=None
@@ -416,7 +437,9 @@ class CanonArcEngine:
         top_k_voice: int | None = None,
         top_k_episodes: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        epistemic_default: Literal["closed", "open"] | None = None,
         edge_types: Sequence[str] | None = None,
         location_id: str | None = None,
         inclusive: bool = False,
@@ -437,7 +460,9 @@ class CanonArcEngine:
             top_k_voice=top_k_voice,
             top_k_episodes=top_k_episodes,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
+            epistemic_default=epistemic_default,
             edge_types=edge_types,
             location_id=location_id,
             inclusive=inclusive,
@@ -461,7 +486,9 @@ class CanonArcEngine:
         top_k_voice: int | None = None,
         top_k_episodes: int | None = None,
         pov_entity_ids: Sequence[str] | None = None,
+        pov_chain: Sequence[str] | None = None,
         pov_mode: Literal["any", "all"] = "any",
+        epistemic_default: Literal["closed", "open"] | None = None,
         edge_types: Sequence[str] | None = None,
         location_id: str | None = None,
         timeline_id: str | None = None,
@@ -480,7 +507,9 @@ class CanonArcEngine:
             top_k_voice=top_k_voice,
             top_k_episodes=top_k_episodes,
             pov_entity_ids=pov_entity_ids,
+            pov_chain=pov_chain,
             pov_mode=pov_mode,
+            epistemic_default=epistemic_default,
             edge_types=edge_types,
             location_id=location_id,
             timeline_id=timeline_id,
@@ -664,26 +693,173 @@ class CanonArcEngine:
             timeline_id=timeline_id,
         )
 
-    def inform_entity(
+    def record_epistemics(
+        self,
+        step: int,
+        updates: Sequence[EpistemicUpdate],
+        *,
+        timeline_id: str | None = None,
+    ) -> list[int]:
+        """Batch-records unified epistemic updates (computing zero-leak believed_embeddings for overridden episodes)."""
+        if not updates:
+            return []
+        tl = timeline_id or self.active_timeline
+        embeddings = embed_epistemic_updates(self, updates)
+        return self.store.record_epistemic_updates(
+            updates, step=step, timeline_id=tl, embeddings=embeddings
+        )
+
+    def record_belief(
         self,
         step: int,
         *,
-        episode_id: str,
-        entity_id: str,
-        epistemic: EpistemicMode = "told",
-        believed_summary: str | None = None,
+        observer_chain: Sequence[str],
+        target_type: TargetType,
+        target_key: str,
+        status: EpistemicStatus = "active",
+        source: EpistemicSource = "perception",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
         timeline_id: str | None = None,
-    ) -> None:
+    ) -> list[int]:
+        """Records a private or higher-order (scope='chain') belief update."""
+        upd = EpistemicUpdate(
+            scope="chain",
+            observer_chain=list(observer_chain),
+            target_type=target_type,
+            target_key=target_key,
+            status=status,
+            source=source,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=dict(metadata) if metadata else {},
+        )
+        return self.record_epistemics(step, [upd], timeline_id=timeline_id)
+
+    def record_common_knowledge(
+        self,
+        step: int,
+        *,
+        group_members: Sequence[str] = (),
+        target_type: TargetType,
+        target_key: str,
+        public: bool = False,
+        status: EpistemicStatus = "active",
+        source: EpistemicSource = "perception",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        timeline_id: str | None = None,
+    ) -> list[int]:
+        """Records shared common knowledge (scope='group' or scope='public')."""
+        upd = EpistemicUpdate(
+            scope="public" if public else "group",
+            group_members=[] if public else list(group_members),
+            target_type=target_type,
+            target_key=target_key,
+            status=status,
+            source=source,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=dict(metadata) if metadata else {},
+        )
+        return self.record_epistemics(step, [upd], timeline_id=timeline_id)
+
+    def resolve_pov(
+        self,
+        observer_chain: Sequence[str],
+        *,
+        at_step: int | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+        include_ground_truth: bool = False,
+        timeline_id: str | None = None,
+    ) -> list[ResolvedBelief]:
+        """Resolves the epistemic world view for an arbitrary-depth observer_chain at at_step."""
         tl = timeline_id or self.active_timeline
-        self.store.record_epistemic(
-            InformDelta(
-                episode_id=episode_id,
-                entity_id=entity_id,
-                epistemic=epistemic,
-                believed_summary=believed_summary,
-            ),
-            step=step,
-            timeline_id=tl,
+        if at_step is None:
+            tl_info = self.store.get_timeline(tl)
+            eff_step = tl_info.head_step if tl_info is not None else 0
+        else:
+            eff_step = at_step
+        eff_default = (
+            epistemic_default if epistemic_default is not None else self.epistemic_default
+        )
+        return _resolve_pov(
+            self.store,
+            tl,
+            eff_step,
+            observer_chain,
+            epistemic_default=eff_default,
+            include_ground_truth=include_ground_truth,
+        )
+
+    def epistemic_diff(
+        self,
+        observer_a: str,
+        observer_b: str,
+        *,
+        at_step: int | None = None,
+        perspective: Literal["subjective", "omniscient"] = "subjective",
+        target_types: Sequence[TargetType] | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+        timeline_id: str | None = None,
+    ) -> EpistemicDiffReport:
+        """Compares epistemic beliefs between observer_a and observer_b at at_step."""
+        tl = timeline_id or self.active_timeline
+        if at_step is None:
+            tl_info = self.store.get_timeline(tl)
+            eff_step = tl_info.head_step if tl_info is not None else 0
+        else:
+            eff_step = at_step
+        eff_default = (
+            epistemic_default if epistemic_default is not None else self.epistemic_default
+        )
+        return _epistemic_diff(
+            self.store,
+            tl,
+            eff_step,
+            observer_a,
+            observer_b,
+            perspective=perspective,
+            target_types=target_types,
+            epistemic_default=eff_default,
+        )
+
+    def query_awareness(
+        self,
+        target_type: TargetType,
+        target_key: str,
+        *,
+        at_step: int | None = None,
+        candidate_observers: Sequence[str] | None = None,
+        agent_kinds: Sequence[str] = ("character", "agent"),
+        epistemic_default: Literal["closed", "open"] | None = None,
+        timeline_id: str | None = None,
+    ) -> TargetAwarenessReport:
+        """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target."""
+        tl = timeline_id or self.active_timeline
+        if at_step is None:
+            tl_info = self.store.get_timeline(tl)
+            eff_step = tl_info.head_step if tl_info is not None else 0
+        else:
+            eff_step = at_step
+        eff_default = (
+            epistemic_default if epistemic_default is not None else self.epistemic_default
+        )
+        return _query_awareness(
+            self.store,
+            tl,
+            eff_step,
+            target_type,
+            target_key,
+            candidate_observers=candidate_observers,
+            agent_kinds=agent_kinds,
+            epistemic_default=eff_default,
         )
 
     def query_episodes(

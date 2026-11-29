@@ -2,9 +2,14 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-EpistemicMode = Literal["direct", "told", "deceived", "forgotten", "suppressed"]
+EpistemicScope = Literal["chain", "group", "public"]
+EpistemicStatus = Literal["active", "forgotten", "suppressed"]
+EpistemicSource = Literal["perception", "testimony", "inference", "memory", "imagination", "narration"]
+EpistemicRepresentation = Literal["explicit", "implicit"]
+TruthStatus = Literal["aligned", "stale", "deceived", "false", "unknown"]
+TargetType = Literal["entity", "edge", "alias", "episode"]
 
 ENTITY_KIND_PREFIXES: dict[str, str] = {
     "character": "char",
@@ -125,10 +130,6 @@ class AliasRecord(BaseModel):
         default=None,
         description="Optional ISO/BCP-47 language tag (e.g. 'en', 'sr', 'ru'); None means language-neutral",
     )
-    known_to: list[str] | None = Field(
-        default=None,
-        description="If set, only these entity_ids resolve this alias to entity_id; None means universally known",
-    )
     persona_name: str | None = Field(
         default=None,
         description="Surface identity shown to fooled observers when kind='disguise'",
@@ -180,15 +181,7 @@ class EpisodeRecord(BaseModel):
     )
     witnesses: list[str] = Field(
         default_factory=list,
-        description="Entity IDs who directly witnessed the episode",
-    )
-    known_by: dict[str, Literal["direct", "told", "deceived"]] = Field(
-        default_factory=dict,
-        description="Resolved epistemic awareness map at query time (entity_id -> 'direct' | 'told' | 'deceived')",
-    )
-    believed_summaries: dict[str, str] = Field(
-        default_factory=dict,
-        description="Per-entity distorted/false summary when epistemic mode is 'deceived'",
+        description="Entity IDs who directly witnessed the episode (compiled into group/chain epistemic updates)",
     )
     location_id: str | None = Field(
         default=None,
@@ -220,15 +213,116 @@ class EpisodeRecord(BaseModel):
     match_score: float = 0.0
 
 
-class InformDelta(BaseModel):
-    """Records that an entity learned about a past episode (secondhand, belatedly, or via deception) at the current step."""
-    episode_id: str
-    entity_id: str
-    epistemic: EpistemicMode = "told"
-    believed_summary: str | None = Field(
-        default=None,
-        description="Optional false/distorted summary believed by entity_id when epistemic='deceived'",
+class EpistemicUpdate(BaseModel):
+    """Unified epistemic belief update supporting private chains, group common knowledge, and public facts."""
+
+    scope: EpistemicScope = "chain"
+    observer_chain: list[str] = Field(
+        default_factory=list,
+        description="Ordered observer chain (e.g. ['bob'] or ['bob', 'alice']) when scope='chain'",
     )
+    group_members: list[str] = Field(
+        default_factory=list,
+        description="Common-knowledge group entity IDs when scope='group'",
+    )
+    target_type: TargetType
+    target_key: str
+    status: EpistemicStatus = "active"
+    source: EpistemicSource = "perception"
+    representation: EpistemicRepresentation = "explicit"
+    as_of_step: int | None = None
+    believed_payload: dict[str, Any] | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_scope_fields(self) -> EpistemicUpdate:
+        clean_chain = [c.strip() for c in self.observer_chain if isinstance(c, str) and c.strip()]
+        seen_members: set[str] = set()
+        clean_members: list[str] = []
+        for m in self.group_members:
+            if isinstance(m, str) and m.strip():
+                ms = m.strip()
+                if ms not in seen_members:
+                    seen_members.add(ms)
+                    clean_members.append(ms)
+        self.observer_chain = clean_chain
+        self.group_members = clean_members
+
+        if self.scope == "chain":
+            if not self.observer_chain:
+                raise ValueError("observer_chain must be non-empty when scope='chain'.")
+            if self.group_members:
+                raise ValueError("group_members must be empty when scope='chain'.")
+        elif self.scope == "group":
+            if not self.group_members:
+                raise ValueError("group_members must be non-empty when scope='group'.")
+            if self.observer_chain:
+                raise ValueError("observer_chain must be empty when scope='group'.")
+        elif self.scope == "public":
+            if self.observer_chain or self.group_members:
+                raise ValueError("observer_chain and group_members must be empty when scope='public'.")
+        return self
+
+
+class ResolvedBelief(BaseModel):
+    """Materialized belief resolved for a specific observer_chain at a cutoff step."""
+
+    observer_chain: list[str]
+    belief_order: int
+    scope: EpistemicScope
+    target_type: TargetType
+    target_key: str
+    status: EpistemicStatus
+    source: EpistemicSource
+    representation: EpistemicRepresentation
+    truth_status: TruthStatus
+    as_of_step: int | None = None
+    formed_at_step: int
+    believed_value: dict[str, Any] | str
+    ground_truth_value: dict[str, Any] | str | None = None
+
+
+class BeliefGap(BaseModel):
+    """Single epistemic discrepancy between two observers (used by epistemic_diff)."""
+
+    target_type: TargetType
+    target_key: str
+    gap_kind: Literal["missing", "stale", "deceived", "false", "divergent"]
+    observer_a_belief: ResolvedBelief | None = None
+    observer_b_belief: ResolvedBelief | None = None
+    ground_truth_value: dict[str, Any] | str | None = None
+
+
+class EpistemicDiffReport(BaseModel):
+    """Structured report comparing epistemic states of two observers."""
+
+    timeline_id: str
+    step: int
+    observer_a: str
+    observer_b: str
+    perspective: Literal["subjective", "omniscient"]
+    gaps: list[BeliefGap] = Field(default_factory=list)
+
+
+class TargetAwarenessReport(BaseModel):
+    """Inverse epistemic query report: who knows, is deceived about, or is ignorant of a target."""
+
+    timeline_id: str
+    step: int
+    target_type: TargetType
+    target_key: str
+    is_public: bool = False
+    aware: list[str] = Field(default_factory=list)
+    deceived: list[str] = Field(default_factory=list)
+    forgotten: list[str] = Field(default_factory=list)
+    suppressed: list[str] = Field(default_factory=list)
+    ignorant: list[str] = Field(default_factory=list)
+    has_divergent_belief: bool = False
+
+    @property
+    def unaware(self) -> list[str]:
+        """All candidate observers who do not currently hold an active belief (ignorant, forgotten, or suppressed)."""
+        return sorted(set(self.ignorant) | set(self.forgotten) | set(self.suppressed))
 
 
 # --- Tier 3 Deltas (Resolved-on-Write) ---
@@ -269,7 +363,7 @@ class StepDelta(BaseModel):
     entities: list[EntityDelta] = Field(default_factory=list)
     edges: list[EdgeDelta] = Field(default_factory=list)
     episodes: list[EpisodeRecord] = Field(default_factory=list)
-    inform: list[InformDelta] = Field(default_factory=list)
+    epistemic_updates: list[EpistemicUpdate] = Field(default_factory=list)
     is_flashback: bool = False
     story_time: int | float | str | None = None
     chapter_id: str | None = None

@@ -680,5 +680,5 @@ def test_embedder_metadata_mismatch_and_reindex(tmp_path):
             db_file, embedder=OfflineNgramEmbedder(dim=128), on_embedder_mismatch="raise"
         ) as engine:
             counts = engine.reindex_embeddings()
-            assert counts == {"episodes": 1, "voice_exemplars": 1}
+            assert counts == {"episodes": 1, "voice_exemplars": 1, "epistemic_overrides": 0}
         assert not [w for w in caught_after if issubclass(w.category, UserWarning)]

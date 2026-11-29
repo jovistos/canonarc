@@ -7,8 +7,35 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Literal
 
-from ..models import EpisodeRecord
+from ..models import EpisodeRecord, EpistemicUpdate
+from .epistemics import canonical_observer_chain, parse_observer_chain
 from .schema import LINEAGE_CTE_SQL, _pack_episode_metadata
+
+
+def _remap_target_key(target_type: str, target_key: str, dup_id: str, canon_id: str) -> str | None:
+    """Remaps duplicate_id inside an epistemic target_key; returns None if an edge collapses to a self-loop."""
+    if target_type == "entity":
+        return canon_id if target_key == dup_id else target_key
+    if target_type == "alias":
+        prefix = f"{dup_id}:"
+        if target_key.startswith(prefix):
+            return f"{canon_id}:{target_key[len(prefix):]}"
+        return target_key
+    if target_type == "edge" and "->" in target_key:
+        left, tgt = target_key.rsplit("->", 1)
+        if ":" in left:
+            src, rel = left.split(":", 1)
+            new_src = canon_id if src == dup_id else src
+            new_tgt = canon_id if tgt == dup_id else tgt
+            if new_src == new_tgt:
+                return None
+            return f"{new_src}:{rel}->{new_tgt}"
+        new_src = canon_id if left == dup_id else left
+        new_tgt = canon_id if tgt == dup_id else tgt
+        if new_src == new_tgt:
+            return None
+        return f"{new_src}->{new_tgt}"
+    return target_key
 
 
 class _MigrationStoreMixin:
@@ -28,6 +55,7 @@ class _MigrationStoreMixin:
             episode_ids: Sequence[str] | None = None,
             limit: int | None = None,
             pov_entity_ids: Sequence[str] | None = None,
+            pov_chain: Sequence[str] | None = None,
             pov_mode: Literal["any", "all"] = "any",
             cue_entity_ids: Sequence[str] | None = None,
             pinned_episode_ids: Sequence[str] | None = None,
@@ -126,14 +154,9 @@ class _MigrationStoreMixin:
         timeline_id: str = "main",
         dry_run: bool = False,
     ) -> tuple[int, int]:
-        """Lineage-safely migrates episode participants/witnesses/locations and epistemic awareness."""
+        """Lineage-safely migrates episode participants/witnesses/locations and epistemic_states."""
         ep_items = self.get_lineage_episodes(timeline_id, step)
-        if not ep_items:
-            return 0, 0
-
-        awareness_rank = {"direct": 3, "told": 2, "deceived": 1}
         ep_updates: list[tuple[EpisodeRecord, bytes]] = []
-        epistemic_inserts: list[tuple[str, int, str, str, str, str | None]] = []
 
         for ep, emb_bytes in ep_items:
             ep_changed = False
@@ -170,23 +193,112 @@ class _MigrationStoreMixin:
                 )
                 ep_updates.append((updated_ep, emb_bytes))
 
-            if duplicate_id in ep.known_by:
-                dup_mode = ep.known_by[duplicate_id]
-                canon_mode = ep.known_by.get(canonical_id)
-                if awareness_rank.get(dup_mode, 0) > awareness_rank.get(canon_mode or "", 0):
-                    believed = ep.believed_summaries.get(duplicate_id) if dup_mode == "deceived" else None
-                    epistemic_inserts.append(
-                        (timeline_id, step, ep.episode_id, canonical_id, dup_mode, believed)
+        # Lineage-safely migrate epistemic_states and epistemic_group_members
+        epistemic_query = (
+            LINEAGE_CTE_SQL
+            + """
+        SELECT es.id, es.timeline_id, es.step, es.scope, es.observer_chain, es.belief_order,
+               es.target_type, es.target_key, es.status, es.source, es.representation,
+               es.as_of_step, es.believed_payload, es.believed_embedding, es.metadata
+        FROM epistemic_states es
+        JOIN lineage l
+          ON es.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR es.step <= l.max_step)
+        ORDER BY es.step ASC, l.depth DESC, es.id ASC;
+        """
+        )
+        with self._lock:
+            epistemic_rows = self.conn.execute(
+                epistemic_query, {"timeline_id": timeline_id, "cutoff_step": step}
+            ).fetchall()
+            group_ids = [int(r["id"]) for r in epistemic_rows if r["scope"] == "group"]
+            group_members_map: dict[int, list[str]] = {}
+            if group_ids:
+                placeholders = ",".join("?" for _ in group_ids)
+                gm_rows = self.conn.execute(
+                    f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
+                    group_ids,
+                ).fetchall()
+                for gmr in gm_rows:
+                    group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
+                        str(gmr["entity_id"])
                     )
-                epistemic_inserts.append(
-                    (timeline_id, step, ep.episode_id, duplicate_id, "suppressed", None)
+
+        epistemic_rewrites: list[tuple[EpistemicUpdate, bytes]] = []
+        suppress_updates: list[EpistemicUpdate] = []
+        seen_migrated_keys: set[tuple[str, str, str, str]] = set()
+
+        for row in reversed(epistemic_rows):
+            scope = str(row["scope"])
+            raw_chain = parse_observer_chain(str(row["observer_chain"]))
+            raw_members = group_members_map.get(int(row["id"]), [])
+            target_type = str(row["target_type"])
+            target_key = str(row["target_key"])
+
+            chain_has_dup = duplicate_id in raw_chain
+            group_has_dup = duplicate_id in raw_members
+            remapped_target = _remap_target_key(target_type, target_key, duplicate_id, canonical_id)
+            target_changed = remapped_target != target_key
+
+            if not (chain_has_dup or group_has_dup or target_changed):
+                continue
+
+            if scope == "chain":
+                new_chain = [canonical_id if c == duplicate_id else c for c in raw_chain]
+                dedup_key = (scope, canonical_observer_chain(new_chain), target_type, remapped_target or "")
+            elif scope == "group":
+                new_members: list[str] = []
+                seen_m: set[str] = set()
+                for m in raw_members:
+                    mapped = canonical_id if m == duplicate_id else m
+                    if mapped not in seen_m:
+                        seen_m.add(mapped)
+                        new_members.append(mapped)
+                dedup_key = (scope, ",".join(sorted(new_members)), target_type, remapped_target or "")
+            else:
+                new_chain = []
+                new_members = []
+                dedup_key = (scope, "", target_type, remapped_target or "")
+
+            if dedup_key in seen_migrated_keys:
+                continue
+            seen_migrated_keys.add(dedup_key)
+
+            if row["status"] == "active" and remapped_target is not None:
+                payload = json.loads(row["believed_payload"]) if row["believed_payload"] is not None else None
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+                upd = EpistemicUpdate(
+                    scope=scope,  # type: ignore[arg-type]
+                    observer_chain=new_chain if scope == "chain" else [],
+                    group_members=new_members if scope == "group" else [],
+                    target_type=target_type,  # type: ignore[arg-type]
+                    target_key=remapped_target,
+                    status="active",
+                    source=row["source"],
+                    representation=row["representation"],
+                    as_of_step=row["as_of_step"],
+                    believed_payload=payload,
+                    metadata=meta,
+                )
+                epistemic_rewrites.append((upd, bytes(row["believed_embedding"]) if row["believed_embedding"] else b""))
+
+            if scope == "chain" and chain_has_dup:
+                suppress_updates.append(
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=raw_chain,
+                        target_type=target_type,  # type: ignore[arg-type]
+                        target_key=target_key,
+                        status="suppressed",
+                        source=row["source"],
+                    )
                 )
 
-        migrated_epistemics = sum(1 for row in epistemic_inserts if row[3] == canonical_id)
+        migrated_epistemics = len(epistemic_rewrites)
         if dry_run:
             return len(ep_updates), migrated_epistemics
 
-        if ep_updates or epistemic_inserts:
+        if ep_updates or epistemic_rewrites or suppress_updates:
             with self.transaction():
                 for updated_ep, emb_bytes in ep_updates:
                     self.conn.execute(
@@ -209,12 +321,12 @@ class _MigrationStoreMixin:
                             emb_bytes,
                         ),
                     )
-                for row in epistemic_inserts:
-                    self.conn.execute(
-                        """
-                        INSERT INTO episode_epistemics (timeline_id, step, episode_id, entity_id, epistemic, believed_summary)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        row,
-                    )
+                insert_fn = getattr(self, "_insert_epistemic_updates_in_tx", None)
+                if callable(insert_fn):
+                    if epistemic_rewrites:
+                        upds = [u for u, _ in epistemic_rewrites]
+                        embs = {i: emb for i, (_, emb) in enumerate(epistemic_rewrites) if emb}
+                        insert_fn(upds, step=step, timeline_id=timeline_id, embeddings=embs)
+                    if suppress_updates:
+                        insert_fn(suppress_updates, step=step, timeline_id=timeline_id)
         return len(ep_updates), migrated_epistemics

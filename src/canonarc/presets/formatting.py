@@ -1,9 +1,29 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
-from ..models import VoiceExemplar
+from ..models import EpisodeRecord, VoiceExemplar
+
+EpisodeOrdering = Literal["score", "step"]
+
+
+def _order_episodes(
+    episodes: Sequence[EpisodeRecord],
+    order_by: EpisodeOrdering,
+) -> list[EpisodeRecord]:
+    """Returns episodes in retrieval-score order or chronological (step) order."""
+    if order_by == "step":
+        return sorted(episodes, key=lambda ep: (ep.step, ep.episode_id))
+    return list(episodes)
+
+
+def _validate_episode_ordering(order_by: str) -> EpisodeOrdering:
+    if order_by not in ("score", "step"):
+        raise ValueError(
+            f"Invalid order_episodes_by: {order_by!r}. Expected 'score' or 'step'."
+        )
+    return order_by  # type: ignore[return-value]
 
 
 def _cap_voice_exemplars_per_speaker(

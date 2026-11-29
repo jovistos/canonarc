@@ -7,9 +7,12 @@ from typing import Literal
 
 from ..models import ENTITY_KIND_HEADINGS, DirectedEdgeRecord, EntityRecord, StepContext
 from .formatting import (
+    EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
+    _order_episodes,
     _render_budgeted_blocks,
     _truncate_attr_value,
+    _validate_episode_ordering,
 )
 from .policy import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 
@@ -43,6 +46,9 @@ class TranslationPreset:
         max_context_chars: int | None = None,
         entity_grouping: EntityGrouping = "flat",
         section_headers: Mapping[str, str] | None = None,
+        order_episodes_by: EpisodeOrdering = "score",
+        show_witnesses: bool = True,
+        show_ignorant: bool = True,
     ) -> None:
         if include_kind not in (True, False, "non_character"):
             raise ValueError(
@@ -78,6 +84,9 @@ class TranslationPreset:
         self.include_background_edges: bool = include_background_edges
         self.show_entity_ids: bool = show_entity_ids
         self.include_kind: bool | Literal["non_character"] = include_kind
+        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
+        self.show_witnesses: bool = show_witnesses
+        self.show_ignorant: bool = show_ignorant
         self.extra_attributes: tuple[str, ...] = tuple(extra_attributes)
         self.max_attr_chars: int | None = max_attr_chars
         self.empty_text: str = empty_text
@@ -322,22 +331,30 @@ class TranslationPreset:
                 for e in ctx.entities
                 if e.kind == "character" and not e.entity_id.startswith("masked:")
             }
-            for ep in ctx.episodes:
-                if ep.known_by:
-                    known_ids = sorted(ep.known_by.keys())
-                    known_labels = (
-                        known_ids
-                        if id_labels is None
-                        else [id_labels.get(eid, eid) for eid in known_ids]
-                    )
-                    known_str = f" | known to: {', '.join(known_labels)}"
-                    ignorant_ids = sorted(scene_char_ids - set(ep.known_by.keys()))
-                    ignorant_labels = (
-                        ignorant_ids
-                        if id_labels is None
-                        else [id_labels.get(eid, eid) for eid in ignorant_ids]
-                    )
-                    ignorant_str = f" | ignorant: {', '.join(ignorant_labels)}" if ignorant_labels else ""
+            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
+                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
+                if known_ids:
+                    if self.show_witnesses:
+                        known_labels = (
+                            known_ids
+                            if id_labels is None
+                            else [id_labels.get(eid, eid) for eid in known_ids]
+                        )
+                        known_str = f" | known to: {', '.join(known_labels)}"
+                    else:
+                        known_str = ""
+                    if self.show_ignorant:
+                        ignorant_ids = sorted(scene_char_ids - set(known_ids))
+                        ignorant_labels = (
+                            ignorant_ids
+                            if id_labels is None
+                            else [id_labels.get(eid, eid) for eid in ignorant_ids]
+                        )
+                        ignorant_str = (
+                            f" | ignorant: {', '.join(ignorant_labels)}" if ignorant_labels else ""
+                        )
+                    else:
+                        ignorant_str = ""
                 else:
                     known_str = ""
                     ignorant_str = ""
