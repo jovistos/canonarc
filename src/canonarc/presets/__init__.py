@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .conversational import ConversationalPreset
 from .formatting import (
     EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
@@ -29,6 +30,7 @@ __all__ = [
     "DEFAULT_SCHEMA_POLICY",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "PROFILE_TIERS",
+    "ConversationalPreset",
     "DomainPreset",
     "EntityGrouping",
     "EpisodeOrdering",
