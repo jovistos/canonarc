@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal
 
 from ..models import (
@@ -15,6 +15,7 @@ from ..models import (
     EpistemicStatus,
     ResolvedBelief,
     ResolvedMention,
+    TargetAwarenessReport,
     TargetType,
     TruthStatus,
 )
@@ -477,6 +478,90 @@ def epistemic_diff(
         observer_b=observer_b,
         perspective=perspective,
         gaps=gaps,
+    )
+
+
+def query_awareness(
+    store: MemoryStore,
+    timeline_id: str,
+    cutoff_step: int,
+    target_type: TargetType,
+    target_key: str,
+    *,
+    candidate_observers: Sequence[str] | None = None,
+    agent_kinds: Collection[str] = ("character", "agent"),
+    epistemic_default: Literal["closed", "open"] = "open",
+) -> TargetAwarenessReport:
+    """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target.
+
+    Consistent with ``resolve_pov``:
+    - ``target_type="episode"`` is always closed-world (unless explicitly marked ``scope="public"``).
+    - ``target_type`` in ``("entity", "edge", "alias")`` honors ``epistemic_default="open"`` for
+      active ground-truth targets (excluding ``kind="disguise"`` aliases).
+    """
+    raw = store.get_target_observers(timeline_id, cutoff_step, target_type, target_key)
+    is_public = bool(raw.get("is_public", False))
+    observers: set[str] = set(raw.get("observers", ()))
+    deceived: set[str] = set(raw.get("deceived_observers", ()))
+    forgotten: set[str] = set(raw.get("forgotten_observers", ()))
+    suppressed: set[str] = set(raw.get("suppressed_observers", ()))
+    has_divergent = bool(raw.get("has_divergent_belief", False))
+
+    need_graph = candidate_observers is None or (
+        epistemic_default == "open" and target_type != "episode"
+    )
+    gt_entities: list[EntityRecord] = []
+    gt_aliases: list[AliasRecord] = []
+    gt_edges: list[DirectedEdgeRecord] = []
+    if need_graph:
+        gt_entities, gt_aliases, gt_edges = fetch_active_graph_state(
+            store, timeline_id, cutoff_step
+        )
+
+    if candidate_observers is not None:
+        candidates = {
+            c.strip() for c in candidate_observers if isinstance(c, str) and c.strip()
+        }
+    else:
+        kind_set = set(agent_kinds)
+        candidates = {e.entity_id for e in gt_entities if e.kind in kind_set}
+
+    open_world_visible = False
+    if epistemic_default == "open" and target_type != "episode":
+        if target_type == "entity":
+            open_world_visible = any(e.entity_id == target_key for e in gt_entities)
+        elif target_type == "edge":
+            open_world_visible = any(
+                _GraphStoreMixin.edge_subject_key(e.source_id, e.target_id, e.relation_type)
+                == target_key
+                for e in gt_edges
+            )
+        elif target_type == "alias":
+            open_world_visible = any(
+                _GraphStoreMixin.alias_subject_key(a.entity_id, a.alias) == target_key
+                and a.kind != "disguise"
+                for a in gt_aliases
+            )
+
+    aware_set = set(observers) - deceived
+    if is_public or open_world_visible:
+        excluded = deceived | forgotten | suppressed
+        aware_set.update(candidates - excluded)
+
+    ignorant_set = candidates - aware_set - deceived - forgotten - suppressed
+
+    return TargetAwarenessReport(
+        timeline_id=timeline_id,
+        step=cutoff_step,
+        target_type=target_type,
+        target_key=target_key,
+        is_public=is_public,
+        aware=sorted(aware_set),
+        deceived=sorted(deceived),
+        forgotten=sorted(forgotten),
+        suppressed=sorted(suppressed),
+        ignorant=sorted(ignorant_set),
+        has_divergent_belief=has_divergent,
     )
 
 

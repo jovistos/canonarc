@@ -72,6 +72,7 @@ from ..models import (
     StepCheckpoint,
     StepContext,
     StepDelta,
+    TargetAwarenessReport,
     TargetType,
     TimelineInfo,
     VoiceExemplar,
@@ -109,6 +110,7 @@ from .embeddings import (
     reindex_embeddings_impl,
 )
 from .epistemics import epistemic_diff as _epistemic_diff
+from .epistemics import query_awareness as _query_awareness
 from .epistemics import resolve_pov as _resolve_pov
 from .harvesting import (
     extract_dialogue_candidates_with_delta,
@@ -825,6 +827,38 @@ class CanonArcEngine:
             observer_b,
             perspective=perspective,
             target_types=target_types,
+            epistemic_default=eff_default,
+        )
+
+    def query_awareness(
+        self,
+        target_type: TargetType,
+        target_key: str,
+        *,
+        at_step: int | None = None,
+        candidate_observers: Sequence[str] | None = None,
+        agent_kinds: Sequence[str] = ("character", "agent"),
+        epistemic_default: Literal["closed", "open"] | None = None,
+        timeline_id: str | None = None,
+    ) -> TargetAwarenessReport:
+        """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target."""
+        tl = timeline_id or self.active_timeline
+        if at_step is None:
+            tl_info = self.store.get_timeline(tl)
+            eff_step = tl_info.head_step if tl_info is not None else 0
+        else:
+            eff_step = at_step
+        eff_default = (
+            epistemic_default if epistemic_default is not None else self.epistemic_default
+        )
+        return _query_awareness(
+            self.store,
+            tl,
+            eff_step,
+            target_type,
+            target_key,
+            candidate_observers=candidate_observers,
+            agent_kinds=agent_kinds,
             epistemic_default=eff_default,
         )
 

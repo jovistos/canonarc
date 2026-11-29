@@ -481,6 +481,12 @@ class _EpistemicStoreMixin:
         deceived_observers = {
             eid for eid, (st, has_p) in entity_state.items() if st == "active" and has_p
         }
+        forgotten_observers = {
+            eid for eid, (st, _) in entity_state.items() if st == "forgotten"
+        }
+        suppressed_observers = {
+            eid for eid, (st, _) in entity_state.items() if st == "suppressed"
+        }
         has_divergent = public_divergent or any(
             st == "active" and has_p for st, has_p in chain_state.values()
         )
@@ -488,5 +494,7 @@ class _EpistemicStoreMixin:
             "is_public": is_public,
             "observers": observers,
             "deceived_observers": deceived_observers,
+            "forgotten_observers": forgotten_observers,
+            "suppressed_observers": suppressed_observers,
             "has_divergent_belief": has_divergent,
         }

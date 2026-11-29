@@ -304,6 +304,27 @@ class EpistemicDiffReport(BaseModel):
     gaps: list[BeliefGap] = Field(default_factory=list)
 
 
+class TargetAwarenessReport(BaseModel):
+    """Inverse epistemic query report: who knows, is deceived about, or is ignorant of a target."""
+
+    timeline_id: str
+    step: int
+    target_type: TargetType
+    target_key: str
+    is_public: bool = False
+    aware: list[str] = Field(default_factory=list)
+    deceived: list[str] = Field(default_factory=list)
+    forgotten: list[str] = Field(default_factory=list)
+    suppressed: list[str] = Field(default_factory=list)
+    ignorant: list[str] = Field(default_factory=list)
+    has_divergent_belief: bool = False
+
+    @property
+    def unaware(self) -> list[str]:
+        """All candidate observers who do not currently hold an active belief (ignorant, forgotten, or suppressed)."""
+        return sorted(set(self.ignorant) | set(self.forgotten) | set(self.suppressed))
+
+
 # --- Tier 3 Deltas (Resolved-on-Write) ---
 
 class EntityDelta(BaseModel):

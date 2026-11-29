@@ -39,6 +39,7 @@ from ..models import (
     StepCheckpoint,
     StepContext,
     StepDelta,
+    TargetAwarenessReport,
     TargetType,
     VoiceExemplar,
 )
@@ -327,6 +328,26 @@ class TimelineSession:
             at_step=at_step,
             perspective=perspective,
             target_types=target_types,
+            epistemic_default=epistemic_default,
+            timeline_id=self.timeline_id,
+        )
+
+    def query_awareness(
+        self,
+        target_type: TargetType,
+        target_key: str,
+        *,
+        at_step: int | None = None,
+        candidate_observers: Sequence[str] | None = None,
+        agent_kinds: Sequence[str] = ("character", "agent"),
+        epistemic_default: Literal["closed", "open"] | None = None,
+    ) -> TargetAwarenessReport:
+        return self.engine.query_awareness(
+            target_type,
+            target_key,
+            at_step=at_step,
+            candidate_observers=candidate_observers,
+            agent_kinds=agent_kinds,
             epistemic_default=epistemic_default,
             timeline_id=self.timeline_id,
         )
