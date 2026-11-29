@@ -8,6 +8,7 @@ from ..models import (
     AliasRecord,
     DirectedEdgeRecord,
     EntityRecord,
+    EpisodeGap,
     EpisodeRecord,
     ResolvedBelief,
     ResolvedMention,
@@ -293,6 +294,131 @@ def _retrieve_voice_exemplars(
     return voice_exemplars
 
 
+def _extract_common_knowledge_episode_ids(
+    episodes: Sequence[EpisodeRecord],
+    episode_beliefs: dict[str, list[dict[str, Any]]] | None,
+    *,
+    observer_chains: Sequence[Sequence[str]],
+    pov_chain: Sequence[str] | None,
+    pov_mode: Literal["any", "all"],
+) -> list[str]:
+    """Identifies returned episodes backed by active group/public (common-knowledge) beliefs."""
+    if not episodes or not episode_beliefs or not observer_chains:
+        return []
+
+    common_ids: list[str] = []
+    for ep in episodes:
+        beliefs = episode_beliefs.get(ep.episode_id)
+        if not beliefs:
+            continue
+        active_ck = [
+            b
+            for b in beliefs
+            if b.get("scope") in ("group", "public")
+            and b.get("status", "active") == "active"
+        ]
+        if not active_ck:
+            continue
+
+        if pov_chain or len(observer_chains) == 1 or pov_mode == "any":
+            common_ids.append(ep.episode_id)
+            continue
+
+        # Multi-entity pov_mode="all": require a shared public belief or a shared group belief ID
+        # covering every queried chain.
+        if any(b.get("scope") == "public" for b in active_ck):
+            common_ids.append(ep.episode_id)
+            continue
+
+        group_ids_by_chain: dict[tuple[str, ...], set[Any]] = {}
+        for b in active_ck:
+            if b.get("scope") != "group":
+                continue
+            qchain = tuple(b.get("queried_chain") or ())
+            if qchain:
+                group_ids_by_chain.setdefault(qchain, set()).add(b.get("id"))
+        required_chains = [tuple(c) for c in observer_chains]
+        if all(c in group_ids_by_chain for c in required_chains):
+            shared_group_ids = set.intersection(*(group_ids_by_chain[c] for c in required_chains))
+            if shared_group_ids:
+                common_ids.append(ep.episode_id)
+
+    return common_ids
+
+
+def _compute_episode_gaps(
+    engine: CanonArcEngine,
+    *,
+    timeline_id: str,
+    cutoff_step: int,
+    pov_entity_ids: Sequence[str] | None,
+    pov_chain: Sequence[str] | None,
+    observer_chains: Sequence[Sequence[str]],
+    pov_mode: Literal["any", "all"],
+) -> list[EpisodeGap]:
+    """Computes non-leaking step-range gaps by comparing all lineage episode steps up to
+    ``cutoff_step`` against POV-accessible episode steps prior to ``top_k_episodes`` truncation.
+    """
+    if cutoff_step < 0 or not observer_chains:
+        return []
+
+    all_lineage = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
+    if not all_lineage:
+        return []
+
+    all_steps = sorted({ep.step for ep, _ in all_lineage})
+    if not all_steps:
+        return []
+
+    get_ep_beliefs_fn = getattr(engine.store, "get_known_episode_beliefs", None)
+    if callable(get_ep_beliefs_fn):
+        beliefs_by_ep = get_ep_beliefs_fn(
+            timeline_id,
+            cutoff_step,
+            observer_chains,
+            pov_mode=pov_mode,
+            episode_ids=[ep.episode_id for ep, _ in all_lineage],
+        )
+        accessible_steps = {
+            ep.step for ep, _ in all_lineage if ep.episode_id in beliefs_by_ep
+        }
+    else:
+        try:
+            pov_lineage = engine.store.get_lineage_episodes(
+                timeline_id,
+                cutoff_step,
+                limit=None,
+                pov_entity_ids=pov_entity_ids if not pov_chain else None,
+                pov_chain=pov_chain,
+                pov_mode=pov_mode,
+            )
+        except TypeError:
+            pov_lineage = all_lineage
+        accessible_steps = {ep.step for ep, _ in pov_lineage}
+
+    gaps: list[EpisodeGap] = []
+    gap_start: int | None = None
+    gap_end: int | None = None
+    gap_count = 0
+    for s in all_steps:
+        if s not in accessible_steps:
+            if gap_start is None:
+                gap_start = s
+            gap_end = s
+            gap_count += 1
+        else:
+            if gap_start is not None and gap_end is not None:
+                gaps.append(
+                    EpisodeGap(start_step=gap_start, end_step=gap_end, count=gap_count)
+                )
+                gap_start = None
+                gap_end = None
+                gap_count = 0
+    if gap_start is not None and gap_end is not None:
+        gaps.append(EpisodeGap(start_step=gap_start, end_step=gap_end, count=gap_count))
+    return gaps
+
+
 def _retrieve_episodes(
     engine: CanonArcEngine,
     *,
@@ -310,9 +436,9 @@ def _retrieve_episodes(
     pov_mode: Literal["any", "all"],
     policy: SchemaPolicy,
     top_k_episodes: int,
-) -> list[EpisodeRecord]:
+) -> tuple[list[EpisodeRecord], list[str]]:
     if top_k_episodes <= 0:
-        return []
+        return [], []
 
     pinned_episode_ids = {
         eid
@@ -347,7 +473,7 @@ def _retrieve_episodes(
         candidate_episodes = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
 
     if not candidate_episodes:
-        return []
+        return [], []
 
     episode_beliefs: dict[str, list[dict[str, Any]]] | None = None
     if observer_chains:
@@ -362,7 +488,7 @@ def _retrieve_episodes(
             )
 
     episodic_policy = getattr(policy, "episodic_policy", DEFAULT_EPISODIC_POLICY)
-    return engine.voice_bank.rank_episodes(
+    ranked = engine.voice_bank.rank_episodes(
         current_step=step,
         query_text=clean_query,
         candidates=candidate_episodes,
@@ -375,6 +501,14 @@ def _retrieve_episodes(
         policy=episodic_policy,
         top_k=top_k_episodes,
     )
+    common_knowledge_ids = _extract_common_knowledge_episode_ids(
+        ranked,
+        episode_beliefs,
+        observer_chains=observer_chains,
+        pov_chain=pov_chain,
+        pov_mode=pov_mode,
+    )
+    return ranked, common_knowledge_ids
 
 
 def _build_entity_names_map(
@@ -388,12 +522,13 @@ def _build_entity_names_map(
     projected_background_edges: Sequence[DirectedEdgeRecord],
     voice_exemplars: Sequence[VoiceExemplar],
     episodes: Sequence[EpisodeRecord],
+    extra_entity_ids: Sequence[str] = (),
 ) -> dict[str, str]:
     entity_names: dict[str, str] = {
         e.entity_id: e.canonical_name
         for e in (*projected_entities, *projected_related_entities)
     }
-    referenced_ids: set[str] = set()
+    referenced_ids: set[str] = set(extra_entity_ids)
     for edge in (*projected_edges, *projected_background_edges):
         referenced_ids.add(edge.source_id)
         referenced_ids.add(edge.target_id)
@@ -439,6 +574,7 @@ def retrieve_context_impl(
     scene_id: str | None = None,
     voice_constraints: dict[str, str] | None = None,
     lang: str | None = None,
+    include_epistemic_gaps: bool = False,
 ) -> StepContext:
     tl = timeline_id or engine.active_timeline
     policy = engine._policy
@@ -463,15 +599,18 @@ def retrieve_context_impl(
     )
 
     clean_pov_chain = [c.strip() for c in (pov_chain or ()) if isinstance(c, str) and c.strip()]
+    clean_pov_entity_ids: list[str] = []
     if clean_pov_chain:
         observer_chains: list[list[str]] = [clean_pov_chain]
         eff_pov_mode: Literal["any", "all"] = "all"
         pov_root_ids = {clean_pov_chain[0]}
     elif pov_entity_ids:
-        pov_list = [pid.strip() for pid in pov_entity_ids if isinstance(pid, str) and pid.strip()]
-        observer_chains = [[pid] for pid in pov_list]
+        clean_pov_entity_ids = [
+            pid.strip() for pid in pov_entity_ids if isinstance(pid, str) and pid.strip()
+        ]
+        observer_chains = [[pid] for pid in clean_pov_entity_ids]
         eff_pov_mode = pov_mode
-        pov_root_ids = set(pov_list)
+        pov_root_ids = set(clean_pov_entity_ids)
     else:
         observer_chains = []
         eff_pov_mode = pov_mode
@@ -599,7 +738,7 @@ def retrieve_context_impl(
         top_k_voice=eff_top_k_voice,
     )
 
-    episodes = _retrieve_episodes(
+    episodes, common_knowledge_episode_ids = _retrieve_episodes(
         engine,
         timeline_id=tl,
         step=step,
@@ -609,13 +748,25 @@ def retrieve_context_impl(
         projected_edges=projected_edges,
         resolved_entity_ids=resolved_entity_ids,
         active_location_ids=active_location_ids,
-        pov_entity_ids=pov_entity_ids if not clean_pov_chain else None,
+        pov_entity_ids=clean_pov_entity_ids if (clean_pov_entity_ids and not clean_pov_chain) else None,
         pov_chain=clean_pov_chain or None,
         observer_chains=observer_chains,
         pov_mode=eff_pov_mode,
         policy=policy,
         top_k_episodes=eff_top_k_episodes,
     )
+
+    episode_gaps: list[EpisodeGap] = []
+    if include_epistemic_gaps and has_pov and has_episodes:
+        episode_gaps = _compute_episode_gaps(
+            engine,
+            timeline_id=tl,
+            cutoff_step=cutoff_step,
+            pov_entity_ids=clean_pov_entity_ids if (clean_pov_entity_ids and not clean_pov_chain) else None,
+            pov_chain=clean_pov_chain or None,
+            observer_chains=observer_chains,
+            pov_mode=eff_pov_mode,
+        )
 
     entity_names = _build_entity_names_map(
         engine,
@@ -627,6 +778,7 @@ def retrieve_context_impl(
         projected_background_edges=projected_background_edges,
         voice_exemplars=voice_exemplars,
         episodes=episodes,
+        extra_entity_ids=[*clean_pov_chain, *clean_pov_entity_ids],
     )
 
     return StepContext(
@@ -642,5 +794,10 @@ def retrieve_context_impl(
         background_edges=projected_background_edges,
         voice_exemplars=voice_exemplars,
         episodes=episodes,
+        episode_gaps=episode_gaps,
+        pov_chain=clean_pov_chain,
+        pov_entity_ids=clean_pov_entity_ids,
+        pov_mode=eff_pov_mode,
+        common_knowledge_episode_ids=common_knowledge_episode_ids,
         entity_names=entity_names,
     )

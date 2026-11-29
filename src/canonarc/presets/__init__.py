@@ -1,6 +1,13 @@
 from __future__ import annotations
 
 from .conversational import ConversationalPreset
+from .conversational_helpers import (
+    RecapLinkerClient,
+    build_recap_overhearing_prompt,
+    detect_joining_participants,
+    find_unobserved_episodes,
+    link_recap_or_overhearing,
+)
 from .formatting import (
     EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
@@ -35,6 +42,7 @@ __all__ = [
     "EntityGrouping",
     "EpisodeOrdering",
     "InteractiveFictionPreset",
+    "RecapLinkerClient",
     "SchemaPolicy",
     "SimulationPreset",
     "TierProfile",
@@ -44,4 +52,8 @@ __all__ = [
     "_render_budgeted_blocks",
     "_truncate_attr_value",
     "_validate_episode_ordering",
+    "build_recap_overhearing_prompt",
+    "detect_joining_participants",
+    "find_unobserved_episodes",
+    "link_recap_or_overhearing",
 ]

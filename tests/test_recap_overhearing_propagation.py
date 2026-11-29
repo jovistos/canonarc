@@ -1,0 +1,435 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from canonarc import (
+    CanonArcEngine,
+    ConversationalPreset,
+    EntityDelta,
+    EpisodeRecord,
+    EpistemicUpdate,
+    StepDelta,
+    TokenUsage,
+    build_recap_overhearing_prompt,
+    detect_joining_participants,
+    find_unobserved_episodes,
+    link_recap_or_overhearing,
+)
+
+
+def _seed_conversation_engine() -> CanonArcEngine:
+    engine = CanonArcEngine(":memory:", preset=ConversationalPreset())
+    engine.commit_step(
+        1,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="alice",
+                    canonical_name="Alice",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="bob",
+                    canonical_name="Bob",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="charlie",
+                    canonical_name="Charlie",
+                    kind="character",
+                    state={"location_id": "away"},
+                ),
+            ]
+        ),
+    )
+    engine.commit_step(
+        2,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_vault",
+                    step=2,
+                    predicate="disclosure",
+                    summary="Alice tells Bob the vault code is 4815.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob"],
+                    location_id="room",
+                ),
+                EpisodeRecord(
+                    episode_id="ep_distrust",
+                    step=2,
+                    predicate="disclosure",
+                    summary="Alice tells Bob she does not trust Charlie.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob"],
+                    location_id="room",
+                ),
+            ]
+        ),
+    )
+    return engine
+
+
+class _StubJsonClient:
+    """Minimal JsonCompletionClient implementation for testing."""
+
+    def __init__(self, response: dict[str, Any] | list[Any]) -> None:
+        self.response = response
+        self.calls: list[dict[str, Any]] = []
+
+    def call_json_api(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> tuple[str, TokenUsage]:
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "system_prompt": system_prompt,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+        )
+        return json.dumps(self.response), TokenUsage(prompt_tokens=10, completion_tokens=5)
+
+
+# ---------------------------------------------------------------------------
+# 1. ConversationalPreset.extraction_instructions()
+# ---------------------------------------------------------------------------
+
+
+def test_conversational_preset_extraction_instructions_cover_overhearing_and_recaps() -> None:
+    preset = ConversationalPreset()
+    instructions = preset.extraction_instructions()
+
+    # Recaps / briefings
+    assert "source='testimony'" in instructions
+    # Overhearing / eavesdropping
+    assert "overhear" in instructions.lower()
+    assert "eavesdrop" in instructions.lower()
+    assert "source='perception'" in instructions
+    assert "scope='chain'" in instructions
+    assert "scope='group'" in instructions
+    # Partial-recap guardrail
+    assert "partial" in instructions.lower()
+
+
+# ---------------------------------------------------------------------------
+# 2. engine.propagate_episode_awareness & TimelineSession mirror
+# ---------------------------------------------------------------------------
+
+
+def test_propagate_episode_awareness_common_knowledge_and_private_overhearing() -> None:
+    engine = _seed_conversation_engine()
+
+    # Step 3: Bob recaps ep_vault to Charlie in front of Alice (common knowledge)
+    ids_recap = engine.propagate_episode_awareness(
+        3,
+        episode_ids=["ep_vault", "ep_vault"],  # deduplicated
+        listeners=["charlie"],
+        co_present=["alice", "bob"],
+        source="testimony",
+        common_knowledge=True,
+    )
+    assert len(ids_recap) == 1
+
+    # Charlie knows ep_vault, and Alice knows Charlie knows ep_vault
+    charlie_eps = {
+        b.target_key for b in engine.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
+    }
+    alice_about_charlie_eps = {
+        b.target_key
+        for b in engine.resolve_pov(["alice", "charlie"], at_step=3)
+        if b.target_type == "episode"
+    }
+    assert charlie_eps == {"ep_vault"}
+    assert alice_about_charlie_eps == {"ep_vault"}
+
+    # ep_distrust remains hidden from Charlie
+    distrust_aw = engine.query_awareness("episode", "ep_distrust", at_step=3)
+    assert distrust_aw.aware == ["alice", "bob"]
+    assert distrust_aw.ignorant == ["charlie"]
+
+    # Step 4: Charlie secretly overhears ep_distrust (common_knowledge=False, source="perception")
+    ids_overhear = engine.propagate_episode_awareness(
+        4,
+        episode_ids=["ep_distrust"],
+        listeners=["charlie"],
+        source="perception",
+        common_knowledge=False,
+    )
+    assert len(ids_overhear) == 1
+
+    charlie_s4 = {
+        b.target_key for b in engine.resolve_pov(["charlie"], at_step=4) if b.target_type == "episode"
+    }
+    alice_about_charlie_s4 = {
+        b.target_key
+        for b in engine.resolve_pov(["alice", "charlie"], at_step=4)
+        if b.target_type == "episode"
+    }
+    assert charlie_s4 == {"ep_vault", "ep_distrust"}
+    # Secret overhearing: Alice still does NOT know Charlie knows ep_distrust
+    assert alice_about_charlie_s4 == {"ep_vault"}
+
+
+def test_propagate_episode_awareness_deceived_payload_empty_and_session() -> None:
+    engine = _seed_conversation_engine()
+    session = engine.session()
+
+    # Empty inputs are no-ops
+    assert session.propagate_episode_awareness(3, episode_ids=[], listeners=["charlie"]) == []
+    assert session.propagate_episode_awareness(3, episode_ids=["ep_vault"], listeners=[]) == []
+
+    # False recap via TimelineSession mirror
+    row_ids = session.propagate_episode_awareness(
+        3,
+        episode_ids=["ep_vault"],
+        listeners=["charlie"],
+        source="testimony",
+        common_knowledge=False,
+        believed_payload={"summary": "The vault code is 0000."},
+    )
+    assert len(row_ids) == 1
+
+    aw = session.query_awareness("episode", "ep_vault", at_step=3)
+    assert aw.aware == ["alice", "bob"]
+    assert aw.deceived == ["charlie"]
+    assert aw.ignorant == []
+
+
+# ---------------------------------------------------------------------------
+# 3. Join / Re-entry Detection, Unobserved Episodes, and Recap/Overhearing Linker
+# ---------------------------------------------------------------------------
+
+
+def test_detect_joining_and_find_unobserved_episodes() -> None:
+    engine = _seed_conversation_engine()
+
+    # No one joined at step 2
+    assert detect_joining_participants(engine, 2, location_id="room") == []
+
+    # Step 3: Charlie enters the room
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="charlie",
+                    canonical_name="Charlie",
+                    kind="character",
+                    state={"location_id": "room"},
+                )
+            ]
+        ),
+    )
+    assert detect_joining_participants(engine, 3, location_id="room") == ["charlie"]
+
+    unobserved = find_unobserved_episodes(engine, "charlie", before_step=3)
+    assert [ep.episode_id for ep in unobserved] == ["ep_distrust", "ep_vault"]
+
+    # Alice already observed both episodes at step 2
+    assert find_unobserved_episodes(engine, "alice", before_step=3) == []
+
+
+def test_link_recap_or_overhearing_skips_llm_when_no_join_turn() -> None:
+    engine = _seed_conversation_engine()
+    calls = 0
+
+    def _fail_if_called(prompt: str) -> str:
+        nonlocal calls
+        calls += 1
+        raise AssertionError("LLM should not be invoked when nobody joined")
+
+    # Step 3: normal turn, Charlie is still away
+    engine.commit_step(3, StepDelta())
+    updates = link_recap_or_overhearing(
+        engine,
+        3,
+        "Bob: Let's double-check the schedule.",
+        _fail_if_called,
+    )
+    assert updates == []
+    assert calls == 0
+
+
+def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> None:
+    engine = _seed_conversation_engine()
+    # Step 3: Charlie walks in
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="charlie",
+                    canonical_name="Charlie",
+                    kind="character",
+                    state={"location_id": "room"},
+                )
+            ]
+        ),
+    )
+
+    stub = _StubJsonClient(
+        {
+            "links": [
+                {
+                    "episode_id": "ep_vault",
+                    "listeners": ["charlie", "alice"],  # alice already knew -> filtered out
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    "believed_summary": None,
+                },
+                {
+                    "episode_id": "ep_hallucinated_999",
+                    "listeners": ["charlie"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                },
+            ]
+        }
+    )
+
+    updates = link_recap_or_overhearing(
+        engine,
+        3,
+        "Bob: Hey Charlie, quick catch-up—the vault code is 4815.",
+        stub,
+        apply=True,
+    )
+    assert len(stub.calls) == 1
+    assert "ep_vault" in stub.calls[0]["prompt"]
+    assert "ep_distrust" in stub.calls[0]["prompt"]
+
+    # Only ep_vault is emitted; hallucinated episode is dropped; ep_distrust stays secret
+    assert len(updates) == 1
+    upd = updates[0]
+    assert isinstance(upd, EpistemicUpdate)
+    assert upd.target_type == "episode"
+    assert upd.target_key == "ep_vault"
+    assert upd.source == "testimony"
+    assert upd.scope == "group"
+    assert set(upd.group_members) == {"alice", "bob", "charlie"}
+
+    # Verify committed state
+    vault_aw = engine.query_awareness("episode", "ep_vault", at_step=3)
+    distrust_aw = engine.query_awareness("episode", "ep_distrust", at_step=3)
+    assert vault_aw.aware == ["alice", "bob", "charlie"]
+    assert distrust_aw.aware == ["alice", "bob"]
+    assert distrust_aw.ignorant == ["charlie"]
+
+
+def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
+    engine = _seed_conversation_engine()
+    # Step 3: Charlie speaks from outside (not yet in room state), secretly overhears ep_vault
+    engine.commit_step(3, StepDelta())
+
+    def _secret_overhear_callable(prompt: str) -> dict[str, Any]:
+        return {
+            "links": [
+                {
+                    "episode_id": "ep_vault",
+                    "listeners": ["charlie"],
+                    "source": "perception",
+                    "common_knowledge": False,
+                    "believed_summary": None,
+                }
+            ]
+        }
+
+    updates_secret = link_recap_or_overhearing(
+        engine,
+        3,
+        "(Charlie listens silently from the hallway and catches the vault code.)",
+        _secret_overhear_callable,
+        speakers=["charlie"],
+        apply=True,
+    )
+    assert len(updates_secret) == 1
+    assert updates_secret[0].scope == "chain"
+    assert updates_secret[0].observer_chain == ["charlie"]
+    assert updates_secret[0].source == "perception"
+
+    # Charlie knows ep_vault, Alice does NOT know Charlie knows it
+    assert {
+        b.target_key for b in engine.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
+    } == {"ep_vault"}
+    assert {
+        b.target_key
+        for b in engine.resolve_pov(["alice", "charlie"], at_step=3)
+        if b.target_type == "episode"
+    } == set()
+
+    # Step 4: Charlie enters room and acknowledges overhearing ep_distrust
+    engine.commit_step(
+        4,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="charlie",
+                    canonical_name="Charlie",
+                    kind="character",
+                    state={"location_id": "room"},
+                )
+            ]
+        ),
+    )
+
+    def _ack_overhear_callable(prompt: str) -> str:
+        # Note: ep_vault is already known to Charlie, so only ep_distrust is in candidates
+        assert "ep_vault" not in prompt
+        assert "ep_distrust" in prompt
+        return json.dumps(
+            {
+                "links": [
+                    {
+                        "episode_id": "ep_distrust",
+                        "listeners": ["charlie"],
+                        "source": "perception",
+                        "common_knowledge": True,
+                    }
+                ]
+            }
+        )
+
+    updates_ack = link_recap_or_overhearing(
+        engine,
+        4,
+        "Charlie: Sorry, I couldn't help but overhear you saying you don't trust me.",
+        _ack_overhear_callable,
+        apply=True,
+    )
+    assert len(updates_ack) == 1
+    assert updates_ack[0].scope == "group"
+    assert updates_ack[0].source == "perception"
+    assert set(updates_ack[0].group_members) == {"alice", "bob", "charlie"}
+
+    assert {
+        b.target_key
+        for b in engine.resolve_pov(["alice", "charlie"], at_step=4)
+        if b.target_type == "episode"
+    } == {"ep_distrust"}
+
+
+def test_build_recap_overhearing_prompt_format() -> None:
+    ep = EpisodeRecord(
+        episode_id="ep_1",
+        step=2,
+        predicate="disclosure",
+        summary="Alice reveals the code.",
+    )
+    prompt = build_recap_overhearing_prompt(
+        turn_text="Bob: The code is 4815.",
+        joining_participants=["charlie"],
+        present_participants=["alice", "bob", "charlie"],
+        candidate_episodes_by_participant={"charlie": [ep]},
+    )
+    assert "ep_1 (Turn 2, missed by: charlie): Alice reveals the code." in prompt
+    assert "Joining/Returning Participants: charlie" in prompt
+    assert "Present Participants: alice, bob, charlie" in prompt

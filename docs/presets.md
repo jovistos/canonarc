@@ -101,7 +101,30 @@ Past Utterance Anchors:
 
 ---
 
-## 4. Built-In Tier Profiles (`TierProfile`)
+## 4. `ConversationalPreset`
+
+Designed for multi-party dialogues, meetings, and Theory-of-Mind transcripts (e.g., FANToM). Defaults to chronological episode ordering (`order_episodes_by="step"`) and epistemic-safe rendering (`show_witnesses=False`, `show_ignorant=False`) so POV-scoped prompts are not polluted by witness or ignorance tags.
+
+- **Non-Leaking Epistemic Gap Interleaving:** When `order_episodes_by="step"` and `ctx.episode_gaps` is populated (via `retrieve_context(..., include_epistemic_gaps=True)`), unobserved step ranges are interleaved chronologically into `#### Conversation History:` without revealing any hidden content.
+- **Nested Perspective & Co-Presence Annotations:** When `len(ctx.pov_chain) >= 2`, renders a perspective header using canonical names from `ctx.entity_names` and annotates turns in `ctx.common_knowledge_episode_ids` (`scope in ("group", "public")`) as mutually co-witnessed (`| co-present`), remaining epistemic-safe even with `show_witnesses=False`.
+- **Recap & Overhearing Extraction Instructions:** `extraction_instructions()` guides extractors to emit `EpistemicUpdate(source="testimony", ...)` for recaps/briefings (including false recaps via `believed_payload`) and `EpistemicUpdate(source="perception", ...)` for overhearing/eavesdropping (`scope="chain"` when secret/unacknowledged, `scope="group"` once acknowledged), while forbidding false-positive leakage on partial recaps or greetings.
+- **Optional Join/Re-Entry Linker (`link_recap_or_overhearing`):** For custom ingestion loops, pair `ConversationalPreset` with `link_recap_or_overhearing(engine, step, turn_text, client, apply=True)` (plus `detect_joining_participants` and `find_unobserved_episodes`) to run a targeted check against missed episodes *only* on turns where a previously absent participant joins or speaks (0 LLM calls on normal turns).
+
+### Injected Context Format
+```markdown
+### Conversation Context (Turn 8)
+Perspective: What Alice knows about Bob's knowledge
+Co-presence: Alice and Bob were co-present and directly heard the turns marked `co-present` together.
+
+#### Conversation History:
+- [Turns 2–4: 3 turns occurred while absent/unobserved]
+- [Turn 5 | disclosure @ loc_room | co-present] Alice says the dinner is at 8pm.
+- [Turn 6 | statement @ loc_room] Charlie left the keys under the mat.
+```
+
+---
+
+## 5. Built-In Tier Profiles (`TierProfile`)
 
 Instead of manually zeroing `top_k_voice=0, top_k_episodes=0, edge_types=[]` on every call, you can declaratively select which architectural tiers are active on `SchemaPolicy`:
 
@@ -130,7 +153,7 @@ Because `CausalStore` uses one unified SQLite schema, a database started in `LEX
 
 ---
 
-## 5. Custom Presets & `SchemaPolicy`
+## 6. Custom Presets & `SchemaPolicy`
 
 Every `DomainPreset` exposes a `policy: SchemaPolicy` attribute that controls which state/metadata keys act as hard filters, soft boosts, or edge layers in the core engine, `VoiceBank`, and `DefaultEpisodeRanker` (via `episodic_policy: EpisodicScoringPolicy`):
 

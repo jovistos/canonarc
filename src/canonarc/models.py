@@ -509,6 +509,13 @@ class TransactionUsageSummary(BaseModel):
     estimated_cost_usd: float = 0.0
 
 
+class EpisodeGap(BaseModel):
+    """Non-leaking marker for a contiguous range of steps with episodes unobserved by the active POV."""
+    start_step: int
+    end_step: int
+    count: int
+
+
 class StepContext(BaseModel):
     """Unified Tier 1-6 state retrieved for a specific step."""
     timeline_id: str
@@ -523,6 +530,11 @@ class StepContext(BaseModel):
     background_edges: list[DirectedEdgeRecord] = Field(default_factory=list)
     voice_exemplars: list[VoiceExemplar] = Field(default_factory=list)
     episodes: list[EpisodeRecord] = Field(default_factory=list)
+    episode_gaps: list[EpisodeGap] = Field(default_factory=list)
+    pov_chain: list[str] = Field(default_factory=list)
+    pov_entity_ids: list[str] = Field(default_factory=list)
+    pov_mode: Literal["any", "all"] = "any"
+    common_knowledge_episode_ids: list[str] = Field(default_factory=list)
     entity_names: dict[str, str] = Field(
         default_factory=dict,
         description="Optional entity_id -> canonical_name lookup for entities referenced in edges, episodes, or voice exemplars",
@@ -540,6 +552,19 @@ class StepContext(BaseModel):
         ]
         episode_ids = [ep.episode_id for ep in self.episodes]
         voice_exemplar_ids = [ex.exemplar_id for ex in self.voice_exemplars]
+        counts: dict[str, int] = {
+            "resolved_mentions": len(self.resolved_mentions),
+            "entities": len(entity_ids),
+            "related_entities": len(related_entity_ids),
+            "active_edges": len(active_edge_keys),
+            "background_edges": len(background_edge_keys),
+            "episodes": len(episode_ids),
+            "voice_exemplars": len(voice_exemplar_ids),
+        }
+        if self.episode_gaps:
+            counts["episode_gaps"] = len(self.episode_gaps)
+        if self.common_knowledge_episode_ids:
+            counts["common_knowledge_episodes"] = len(self.common_knowledge_episode_ids)
         return StepContextSummary(
             timeline_id=self.timeline_id,
             step=self.step,
@@ -553,15 +578,7 @@ class StepContext(BaseModel):
             background_edge_keys=background_edge_keys,
             episode_ids=episode_ids,
             voice_exemplar_ids=voice_exemplar_ids,
-            counts={
-                "resolved_mentions": len(self.resolved_mentions),
-                "entities": len(entity_ids),
-                "related_entities": len(related_entity_ids),
-                "active_edges": len(active_edge_keys),
-                "background_edges": len(background_edge_keys),
-                "episodes": len(episode_ids),
-                "voice_exemplars": len(voice_exemplar_ids),
-            },
+            counts=counts,
         )
 
 

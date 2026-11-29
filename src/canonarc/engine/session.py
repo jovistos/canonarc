@@ -159,6 +159,7 @@ class TimelineSession:
         scene_id: str | None = None,
         voice_constraints: dict[str, str] | None = None,
         lang: str | None = None,
+        include_epistemic_gaps: bool = False,
     ) -> StepContext:
         return self.engine.retrieve_context(
             step,
@@ -181,6 +182,7 @@ class TimelineSession:
             scene_id=scene_id,
             voice_constraints=voice_constraints,
             lang=lang,
+            include_epistemic_gaps=include_epistemic_gaps,
         )
 
     def step_transaction(
@@ -289,6 +291,36 @@ class TimelineSession:
             public=public,
             status=status,
             source=source,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=metadata,
+            timeline_id=self.timeline_id,
+        )
+
+    def propagate_episode_awareness(
+        self,
+        step: int,
+        *,
+        episode_ids: Sequence[str],
+        listeners: Sequence[str],
+        source: EpistemicSource = "testimony",
+        common_knowledge: bool = True,
+        co_present: Sequence[str] = (),
+        status: EpistemicStatus = "active",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> list[int]:
+        return self.engine.propagate_episode_awareness(
+            step,
+            episode_ids=episode_ids,
+            listeners=listeners,
+            source=source,
+            common_knowledge=common_knowledge,
+            co_present=co_present,
+            status=status,
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
