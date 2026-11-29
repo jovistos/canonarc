@@ -376,12 +376,21 @@ class CoLocationObservabilityPolicy:
             observers_set: set[str] = {
                 eid for eid in (*ep.participants.keys(), *ep.witnesses) if eid
             }
-            if ep.location_id and "*" not in hidden_set:
-                observers_set.update(
-                    self._observers_in_room(
-                        ep.location_id, agents_by_location, excluded_agents=hidden_set
+            ep_locations: list[str] = []
+            if ep.location_id:
+                ep_locations.append(ep.location_id)
+            else:
+                for pid in ep.participants.keys():
+                    ploc = entity_locations.get(pid) or prior_locations.get(pid)
+                    if ploc and ploc not in ep_locations:
+                        ep_locations.append(ploc)
+            if ep_locations and "*" not in hidden_set:
+                for loc in ep_locations:
+                    observers_set.update(
+                        self._observers_in_room(
+                            loc, agents_by_location, excluded_agents=hidden_set
+                        )
                     )
-                )
             upd = _compile_witness_update(
                 observers=sorted(observers_set),
                 target_type="episode",
