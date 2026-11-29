@@ -298,6 +298,36 @@ class TimelineSession:
             timeline_id=self.timeline_id,
         )
 
+    def propagate_episode_awareness(
+        self,
+        step: int,
+        *,
+        episode_ids: Sequence[str],
+        listeners: Sequence[str],
+        source: EpistemicSource = "testimony",
+        common_knowledge: bool = True,
+        co_present: Sequence[str] = (),
+        status: EpistemicStatus = "active",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> list[int]:
+        return self.engine.propagate_episode_awareness(
+            step,
+            episode_ids=episode_ids,
+            listeners=listeners,
+            source=source,
+            common_knowledge=common_knowledge,
+            co_present=co_present,
+            status=status,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            metadata=metadata,
+            timeline_id=self.timeline_id,
+        )
+
     def resolve_pov(
         self,
         observer_chain: Sequence[str],

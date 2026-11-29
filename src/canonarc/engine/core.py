@@ -772,6 +772,106 @@ class CanonArcEngine:
         )
         return self.record_epistemics(step, [upd], timeline_id=timeline_id)
 
+    def propagate_episode_awareness(
+        self,
+        step: int,
+        *,
+        episode_ids: Sequence[str],
+        listeners: Sequence[str],
+        source: EpistemicSource = "testimony",
+        common_knowledge: bool = True,
+        co_present: Sequence[str] = (),
+        status: EpistemicStatus = "active",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        timeline_id: str | None = None,
+    ) -> list[int]:
+        """Propagates awareness of earlier episodes to listeners (e.g., via recap or overhearing).
+
+        Thin ergonomic wrapper over ``record_epistemics`` so custom ingestion loops do not have
+        to manually construct ``EpistemicUpdate`` lists.
+
+        - When ``common_knowledge=True`` and at least two distinct participants are present across
+          ``listeners`` and ``co_present``, emits one ``scope='group'`` update per episode so all
+          participants share common knowledge that the listeners were informed/overheard.
+        - When ``common_knowledge=False`` (or only a single participant is supplied), emits
+          private ``scope='chain'`` updates per ``(episode_id, listener)``.
+        """
+        clean_episodes = list(
+            dict.fromkeys(e.strip() for e in episode_ids if isinstance(e, str) and e.strip())
+        )
+        clean_listeners = list(
+            dict.fromkeys(
+                listener.strip()
+                for listener in listeners
+                if isinstance(listener, str) and listener.strip()
+            )
+        )
+        if not clean_episodes or not clean_listeners:
+            return []
+
+        clean_co_present = list(
+            dict.fromkeys(c.strip() for c in co_present if isinstance(c, str) and c.strip())
+        )
+        meta_copy = dict(metadata) if metadata else {}
+        updates: list[EpistemicUpdate] = []
+
+        if common_knowledge:
+            group = list(dict.fromkeys([*clean_listeners, *clean_co_present]))
+            if len(group) >= 2:
+                for ep_id in clean_episodes:
+                    updates.append(
+                        EpistemicUpdate(
+                            scope="group",
+                            group_members=group,
+                            target_type="episode",
+                            target_key=ep_id,
+                            status=status,
+                            source=source,
+                            representation=representation,
+                            as_of_step=as_of_step,
+                            believed_payload=believed_payload,
+                            metadata=dict(meta_copy),
+                        )
+                    )
+            else:
+                for ep_id in clean_episodes:
+                    updates.append(
+                        EpistemicUpdate(
+                            scope="chain",
+                            observer_chain=group,
+                            target_type="episode",
+                            target_key=ep_id,
+                            status=status,
+                            source=source,
+                            representation=representation,
+                            as_of_step=as_of_step,
+                            believed_payload=believed_payload,
+                            metadata=dict(meta_copy),
+                        )
+                    )
+        else:
+            for ep_id in clean_episodes:
+                for listener in clean_listeners:
+                    updates.append(
+                        EpistemicUpdate(
+                            scope="chain",
+                            observer_chain=[listener],
+                            target_type="episode",
+                            target_key=ep_id,
+                            status=status,
+                            source=source,
+                            representation=representation,
+                            as_of_step=as_of_step,
+                            believed_payload=believed_payload,
+                            metadata=dict(meta_copy),
+                        )
+                    )
+
+        return self.record_epistemics(step, updates, timeline_id=timeline_id)
+
     def resolve_pov(
         self,
         observer_chain: Sequence[str],
