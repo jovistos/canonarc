@@ -1,8 +1,34 @@
 from __future__ import annotations
 
-from ..models import StepContext
+from ..models import EpisodeGap, EpisodeRecord, StepContext
 from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
 from .policy import SchemaPolicy
+
+
+def _format_name_list(names: list[str]) -> str:
+    if len(names) <= 1:
+        return names[0] if names else ""
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def _format_pov_chain_header(pov_chain: list[str], entity_names: dict[str, str]) -> str:
+    names = [entity_names.get(eid, eid) for eid in pov_chain]
+    inner = f"{names[-1]}'s knowledge"
+    for name in reversed(names[1:-1]):
+        inner = f"what {name} knows about {inner}"
+    return f"Perspective: What {names[0]} knows about {inner}"
+
+
+def _format_episode_gap(gap: EpisodeGap) -> str:
+    turn_word = "turn" if gap.count == 1 else "turns"
+    if gap.start_step == gap.end_step:
+        return f"- [Turn {gap.start_step}: {gap.count} {turn_word} occurred while absent/unobserved]"
+    return (
+        f"- [Turns {gap.start_step}\u2013{gap.end_step}: "
+        f"{gap.count} {turn_word} occurred while absent/unobserved]"
+    )
 
 
 class ConversationalPreset:
@@ -17,8 +43,10 @@ class ConversationalPreset:
     1. Room entry/exit presence transitions via ``state['location_id']`` (compatible with
        ``CoLocationObservabilityPolicy``).
     2. Scoped conversational episodes with strict physical-presence witnesses.
-    3. Testimony / recap propagation via ``epistemic_updates`` (``EpistemicUpdate(source='testimony', ...)``)
-       when a late-arriving or returning participant is briefed on earlier turns.
+    3. Testimony / recap propagation and overhearing / eavesdropping via ``epistemic_updates``
+       (``EpistemicUpdate(source='testimony', ...)`` for recaps/briefings and
+       ``EpistemicUpdate(source='perception', ...)`` with ``scope='chain'`` or ``scope='group'``
+       for unacknowledged vs. acknowledged overhearing).
     """
 
     def __init__(
@@ -45,6 +73,26 @@ class ConversationalPreset:
 
     def format_prompt_context(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Conversation Context (Turn {ctx.step})"]
+
+        has_nested_pov = len(ctx.pov_chain) >= 2
+        ck_set = set(ctx.common_knowledge_episode_ids)
+        returned_ck_count = sum(1 for ep in ctx.episodes if ep.episode_id in ck_set)
+
+        if has_nested_pov:
+            lines.append(_format_pov_chain_header(ctx.pov_chain, ctx.entity_names))
+            if returned_ck_count > 0:
+                names = [ctx.entity_names.get(eid, eid) for eid in ctx.pov_chain]
+                joined_names = _format_name_list(names)
+                if returned_ck_count == len(ctx.episodes):
+                    lines.append(
+                        f"Co-presence: {joined_names} were co-present and directly heard "
+                        "the turns below together."
+                    )
+                else:
+                    lines.append(
+                        f"Co-presence: {joined_names} were co-present and directly heard "
+                        "the turns marked `co-present` together."
+                    )
 
         if ctx.entities:
             lines.append("\n#### Participants:")
@@ -74,14 +122,16 @@ class ConversationalPreset:
                     f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
                 )
 
-        if ctx.episodes:
+        show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
+        if ctx.episodes or show_gaps:
             lines.append("\n#### Conversation History:")
             scene_char_ids = {
                 e.entity_id
                 for e in ctx.entities
                 if e.kind in ("character", "agent") and not e.entity_id.startswith("masked:")
             }
-            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
+
+            def _format_episode_line(ep: EpisodeRecord) -> str:
                 known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
                 known_str = (
                     f" | known to: {', '.join(known_ids)}"
@@ -94,10 +144,30 @@ class ConversationalPreset:
                     else []
                 )
                 ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
-                loc_str = f" @ {ep.location_id}" if ep.location_id else ""
-                lines.append(
-                    f"- [Turn {ep.step} | {ep.predicate}{loc_str}{known_str}{ignorant_str}] {ep.summary}"
+                co_present_str = (
+                    " | co-present"
+                    if (has_nested_pov and ep.episode_id in ck_set)
+                    else ""
                 )
+                loc_str = f" @ {ep.location_id}" if ep.location_id else ""
+                return (
+                    f"- [Turn {ep.step} | {ep.predicate}{loc_str}"
+                    f"{known_str}{ignorant_str}{co_present_str}] {ep.summary}"
+                )
+
+            ordered_episodes = _order_episodes(ctx.episodes, self.order_episodes_by)
+            if show_gaps:
+                timeline_items: list[tuple[int, int, str]] = []
+                for gap in ctx.episode_gaps:
+                    timeline_items.append((gap.start_step, 0, _format_episode_gap(gap)))
+                for idx, ep in enumerate(ordered_episodes):
+                    timeline_items.append((ep.step, 1 + idx, _format_episode_line(ep)))
+                timeline_items.sort(key=lambda item: (item[0], item[1]))
+                for _, _, line in timeline_items:
+                    lines.append(line)
+            else:
+                for ep in ordered_episodes:
+                    lines.append(_format_episode_line(ep))
 
         if ctx.voice_exemplars:
             lines.append("\n#### Prior Utterances:")
@@ -127,24 +197,37 @@ class ConversationalPreset:
             "   - **CRITICAL Witness Rule**: Include in `witnesses` ONLY participants who are "
             "physically present in the room during this turn. NEVER include absent, departed, or "
             "not-yet-arrived characters in `participants` or `witnesses`.\n"
-            "3. **Testimony & Recap Propagation (`epistemic_updates` / `EpistemicUpdate`)**:\n"
-            "   - When a late-arriving or returning participant is briefed/caught up on an earlier "
-            "turn or topic from `### Recent Episode IDs` (e.g., 'We were just talking about X', "
-            "'Earlier Alice mentioned Y', or explicitly summarizing what happened while they were away), "
-            "emit `EpistemicUpdate(scope='chain', observer_chain=['<briefed_char_id>'], "
+            "3. **Testimony, Recaps & Overhearing (`epistemic_updates` / `EpistemicUpdate`)**:\n"
+            "   - **Recaps / Briefings (`source='testimony'`)**: When a late-arriving or returning "
+            "participant is briefed/caught up on an earlier turn or topic from `### Recent Episode IDs` "
+            "(e.g., 'We were just talking about X', 'Earlier Alice mentioned Y', or explicitly "
+            "summarizing what happened while they were away), emit "
+            "`EpistemicUpdate(scope='chain', observer_chain=['<briefed_char_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='active', "
-            "source='testimony')` for EACH earlier episode whose substance is shared with them.\n"
-            "   - If multiple returning/late-arriving participants hear the recap together, you may "
-            "emit a single `scope='group'` update with `group_members=[...]` or one `scope='chain'` "
-            "update per listener.\n"
-            "   - If someone feeds a participant a false recap, lie, or cover story about an earlier "
-            "episode, emit `EpistemicUpdate(scope='chain', observer_chain=['<listener_id>'], "
+            "source='testimony')` for EACH earlier episode whose substance is shared with them. "
+            "If multiple participants hear the recap together (or the briefer and listener share "
+            "common knowledge of the briefing), you may emit a single `scope='group'` update with "
+            "`group_members=[...]`.\n"
+            "   - **Overhearing / Eavesdropping (`source='perception'`)**: When an absent or "
+            "late-arriving participant overhears or catches part of an earlier turn from outside "
+            "the room (e.g., 'couldn't help but overhear', 'heard the tail end', listening at the "
+            "door), emit `EpistemicUpdate` with `source='perception'` for EACH specific earlier "
+            "episode they actually overheard:\n"
+            "     - If the overhearing is **secret / unacknowledged** (others do not know they "
+            "heard), use `scope='chain'` with `observer_chain=['<overhearer_id>']`.\n"
+            "     - Once the overhearing is **acknowledged** (the overhearer reveals they heard it "
+            "or the group notices), use `scope='group'` with `group_members=[...]` including the "
+            "overhearer and the aware co-present participants.\n"
+            "   - **False Recaps / Deception**: If someone feeds a participant a false recap, lie, "
+            "or cover story about an earlier episode, emit "
+            "`EpistemicUpdate(scope='chain', observer_chain=['<listener_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='active', "
             "source='testimony', believed_payload={'summary': '<the false version they are told>'})`.\n"
-            "   - Do NOT emit `source='testimony'` for direct witnesses already present in the room "
-            "(direct listeners belong in `episode.witnesses`), and do NOT emit testimony if the "
-            "speaker merely greets the returning person or changes the subject without revealing "
-            "the earlier topic.\n"
+            "   - **Strict Scope Guardrail**: Do NOT emit `source='testimony'` for direct witnesses "
+            "already present in the room (direct listeners belong in `episode.witnesses`). Do NOT "
+            "propagate earlier episodes when a speaker merely greets the returning person or changes "
+            "the subject, and on partial recaps/overhearings emit updates ONLY for the specific "
+            "earlier episode(s) actually revealed.\n"
             "4. **Forgetting / Suppression**:\n"
             "   - Only emit `EpistemicUpdate(scope='chain', observer_chain=['<char_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='forgotten', "
