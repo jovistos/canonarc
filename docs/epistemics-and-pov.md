@@ -252,13 +252,20 @@ When `pov_chain` or `pov_entity_ids` is active, `retrieve_context()` enforces fo
 
 ---
 
-## 6. Multi-POV Projection Modes (`pov_mode="any"` vs. `"all"`) & `pov_chain`
+## 6. Multi-POV Projection Modes (`pov_mode="any"` vs. `"all"`), Gap Markers & Common-Knowledge Metadata
 
 - **Single Higher-Order Chain (`pov_chain=["char_bob", "char_alice"]`):**
   - Projects the world state through what `char_bob` believes `char_alice` knows (arbitrary depth).
 - **Multiple 1st-Order Observers (`pov_entity_ids=["char_arthur", "char_lancelot"]`):**
   - **`pov_mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it.
   - **`pov_mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value).
+- **POV & Co-Witness Metadata on `StepContext`:**
+  - `retrieve_context()` preserves `pov_chain`, `pov_entity_ids`, and `pov_mode` on the returned `StepContext`, resolves canonical names for POV entities in `entity_names` (even if off-screen), and populates `common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs (excluding private `scope="chain"` testimony).
+  - Presets such as `ConversationalPreset` use this metadata to render an explicit nested perspective header (e.g., `Perspective: What Alice knows about Bob's knowledge`) and mark mutually co-witnessed turns without leaking witness lists when `show_witnesses=False`.
+- **Non-Leaking Epistemic Gap Markers (`include_epistemic_gaps=True`):**
+  - Pass `include_epistemic_gaps=True` to `retrieve_context()` (available on `CanonArcEngine` and `TimelineSession`) to surface contiguous stretches of episodes unobserved by the active POV in `StepContext.episode_gaps` (`list[EpisodeGap(start_step, end_step, count)]`).
+  - **Pre-truncation invariant:** Gaps are computed by comparing *all* lineage episode steps up to `cutoff_step` against *all* POV-accessible episode steps prior to `top_k_episodes` ranking/truncation—so episodes dropped for prompt budget are never falsely labeled as absences.
+  - **Zero-leakage invariant:** Each `EpisodeGap` carries only step bounds and a count (no summaries, speakers, locations, or predicates). When rendered chronologically in `ConversationalPreset(order_episodes_by="step")`, gap markers interleave cleanly into the conversation history (e.g., `- [Turns 1–12: 12 turns occurred while absent/unobserved]`).
 
 ---
 
@@ -334,4 +341,54 @@ engine.apply_delta(2, StepDelta(entities=[EntityDelta(entity_id="char_sally", st
 
 # Step 3: Anne moves marble to box -> only Anne gets watermarked; Sally automatically resolves as "stale"
 engine.apply_delta(3, StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location": "loc_kitchen", "container": "box"})]))
+```
+
+---
+
+## 9. Testimony, Overhearing & Recap Propagation Helpers
+
+When a previously absent participant learns about an earlier episode later in a conversation (via a recap/briefing or by overhearing), CanonArc provides two ergonomic layers on top of `record_epistemics()`:
+
+1. **Direct Engine Helper (`engine.propagate_episode_awareness(...)` / `session.propagate_episode_awareness(...)`):**
+   Avoids manually constructing `EpistemicUpdate` lists in custom ingestion loops:
+   - `source="testimony"` for recaps/briefings; `source="perception"` for overhearing/eavesdropping.
+   - `common_knowledge=True` emits `scope="group"` (combining `listeners` and `co_present` so both 1st- and 2nd-order POVs reflect shared awareness); `common_knowledge=False` emits private `scope="chain"` updates (e.g., secret overhearing where others remain unaware the listener heard).
+   - `believed_payload={"summary": "..."}` records a deceptive/false recap with zero-leak believed embeddings.
+
+```python
+# Open recap: Bob briefs Charlie on ep_vault in front of Alice (common knowledge)
+engine.propagate_episode_awareness(
+    step=3,
+    episode_ids=["ep_vault"],
+    listeners=["charlie"],
+    co_present=["alice", "bob"],
+    source="testimony",
+    common_knowledge=True,
+)
+
+# Secret overhearing: Charlie hears ep_distrust from outside (others do not know)
+engine.propagate_episode_awareness(
+    step=4,
+    episode_ids=["ep_distrust"],
+    listeners=["charlie"],
+    source="perception",
+    common_knowledge=False,
+)
+```
+
+2. **Optional Join/Re-Entry Linker (`link_recap_or_overhearing(...)`):**
+   For conversational pipelines that want automatic linking without brittle text regexes:
+   - Uses `detect_joining_participants()` (pure graph `location_id` transition check) and `find_unobserved_episodes()` to trigger **only** when a previously absent participant joins or speaks (0 LLM calls on normal turns).
+   - Prompts any `JsonCompletionClient` or callable with only the current turn and the joining participant's missed episodes, strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard.
+
+```python
+from canonarc import link_recap_or_overhearing
+
+updates = link_recap_or_overhearing(
+    engine,
+    step=3,
+    turn_text="Bob: Hey Charlie, quick catch-up—the vault code is 4815.",
+    client=llm_client,
+    apply=True,  # commits validated EpistemicUpdate rows via record_epistemics()
+)
 ```

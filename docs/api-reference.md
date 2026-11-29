@@ -55,7 +55,7 @@ Supports Python context management (`with CanonArcEngine("save.sqlite") as engin
 *(All three methods are also available on `TimelineSession`.)*
 
 ### Retrieval & Query Methods
-- `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_chain: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", epistemic_default: Literal["closed", "open"] | None = None, edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Supports arbitrary-depth nested belief projection via `pov_chain` (e.g., `["char_bob", "char_alice"]`) alongside 1st-order `pov_entity_ids`, and per-call `epistemic_default` (`"open"` or `"closed"`). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`).
+- `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_chain: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", epistemic_default: Literal["closed", "open"] | None = None, edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None, include_epistemic_gaps: bool = False) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Supports arbitrary-depth nested belief projection via `pov_chain` (e.g., `["char_bob", "char_alice"]`) alongside 1st-order `pov_entity_ids`, and per-call `epistemic_default` (`"open"` or `"closed"`). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`). When `include_epistemic_gaps=True` and a POV is active, populates `StepContext.episode_gaps` with non-leaking `EpisodeGap(start_step, end_step, count)` ranges computed from all lineage episodes up to the cutoff step prior to `top_k_episodes` truncation. Also populates `pov_chain`, `pov_entity_ids`, `pov_mode`, and `common_knowledge_episode_ids` (returned episodes backed by active `scope in ("group", "public")` beliefs).
 - `resolve_pov(observer_chain: Sequence[str], *, at_step: int | None = None, epistemic_default: Literal["closed", "open"] | None = None, include_ground_truth: bool = False, timeline_id: str | None = None) -> list[ResolvedBelief]`: Resolves the unified epistemic world view for an arbitrary-depth `observer_chain` at `at_step` (defaults to timeline head), returning `ResolvedBelief` objects with deterministically derived `truth_status` (`"aligned" | "stale" | "deceived" | "false" | "unknown"`). Also available on `TimelineSession`.
 - `epistemic_diff(observer_a: str, observer_b: str, *, at_step: int | None = None, perspective: Literal["subjective", "omniscient"] = "subjective", target_types: Sequence[TargetType] | None = None, epistemic_default: Literal["closed", "open"] | None = None, timeline_id: str | None = None) -> EpistemicDiffReport`: Compares epistemic beliefs between `observer_a` and `observer_b` at `at_step` (defaults to timeline head). In `"subjective"` mode (anti-metagaming), compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_a, observer_b])` without exposing ground truth; in `"omniscient"` mode, compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_b])` with `ground_truth_value` attached. Also available on `TimelineSession`.
 - `query_episodes(cutoff_step: int = 999999999, participants: Sequence[str] = (), match_all_participants: bool = False, predicate: str | None = None, location_id: str | None = None, known_to: Sequence[str] = (), min_salience: float = 0.0, step_range: tuple[int, int] | None = None, timeline_id: str | None = None) -> list[EpisodeRecord]`: Queries episodic ledger by participants, predicate, location, and epistemic visibility.
@@ -85,6 +85,12 @@ Supports Python context management (`with CanonArcEngine("save.sqlite") as engin
 - `record_belief(step: int, *, observer_chain: Sequence[str], target_type: TargetType, target_key: str, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records a private or higher-order (`scope="chain"`) epistemic belief update (automatically computing `believed_embedding` when `target_type="episode"` and `believed_payload` contains `"summary"`). Also available on `TimelineSession`.
 - `record_common_knowledge(step: int, *, group_members: Sequence[str] = (), target_type: TargetType, target_key: str, public: bool = False, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records shared common knowledge (`scope="group"` or `scope="public"` when `public=True`). Also available on `TimelineSession`.
 - `record_epistemics(step: int, updates: Sequence[EpistemicUpdate], *, timeline_id: str | None = None) -> list[int]`: Batch-records `EpistemicUpdate` items atomically (with batch `believed_embedding` computation for overridden episodes). Also available on `TimelineSession`.
+- `propagate_episode_awareness(step: int, *, episode_ids: Sequence[str], listeners: Sequence[str], source: EpistemicSource = "testimony", common_knowledge: bool = True, co_present: Sequence[str] = (), status: EpistemicStatus = "active", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Ergonomic wrapper over `record_epistemics()` for propagating awareness of earlier episodes to listeners (e.g., recaps with `source="testimony"` or overhearing with `source="perception"`). Emits `scope="group"` updates when `common_knowledge=True` (combining `listeners` and `co_present` when 2+ distinct participants exist) or private `scope="chain"` updates per `(episode_id, listener)` when `common_knowledge=False`. Also available on `TimelineSession`.
+- Conversational Join/Re-Entry Recap & Overhearing Helpers (`canonarc.presets.conversational_helpers`, re-exported from `canonarc`):
+  - `detect_joining_participants(engine, step, *, location_id="room", speakers=(), agent_kinds=("character", "agent"), timeline_id=None) -> list[str]`: Pure graph-state check identifying participants who entered/re-entered `location_id` at `step` (or spoke while previously away).
+  - `find_unobserved_episodes(engine, participant_id, *, before_step, limit=20, timeline_id=None) -> list[EpisodeRecord]`: Returns prior lineage episodes before `before_step` not yet active in `participant_id`'s POV.
+  - `build_recap_overhearing_prompt(*, turn_text, joining_participants, present_participants, candidate_episodes_by_participant) -> str`: Builds a compact JSON-only prompt listing candidate missed episodes for the current turn.
+  - `link_recap_or_overhearing(engine, step, turn_text, client, *, joining_participants=None, present_participants=None, location_id="room", speakers=(), agent_kinds=("character", "agent"), max_candidate_episodes=20, apply=False, timeline_id=None, max_tokens=512, temperature=0.0) -> list[EpistemicUpdate]`: Targeted join/re-entry linker accepting any `JsonCompletionClient` or callable. Makes zero LLM calls when no participant joined/re-entered or none have unobserved episodes, strictly validates returned `episode_id`s and listeners against the candidate unobserved set, and optionally commits via `apply=True`.
 - `extract_dialogue_candidates(text: str, source_text: str = "") -> list[DialogueCandidate]`: Extracts candidate dialogue lines passing Gate 1.
 - `index_voice_exemplars(step: int, exemplars: Sequence[VoiceExemplar], bypass_gate: bool = False, timeline_id: str | None = None) -> list[VoiceExemplar]`: Indexes voice exemplars into Tier 5 Vector DB.
 - `commit_step(step: int, delta: StepDelta | None = None, exemplars: Sequence[VoiceExemplar] = (), episodes: Sequence[EpisodeRecord] = (), bypass_gate: bool = False, timeline_id: str | None = None, content_hash: str | None = None, checkpoint_metadata: dict[str, Any] | None = None) -> list[VoiceExemplar]`: Atomically commits deltas, episodes, voice exemplars, and a `step_checkpoints` row for the step (even when all mutations are empty).
@@ -296,8 +302,14 @@ class StepDelta(BaseModel):
     scene_id: str | None = None
 ```
 
-### `StepContext` & `StepContextSummary`
+### `StepContext`, `EpisodeGap` & `StepContextSummary`
 ```python
+class EpisodeGap(BaseModel):
+    start_step: int
+    end_step: int
+    count: int
+
+
 class StepContext(BaseModel):
     timeline_id: str
     step: int
@@ -305,13 +317,18 @@ class StepContext(BaseModel):
     chapter_id: str | None = None
     scene_id: str | None = None
     resolved_mentions: list[ResolvedMention] = []
-    entities: list[EntityRecord] = []               # Co-present scene entities
-    active_edges: list[DirectedEdgeRecord] = []      # Edges strictly between co-present scene entities
-    related_entities: list[EntityRecord] = []       # 1-hop off-screen social graph neighbors
-    background_edges: list[DirectedEdgeRecord] = []  # Edges from scene entities to off-screen neighbors
+    entities: list[EntityRecord] = []                    # Co-present scene entities
+    active_edges: list[DirectedEdgeRecord] = []           # Edges strictly between co-present scene entities
+    related_entities: list[EntityRecord] = []            # 1-hop off-screen social graph neighbors
+    background_edges: list[DirectedEdgeRecord] = []       # Edges from scene entities to off-screen neighbors
     voice_exemplars: list[VoiceExemplar] = []
     episodes: list[EpisodeRecord] = []
-    entity_names: dict[str, str] = {}                # entity_id -> canonical_name lookup (includes off-screen episode/edge refs)
+    episode_gaps: list[EpisodeGap] = []                  # Opt-in non-leaking unobserved step ranges
+    pov_chain: list[str] = []                            # Requested observer chain (e.g., ["alice", "bob"])
+    pov_entity_ids: list[str] = []                       # Requested 1st-order POV entities
+    pov_mode: Literal["any", "all"] = "any"              # Effective POV aggregation mode
+    common_knowledge_episode_ids: list[str] = []         # Returned episodes with active group/public beliefs
+    entity_names: dict[str, str] = {}                    # entity_id -> canonical_name lookup (includes POV & off-screen refs)
     # Helper: ctx.to_summary() -> StepContextSummary (compact IDs, edge keys, counts, and resolved_mentions)
 ```
 
