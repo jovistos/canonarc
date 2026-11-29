@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import DirectedEdgeRecord, StepContext
+from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
 from .policy import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 
 
@@ -12,9 +13,15 @@ class InteractiveFictionPreset:
         policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
+        order_episodes_by: EpisodeOrdering = "score",
+        show_witnesses: bool = True,
+        show_ignorant: bool = True,
     ) -> None:
         self.policy: SchemaPolicy = policy or DEFAULT_SCHEMA_POLICY
         self.include_background_edges: bool = include_background_edges
+        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
+        self.show_witnesses: bool = show_witnesses
+        self.show_ignorant: bool = show_ignorant
 
     @staticmethod
     def _format_edge_line(edge: DirectedEdgeRecord) -> str:
@@ -88,10 +95,18 @@ class InteractiveFictionPreset:
                 for e in ctx.entities
                 if e.kind == "character" and not e.entity_id.startswith("masked:")
             }
-            for ep in ctx.episodes:
+            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
                 known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                known_str = f" | known to: {', '.join(known_ids)}" if known_ids else ""
-                ignorant = sorted(scene_char_ids - set(known_ids)) if known_ids else []
+                known_str = (
+                    f" | known to: {', '.join(known_ids)}"
+                    if (self.show_witnesses and known_ids)
+                    else ""
+                )
+                ignorant = (
+                    sorted(scene_char_ids - set(known_ids))
+                    if (self.show_ignorant and known_ids)
+                    else []
+                )
                 ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
                 loc_str = f" @ {ep.location_id}" if ep.location_id else ""
                 lines.append(f"- [Step {ep.step} | {ep.predicate}{loc_str}{known_str}{ignorant_str}] {ep.summary}")

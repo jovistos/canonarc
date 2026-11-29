@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from .formatting import (
+    EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
+    _order_episodes,
     _render_budgeted_blocks,
     _truncate_attr_value,
+    _validate_episode_ordering,
 )
 from .interactive_fiction import InteractiveFictionPreset
 from .policy import (
@@ -28,12 +31,15 @@ __all__ = [
     "PROFILE_TIERS",
     "DomainPreset",
     "EntityGrouping",
+    "EpisodeOrdering",
     "InteractiveFictionPreset",
     "SchemaPolicy",
     "SimulationPreset",
     "TierProfile",
     "TranslationPreset",
     "_cap_voice_exemplars_per_speaker",
+    "_order_episodes",
     "_render_budgeted_blocks",
     "_truncate_attr_value",
+    "_validate_episode_ordering",
 ]

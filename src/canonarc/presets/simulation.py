@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import StepContext
+from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
 from .policy import SchemaPolicy
 
 
@@ -12,12 +13,16 @@ class SimulationPreset:
         policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
+        order_episodes_by: EpisodeOrdering = "score",
+        show_witnesses: bool = True,
     ) -> None:
         self.policy: SchemaPolicy = policy or SchemaPolicy(
             hard_filter_keys=(),
             soft_boost_weights={"stance": 0.15, "tone": 0.10},
         )
         self.include_background_edges: bool = include_background_edges
+        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
+        self.show_witnesses: bool = show_witnesses
 
     def format_prompt_context(self, ctx: StepContext) -> str:
         lines: list[str] = [f"=== Agent Simulation State (Tick {ctx.step}) ==="]
@@ -34,9 +39,14 @@ class SimulationPreset:
                 )
         if ctx.episodes:
             lines.append("Episodic Memory:")
-            for ep in ctx.episodes:
-                observers = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                lines.append(f"  [Tick {ep.step} | {ep.predicate}] {ep.summary} (witnesses={observers})")
+            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
+                if self.show_witnesses:
+                    observers = sorted(set(ep.participants.keys()) | set(ep.witnesses))
+                    lines.append(
+                        f"  [Tick {ep.step} | {ep.predicate}] {ep.summary} (witnesses={observers})"
+                    )
+                else:
+                    lines.append(f"  [Tick {ep.step} | {ep.predicate}] {ep.summary}")
         if ctx.voice_exemplars:
             lines.append("Past Utterance Anchors:")
             for ex in ctx.voice_exemplars:
