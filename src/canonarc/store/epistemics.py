@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import EpistemicUpdate, TargetType
+from ..models import EpistemicUpdate, TargetType, is_deceptive_payload
 from .schema import LINEAGE_CTE_SQL, _bind_in_clause
 
 
@@ -459,23 +459,33 @@ class _EpistemicStoreMixin:
 
         for r in rows:
             status = str(r["status"])
-            has_payload = r["believed_payload"] is not None
+            raw_payload = r["believed_payload"]
+            if raw_payload is None:
+                has_deceptive_payload = False
+            else:
+                try:
+                    parsed_payload = json.loads(raw_payload)
+                except (TypeError, ValueError):
+                    parsed_payload = raw_payload
+                has_deceptive_payload = is_deceptive_payload(
+                    parsed_payload if isinstance(parsed_payload, Mapping) else {"raw": parsed_payload}
+                )
             scope = str(r["scope"])
             if scope == "public":
                 is_public = status == "active"
-                public_divergent = status == "active" and has_payload
+                public_divergent = status == "active" and has_deceptive_payload
             elif scope == "group":
                 members = group_members_map.get(int(r["id"]), [])
                 for eid in members:
-                    entity_state[eid] = (status, has_payload)
+                    entity_state[eid] = (status, has_deceptive_payload)
                 if members:
                     group_key = "group:" + ",".join(sorted(members))
-                    chain_state[group_key] = (status, has_payload)
+                    chain_state[group_key] = (status, has_deceptive_payload)
             elif scope == "chain":
                 chain_str = str(r["observer_chain"])
-                chain_state[chain_str] = (status, has_payload)
+                chain_state[chain_str] = (status, has_deceptive_payload)
                 if int(r["belief_order"]) == 1 and chain_str:
-                    entity_state[chain_str] = (status, has_payload)
+                    entity_state[chain_str] = (status, has_deceptive_payload)
 
         observers = {eid for eid, (st, _) in entity_state.items() if st == "active"}
         deceived_observers = {

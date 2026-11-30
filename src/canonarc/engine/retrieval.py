@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..episodic import DEFAULT_EPISODIC_POLICY
@@ -8,12 +8,15 @@ from ..models import (
     AliasRecord,
     DirectedEdgeRecord,
     EntityRecord,
+    EpisodeEpistemicMeta,
     EpisodeGap,
     EpisodeRecord,
+    EpistemicSource,
     ResolvedBelief,
     ResolvedMention,
     StepContext,
     VoiceExemplar,
+    extract_episode_override_summary,
 )
 from ..presets import SchemaPolicy
 from ..store.protocols import fetch_active_graph_state
@@ -346,6 +349,107 @@ def _extract_common_knowledge_episode_ids(
     return common_ids
 
 
+def _extract_episode_provenance(
+    episodes: Sequence[EpisodeRecord],
+    episode_beliefs: dict[str, list[dict[str, Any]]] | None,
+    *,
+    common_knowledge_episode_ids: Sequence[str],
+    pov_mode: Literal["any", "all"],
+) -> dict[str, EpisodeEpistemicMeta]:
+    """Derives POV-relative epistemic provenance (direct witnessing vs. secondhand testimony)
+    for each returned episode from its active belief rows."""
+    if not episodes or not episode_beliefs:
+        return {}
+
+    ck_set = set(common_knowledge_episode_ids)
+    provenance: dict[str, EpisodeEpistemicMeta] = {}
+
+    for ep in episodes:
+        beliefs = episode_beliefs.get(ep.episode_id)
+        if not beliefs:
+            continue
+
+        classified: list[tuple[dict[str, Any], str | None, bool, EpistemicSource, int]] = []
+        for b in beliefs:
+            ov_summary, ov_deceptive = extract_episode_override_summary(
+                b.get("believed_payload"), b.get("metadata")
+            )
+            src: EpistemicSource = b.get("source") or "perception"
+            fstep = int(b.get("step", ep.step))
+            classified.append((b, ov_summary, ov_deceptive, src, fstep))
+
+        deceptive_items = [c for c in classified if c[1] is not None and c[2]]
+        if len(deceptive_items) == len(classified):
+            chosen_b, _, _, chosen_src, chosen_step = deceptive_items[0]
+            meta = chosen_b.get("metadata")
+            informed_by = (
+                str(meta.get("informed_by") or meta.get("speaker_id"))
+                if isinstance(meta, Mapping)
+                and (meta.get("informed_by") or meta.get("speaker_id"))
+                else None
+            )
+            provenance[ep.episode_id] = EpisodeEpistemicMeta(
+                source=chosen_src,
+                formed_at_step=chosen_step,
+                is_direct_witness=False,
+                is_relayed_summary=True,
+                is_deceived=True,
+                is_common_knowledge=ep.episode_id in ck_set,
+                informed_by=informed_by,
+            )
+            continue
+
+        non_deceptive = [c for c in classified if not (c[1] is not None and c[2])]
+        direct_items = [c for c in non_deceptive if c[3] == "perception" and c[1] is None]
+        secondhand_items = [
+            c for c in non_deceptive if not (c[3] == "perception" and c[1] is None)
+        ]
+
+        use_secondhand = (
+            bool(secondhand_items)
+            if pov_mode == "all"
+            else (not direct_items and bool(secondhand_items))
+        )
+
+        if use_secondhand:
+            relayed_items = [c for c in secondhand_items if c[1] is not None]
+            chosen_b, ov_summary, _, chosen_src, _ = (
+                relayed_items[0] if relayed_items else secondhand_items[0]
+            )
+            formed_step = max(c[4] for c in secondhand_items)
+            meta = chosen_b.get("metadata")
+            informed_by = (
+                str(meta.get("informed_by") or meta.get("speaker_id"))
+                if isinstance(meta, Mapping)
+                and (meta.get("informed_by") or meta.get("speaker_id"))
+                else None
+            )
+            provenance[ep.episode_id] = EpisodeEpistemicMeta(
+                source=chosen_src,
+                formed_at_step=formed_step,
+                is_direct_witness=False,
+                is_relayed_summary=ov_summary is not None,
+                is_deceived=False,
+                is_common_knowledge=ep.episode_id in ck_set,
+                informed_by=informed_by,
+            )
+        else:
+            formed_step = (
+                min(c[4] for c in direct_items) if direct_items else ep.step
+            )
+            provenance[ep.episode_id] = EpisodeEpistemicMeta(
+                source="perception",
+                formed_at_step=formed_step,
+                is_direct_witness=True,
+                is_relayed_summary=False,
+                is_deceived=False,
+                is_common_knowledge=ep.episode_id in ck_set,
+                informed_by=None,
+            )
+
+    return provenance
+
+
 def _compute_episode_gaps(
     engine: CanonArcEngine,
     *,
@@ -372,15 +476,25 @@ def _compute_episode_gaps(
 
     get_ep_beliefs_fn = getattr(engine.store, "get_known_episode_beliefs", None)
     if callable(get_ep_beliefs_fn):
+        all_episodes = [ep for ep, _ in all_lineage]
         beliefs_by_ep = get_ep_beliefs_fn(
             timeline_id,
             cutoff_step,
             observer_chains,
             pov_mode=pov_mode,
-            episode_ids=[ep.episode_id for ep, _ in all_lineage],
+            episode_ids=[ep.episode_id for ep in all_episodes],
+        )
+        provenance_by_ep = _extract_episode_provenance(
+            all_episodes,
+            beliefs_by_ep,
+            common_knowledge_episode_ids=(),
+            pov_mode=pov_mode,
         )
         accessible_steps = {
-            ep.step for ep, _ in all_lineage if ep.episode_id in beliefs_by_ep
+            ep.step
+            for ep in all_episodes
+            if (prov := provenance_by_ep.get(ep.episode_id)) is not None
+            and prov.is_direct_witness
         }
     else:
         try:
@@ -436,9 +550,9 @@ def _retrieve_episodes(
     pov_mode: Literal["any", "all"],
     policy: SchemaPolicy,
     top_k_episodes: int,
-) -> tuple[list[EpisodeRecord], list[str]]:
+) -> tuple[list[EpisodeRecord], list[str], dict[str, EpisodeEpistemicMeta]]:
     if top_k_episodes <= 0:
-        return [], []
+        return [], [], {}
 
     pinned_episode_ids = {
         eid
@@ -473,7 +587,7 @@ def _retrieve_episodes(
         candidate_episodes = engine.store.get_lineage_episodes(timeline_id, cutoff_step)
 
     if not candidate_episodes:
-        return [], []
+        return [], [], {}
 
     episode_beliefs: dict[str, list[dict[str, Any]]] | None = None
     if observer_chains:
@@ -508,7 +622,13 @@ def _retrieve_episodes(
         pov_chain=pov_chain,
         pov_mode=pov_mode,
     )
-    return ranked, common_knowledge_ids
+    episode_provenance = _extract_episode_provenance(
+        ranked,
+        episode_beliefs,
+        common_knowledge_episode_ids=common_knowledge_ids,
+        pov_mode=pov_mode,
+    )
+    return ranked, common_knowledge_ids, episode_provenance
 
 
 def _build_entity_names_map(
@@ -738,7 +858,7 @@ def retrieve_context_impl(
         top_k_voice=eff_top_k_voice,
     )
 
-    episodes, common_knowledge_episode_ids = _retrieve_episodes(
+    episodes, common_knowledge_episode_ids, episode_provenance = _retrieve_episodes(
         engine,
         timeline_id=tl,
         step=step,
@@ -778,7 +898,11 @@ def retrieve_context_impl(
         projected_background_edges=projected_background_edges,
         voice_exemplars=voice_exemplars,
         episodes=episodes,
-        extra_entity_ids=[*clean_pov_chain, *clean_pov_entity_ids],
+        extra_entity_ids=[
+            *clean_pov_chain,
+            *clean_pov_entity_ids,
+            *(prov.informed_by for prov in episode_provenance.values() if prov.informed_by),
+        ],
     )
 
     return StepContext(
@@ -799,5 +923,6 @@ def retrieve_context_impl(
         pov_entity_ids=clean_pov_entity_ids,
         pov_mode=eff_pov_mode,
         common_knowledge_episode_ids=common_knowledge_episode_ids,
+        episode_provenance=episode_provenance,
         entity_names=entity_names,
     )

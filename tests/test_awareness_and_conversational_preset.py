@@ -378,6 +378,10 @@ def test_colocation_policy_infers_episode_witnesses_without_explicit_location_id
                     target_key="ep_turn2",
                     status="active",
                     source="testimony",
+                    believed_payload={
+                        "summary": "Alice says the launch date is moved to Monday.",
+                        "deceptive": False,
+                    },
                 )
             ],
         ),

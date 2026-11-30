@@ -203,24 +203,35 @@ class _TimelineStoreMixin:
             return len(updates)
 
     def list_all_epistemic_overrides_for_reembed(self) -> list[tuple[int, str]]:
-        """Returns (epistemic_id, believed_summary) for all overridden episode beliefs."""
+        """Returns (epistemic_id, override_summary) for all overridden or relayed episode beliefs."""
+        from ..models import extract_episode_override_summary
+
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, believed_payload FROM epistemic_states "
-                "WHERE target_type = 'episode' AND believed_payload IS NOT NULL"
+                "SELECT id, believed_payload, metadata FROM epistemic_states "
+                "WHERE target_type = 'episode' AND (believed_payload IS NOT NULL OR metadata IS NOT NULL)"
             ).fetchall()
         results: list[tuple[int, str]] = []
         for row in rows:
-            try:
-                payload = json.loads(row["believed_payload"])
-            except (TypeError, ValueError):
-                continue
-            if (
-                isinstance(payload, dict)
-                and isinstance(payload.get("summary"), str)
-                and payload["summary"].strip()
-            ):
-                results.append((int(row["id"]), payload["summary"].strip()))
+            payload: dict[str, Any] | None = None
+            meta: dict[str, Any] | None = None
+            if row["believed_payload"] is not None:
+                try:
+                    parsed = json.loads(row["believed_payload"])
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                except (TypeError, ValueError):
+                    pass
+            if row["metadata"] is not None:
+                try:
+                    parsed_m = json.loads(row["metadata"])
+                    if isinstance(parsed_m, dict):
+                        meta = parsed_m
+                except (TypeError, ValueError):
+                    pass
+            summary, _ = extract_episode_override_summary(payload, meta)
+            if summary:
+                results.append((int(row["id"]), summary))
         return results
 
     def update_epistemic_embeddings(self, updates: Sequence[tuple[int, bytes]]) -> int:

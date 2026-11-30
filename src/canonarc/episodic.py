@@ -18,7 +18,7 @@ from .extractors import (
     _strip_json_fences,
     validate_json_completion_client,
 )
-from .models import EpisodeRecord
+from .models import EpisodeRecord, extract_episode_override_summary
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,7 @@ class EpisodicScoringPolicy:
     recency_weight: float = 0.20
     base_decay_rate: float = 0.04
     salience_decay_resistance: float = 0.90
+    testimony_without_summary: Literal["verbatim", "stub", "omit"] = "omit"
 
 
 DEFAULT_EPISODIC_POLICY = EpisodicScoringPolicy()
@@ -119,33 +120,77 @@ class DefaultEpisodeRanker:
             effective_summary = ep.summary
             effective_emb_bytes = emb_bytes
             is_deceived_view = False
+            is_secondhand_only = False
+            recency_anchor_step = ep.step
 
-            # 1. Hard Epistemic POV filter & believed_payload / believed_embedding projection
+            # 1. Hard Epistemic POV filter & believed_payload / relayed_summary / believed_embedding projection
             if has_pov and episode_beliefs is not None:
                 matched_beliefs = episode_beliefs.get(ep.episode_id, ())
                 if not matched_beliefs:
                     continue
 
-                overridden = [
-                    b
-                    for b in matched_beliefs
-                    if isinstance(b.get("believed_payload"), Mapping)
-                    and isinstance(b["believed_payload"].get("summary"), str)
-                ]
-                if len(overridden) == len(matched_beliefs):
-                    believed_summaries = {
-                        str(b["believed_payload"]["summary"]) for b in overridden
-                    }
+                classified: list[tuple[Mapping[str, Any], str | None, bool, str, int]] = []
+                for b in matched_beliefs:
+                    ov_summary, ov_deceptive = extract_episode_override_summary(
+                        b.get("believed_payload"), b.get("metadata")
+                    )
+                    src = str(b.get("source") or "perception")
+                    fstep = int(b.get("step", ep.step))
+                    classified.append((b, ov_summary, ov_deceptive, src, fstep))
+
+                deceptive_items = [c for c in classified if c[1] is not None and c[2]]
+                if len(deceptive_items) == len(classified):
+                    believed_summaries = {str(c[1]) for c in deceptive_items}
                     if pov_mode == "all" and len(believed_summaries) > 1:
                         continue
-                    chosen = overridden[0]
-                    effective_summary = str(chosen["believed_payload"]["summary"])
-                    raw_b_emb = chosen.get("believed_embedding", b"")
+                    chosen_b, chosen_summary, _, chosen_src, chosen_step = deceptive_items[0]
+                    effective_summary = str(chosen_summary)
+                    raw_b_emb = chosen_b.get("believed_embedding", b"")
                     effective_emb_bytes = bytes(raw_b_emb) if raw_b_emb else b""
                     is_deceived_view = True
-                elif pov_mode == "all" and overridden:
+                    is_secondhand_only = chosen_src != "perception"
+                    if is_secondhand_only:
+                        recency_anchor_step = max(ep.step, chosen_step)
+                elif pov_mode == "all" and deceptive_items:
                     # Mixed deceived + truthful POVs do not share ground-truth common ground
                     continue
+                else:
+                    non_deceptive = [c for c in classified if not (c[1] is not None and c[2])]
+                    direct_items = [
+                        c for c in non_deceptive if c[3] == "perception" and c[1] is None
+                    ]
+                    secondhand_items = [
+                        c for c in non_deceptive if not (c[3] == "perception" and c[1] is None)
+                    ]
+
+                    use_secondhand = (
+                        bool(secondhand_items)
+                        if pov_mode == "all"
+                        else (not direct_items and bool(secondhand_items))
+                    )
+                    if use_secondhand:
+                        is_secondhand_only = True
+                        relayed_items = [c for c in secondhand_items if c[1] is not None]
+                        if relayed_items:
+                            relayed_summaries = {str(c[1]) for c in relayed_items}
+                            if pov_mode == "all" and len(relayed_summaries) > 1:
+                                continue
+                            chosen_b, chosen_summary, _, _, chosen_step = relayed_items[0]
+                            effective_summary = str(chosen_summary)
+                            raw_b_emb = chosen_b.get("believed_embedding", b"")
+                            effective_emb_bytes = bytes(raw_b_emb) if raw_b_emb else b""
+                            recency_anchor_step = max(ep.step, chosen_step)
+                        else:
+                            report_step = max(c[4] for c in secondhand_items)
+                            recency_anchor_step = max(ep.step, report_step)
+                            if policy.testimony_without_summary == "omit":
+                                continue
+                            if policy.testimony_without_summary == "stub":
+                                effective_summary = (
+                                    f"[Secondhand report at Turn {report_step} referencing "
+                                    f"Turn {ep.step}; verbatim details not witnessed]"
+                                )
+                                effective_emb_bytes = b""
 
             # 2. Causal provenance pin
             provenance_bonus = (
@@ -162,13 +207,14 @@ class DefaultEpisodeRanker:
             else:
                 overlap_score = 0.0
 
+            suppress_location = is_deceived_view or is_secondhand_only
             location_bonus = (
                 policy.location_bonus
-                if (not is_deceived_view and ep.location_id and ep.location_id in scene_entity_ids)
+                if (not suppress_location and ep.location_id and ep.location_id in scene_entity_ids)
                 else 0.0
             )
 
-            # 4. Semantic cue similarity (0% secret vector leakage on overridden episodes)
+            # 4. Semantic cue similarity (0% secret vector leakage on overridden/relayed episodes)
             if q_vec is not None and q_norm > 1e-6:
                 sim = cosine_similarity(
                     self.embedder, q_vec, q_norm, effective_emb_bytes, effective_summary
@@ -181,7 +227,7 @@ class DefaultEpisodeRanker:
             salience_norm = max(0.0, min(1.0, ep.salience / 10.0))
             salience_score = policy.salience_weight * salience_norm
 
-            delta_steps = max(0, current_step - ep.step)
+            delta_steps = max(0, current_step - recency_anchor_step)
             decay_rate = policy.base_decay_rate * (
                 1.0 - policy.salience_decay_resistance * salience_norm
             )
@@ -197,7 +243,7 @@ class DefaultEpisodeRanker:
             )
             ep_copy = ep.model_copy()
             ep_copy.summary = effective_summary
-            if is_deceived_view:
+            if suppress_location:
                 ep_copy.location_id = None
             ep_copy.match_score = round(total_score, 4)
             scored.append((total_score, ep.step, ep_copy))

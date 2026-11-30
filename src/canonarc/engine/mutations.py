@@ -13,6 +13,7 @@ from ..models import (
     EpistemicUpdate,
     StepDelta,
     VoiceExemplar,
+    extract_episode_override_summary,
 )
 from ..observability import ExplicitWitnessPolicy
 from ..store.protocols import fetch_active_graph_state
@@ -37,18 +38,16 @@ def embed_epistemic_updates(
     engine: CanonArcEngine,
     updates: Sequence[EpistemicUpdate],
 ) -> dict[int, bytes]:
-    """Batch-embeds believed_payload['summary'] for overridden episode beliefs (zero-leak vector isolation)."""
+    """Batch-embeds episode summary overrides (deceptive or relayed testimony) for zero-leak vector isolation."""
     to_embed_indices: list[int] = []
     to_embed_texts: list[str] = []
     for idx, upd in enumerate(updates):
-        if (
-            upd.target_type == "episode"
-            and isinstance(upd.believed_payload, dict)
-            and isinstance(upd.believed_payload.get("summary"), str)
-            and upd.believed_payload["summary"].strip()
-        ):
+        if upd.target_type != "episode":
+            continue
+        summary, _ = extract_episode_override_summary(upd.believed_payload, upd.metadata)
+        if summary:
             to_embed_indices.append(idx)
-            to_embed_texts.append(upd.believed_payload["summary"].strip())
+            to_embed_texts.append(summary)
     if not to_embed_texts:
         return {}
     vectors = embed_texts_batch(engine.voice_bank.embedder, to_embed_texts)

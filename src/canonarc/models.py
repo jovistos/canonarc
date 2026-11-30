@@ -1,8 +1,44 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+
+def is_deceptive_payload(payload: Mapping[str, Any] | None) -> bool:
+    """Returns True when a believed_payload represents a deceptive/false belief override.
+
+    Payloads with ``{"deceptive": False}`` (e.g., truthful partial/relayed testimony
+    summaries) are treated as non-deceptive overrides. When the flag is omitted,
+    any non-None payload defaults to deceptive for backward compatibility.
+    """
+    if payload is None:
+        return False
+    if isinstance(payload, Mapping) and payload.get("deceptive") is False:
+        return False
+    return True
+
+
+def extract_episode_override_summary(
+    believed_payload: Mapping[str, Any] | None,
+    metadata: Mapping[str, Any] | None = None,
+) -> tuple[str | None, bool]:
+    """Extracts an episode summary override and whether it is deceptive.
+
+    Checks ``believed_payload['summary']`` first (deceptive unless ``deceptive is False``),
+    then falls back to ``metadata['relayed_summary']`` (always non-deceptive).
+    Returns ``(summary_or_none, is_deceptive)``.
+    """
+    if isinstance(believed_payload, Mapping):
+        raw_summary = believed_payload.get("summary")
+        if isinstance(raw_summary, str) and raw_summary.strip():
+            return raw_summary.strip(), is_deceptive_payload(believed_payload)
+    if isinstance(metadata, Mapping):
+        relayed = metadata.get("relayed_summary")
+        if isinstance(relayed, str) and relayed.strip():
+            return relayed.strip(), False
+    return None, False
 
 EpistemicScope = Literal["chain", "group", "public"]
 EpistemicStatus = Literal["active", "forgotten", "suppressed"]
@@ -516,6 +552,18 @@ class EpisodeGap(BaseModel):
     count: int
 
 
+class EpisodeEpistemicMeta(BaseModel):
+    """POV-relative epistemic provenance for a retrieved episode in StepContext."""
+
+    source: EpistemicSource = "perception"
+    formed_at_step: int = 0
+    is_direct_witness: bool = True
+    is_relayed_summary: bool = False
+    is_deceived: bool = False
+    is_common_knowledge: bool = False
+    informed_by: str | None = None
+
+
 class StepContext(BaseModel):
     """Unified Tier 1-6 state retrieved for a specific step."""
     timeline_id: str
@@ -535,6 +583,10 @@ class StepContext(BaseModel):
     pov_entity_ids: list[str] = Field(default_factory=list)
     pov_mode: Literal["any", "all"] = "any"
     common_knowledge_episode_ids: list[str] = Field(default_factory=list)
+    episode_provenance: dict[str, EpisodeEpistemicMeta] = Field(
+        default_factory=dict,
+        description="Optional episode_id -> POV-relative epistemic provenance (direct witnessing vs. secondhand testimony)",
+    )
     entity_names: dict[str, str] = Field(
         default_factory=dict,
         description="Optional entity_id -> canonical_name lookup for entities referenced in edges, episodes, or voice exemplars",
