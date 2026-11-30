@@ -11,6 +11,7 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
+    EpistemicUpdate,
     StepDelta,
     VoiceExemplar,
 )
@@ -141,7 +142,7 @@ def test_get_history_branch_dedup_tombstones_and_large_steps():
 
 
 def test_export_snapshot_preserves_epistemics_trajectory_and_voice():
-    """export_snapshot preserves raw episode_epistemics, prior_state trajectory, and voice_exemplars."""
+    """export_snapshot preserves epistemic belief history, prior_state trajectory, and voice_exemplars."""
     engine = CanonArcEngine(":memory:")
     engine.register_entity(
         EntityRecord(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}),
@@ -156,8 +157,16 @@ def test_export_snapshot_preserves_epistemics_trajectory_and_voice():
                     episode_id="ep_secret",
                     summary="The vault was robbed.",
                     participants={"char_merlin": "witness"},
-                    known_by={"char_arthur": "deceived"},
-                    believed_summaries={"char_arthur": "The vault is safe."},
+                )
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["char_arthur"],
+                    target_type="episode",
+                    target_key="ep_secret",
+                    source="testimony",
+                    believed_payload={"summary": "The vault is safe."},
                 )
             ],
         ),
@@ -173,7 +182,13 @@ def test_export_snapshot_preserves_epistemics_trajectory_and_voice():
         bypass_gate=True,
     )
     # At step 20, Arthur learns the truth
-    engine.inform_entity(step=20, episode_id="ep_secret", entity_id="char_arthur", epistemic="told")
+    engine.record_belief(
+        step=20,
+        observer_chain=["char_arthur"],
+        target_type="episode",
+        target_key="ep_secret",
+        source="testimony",
+    )
 
     with tempfile.TemporaryDirectory() as tmpdir:
         snap_path = Path(tmpdir) / "save_25.sqlite"
@@ -192,15 +207,20 @@ def test_export_snapshot_preserves_epistemics_trajectory_and_voice():
         assert arthur.prior_state == {"mood": "calm"}
         assert arthur.prior_step == 0
 
-        # 3. Time-traveling epistemics survived: at step 10 Arthur is still deceived; at step 25 he is told
-        ep_at_10 = loaded.store.get_episode("ep_secret", cutoff_step=10)
-        assert ep_at_10 is not None
-        assert ep_at_10.known_by["char_arthur"] == "deceived"
-        assert ep_at_10.believed_summaries["char_arthur"] == "The vault is safe."
+        # 3. Time-traveling epistemics survived: at step 10 Arthur is still deceived; at step 25 he knows the truth
+        beliefs_at_10 = {
+            b.target_key: b for b in loaded.resolve_pov(["char_arthur"], at_step=10)
+            if b.target_type == "episode"
+        }
+        assert beliefs_at_10["ep_secret"].believed_value == "The vault is safe."
+        assert beliefs_at_10["ep_secret"].truth_status == "deceived"
 
-        ep_at_25 = loaded.store.get_episode("ep_secret", cutoff_step=25)
-        assert ep_at_25 is not None
-        assert ep_at_25.known_by["char_arthur"] == "told"
+        beliefs_at_25 = {
+            b.target_key: b for b in loaded.resolve_pov(["char_arthur"], at_step=25)
+            if b.target_type == "episode"
+        }
+        assert beliefs_at_25["ep_secret"].believed_value == "The vault was robbed."
+        assert beliefs_at_25["ep_secret"].truth_status == "aligned"
         loaded.close()
     engine.close()
 
@@ -229,8 +249,8 @@ def test_step_transaction_preserves_data_on_exception_and_guards_branches():
     engine.close()
 
 
-def test_deceived_believed_summary_preserved_and_multipov_all_isolation():
-    """Re-asserting deceived without summary preserves believed_summary; pov_mode='all' isolates secrets."""
+def test_deceived_believed_summary_replaced_and_multipov_all_isolation():
+    """Re-asserting testimony without a payload upgrades belief to ground truth; pov_mode='all' isolates secrets."""
     engine = CanonArcEngine(":memory:")
     engine.register_entity(
         EntityRecord(
@@ -255,11 +275,16 @@ def test_deceived_believed_summary_preserved_and_multipov_all_isolation():
                 alias="the merchant",
                 entity_id="char_spy",
                 kind="disguise",
-                known_to=["char_alice"],
                 persona_name="Innocent Merchant",
             )
         ],
         step=0,
+    )
+    engine.record_belief(
+        step=0,
+        observer_chain=["char_alice"],
+        target_type="alias",
+        target_key=CausalStore.alias_subject_key("char_spy", "the merchant"),
     )
     engine.commit_step(
         step=2,
@@ -268,8 +293,7 @@ def test_deceived_believed_summary_preserved_and_multipov_all_isolation():
                 EpisodeRecord(
                     episode_id="ep_lie",
                     summary="Mallory stole the key.",
-                    known_by={"char_alice": "direct", "char_bob": "deceived"},
-                    believed_summaries={"char_bob": "The key was lost."},
+                    participants={"char_alice": "witness"},
                 )
             ],
             entities=[
@@ -280,15 +304,35 @@ def test_deceived_believed_summary_preserved_and_multipov_all_isolation():
                     reason="Stole the key",
                 )
             ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["char_bob"],
+                    target_type="episode",
+                    target_key="ep_lie",
+                    source="testimony",
+                    believed_payload={"summary": "The key was lost."},
+                )
+            ],
         ),
     )
-    # Re-assert deceived with believed_summary=None -> should NOT wipe out "The key was lost."
-    engine.inform_entity(step=3, episode_id="ep_lie", entity_id="char_bob", epistemic="deceived")
-    ep = engine.store.get_episode("ep_lie", cutoff_step=5)
-    assert ep is not None
-    assert ep.believed_summaries["char_bob"] == "The key was lost."
+    # Re-asserting testimony at step 3 without a deceptive payload replaces the cover story with the truth.
+    engine.record_belief(
+        step=3,
+        observer_chain=["char_bob"],
+        target_type="episode",
+        target_key="ep_lie",
+        source="testimony",
+    )
+    bob_belief = {
+        b.target_key: b
+        for b in engine.resolve_pov(["char_bob"], at_step=5)
+        if b.target_type == "episode"
+    }["ep_lie"]
+    assert bob_belief.believed_value == "Mallory stole the key."
+    assert bob_belief.truth_status == "aligned"
 
-    # Multi-POV with pov_mode="all": Bob doesn't know ep_lie or the disguise, so both stay hidden
+    # Multi-POV with pov_mode="all": Bob doesn't know the disguise, so it stays masked.
     ctx = engine.retrieve_context(
         step=5,
         text="Alice and Bob spoke with the merchant.",
@@ -484,7 +528,6 @@ def test_copresent_scene_entities_isolated_from_1hop_social_graph_neighbors():
                     summary="Arthur found the broken silver hilt by the frozen stream.",
                     location_id="loc_woods",
                     participants={"char_arthur": "actor"},
-                    known_by={"char_arthur": "direct"},
                     salience=9.0,
                 ),
             ],

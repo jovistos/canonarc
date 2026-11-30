@@ -76,7 +76,8 @@ def _sample_context() -> StepContext:
                 step=4,
                 predicate="confrontation",
                 summary="Arthur accused Merlin of hiding the seal.",
-                known_by={"char_arthur": "direct", "char_merlin": "direct", "char_king": "told"},
+                participants={"char_arthur": "actor", "char_merlin": "target"},
+                witnesses=["char_arthur", "char_merlin"],
             )
         ],
         voice_exemplars=[
@@ -134,7 +135,7 @@ def test_translation_preset_hides_ids_and_includes_kind_and_notes_by_default() -
     assert "- Iron Citadel [location]: target='Gvozdena citadela', feminine" in rendered
     assert "- Arthur → Merlin: register=ti, tone=angry" in rendered
     assert "- Arthur → Morgana: register=Vi, tone=cold" in rendered
-    assert "known to: Arthur, King Aldric, Merlin | ignorant: Percival" in rendered
+    assert "known to: Arthur, Merlin | ignorant: Percival" in rendered
     assert '- Arthur (ti): "You dare lie to me in my own hall?"' in rendered
 
 
@@ -147,7 +148,7 @@ def test_translation_preset_show_entity_ids_true_preserves_legacy_ids() -> None:
     assert "notes:" not in rendered
     assert "[location]" not in rendered
     assert "- char_arthur → char_merlin: register=ti, tone=angry" in rendered
-    assert "known to: char_arthur, char_king, char_merlin | ignorant: char_percival" in rendered
+    assert "known to: char_arthur, char_merlin | ignorant: char_percival" in rendered
     assert '- char_arthur (ti): "You dare lie to me in my own hall?"' in rendered
 
 

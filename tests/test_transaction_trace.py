@@ -244,7 +244,12 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
         assert trace.raw_delta is None
         assert trace.staged_delta is not None
         assert trace.staged_delta.entities[0].entity_id == "char_arthur"
-        assert trace.delta_counts == {"entities": 1, "edges": 0, "episodes": 1, "inform": 0}
+        assert trace.delta_counts == {
+            "entities": 1,
+            "edges": 0,
+            "episodes": 1,
+            "epistemic_updates": 0,
+        }
         assert len(trace.committed_episode_ids) == 1
 
         # Opt-in raw_delta preserves pre-normalization entity_id

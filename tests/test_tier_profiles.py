@@ -16,7 +16,7 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
+    EpistemicUpdate,
     SchemaPolicy,
     StepDelta,
     TierProfile,
@@ -178,7 +178,14 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
                     )
                 ],
                 episodes=[EpisodeRecord(summary="should be dropped")],
-                inform=[InformDelta(episode_id="ep_1", entity_id="term_gradient_descent")],
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["term_gradient_descent"],
+                        target_type="episode",
+                        target_key="ep_1",
+                    )
+                ],
             ),
         )
         assert spy_embedder.calls == 0
@@ -249,10 +256,10 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
         assert "entities" in schema["properties"]
         assert "edges" in schema["properties"]
         assert "episodes" not in schema["properties"]
-        assert "inform" not in schema["properties"]
+        assert "epistemic_updates" not in schema["properties"]
         assert "is_flashback" not in schema["properties"]
         assert "EpisodeRecord" not in schema.get("$defs", {})
-        assert "InformDelta" not in schema.get("$defs", {})
+        assert "EpistemicUpdate" not in schema.get("$defs", {})
         assert "### Recent Episode IDs" not in user_prompt
 
         with engine.step_transaction(1, text="Arthur shouted at Merlin.") as tx:

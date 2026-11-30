@@ -89,7 +89,6 @@ def test_retrieve_context_prev_text_respects_epistemic_disguise() -> None:
                     entity_id="char_lyra",
                     kind="disguise",
                     persona_name="Courier",
-                    known_to=["char_elena"],
                 )
             ],
             step=0,

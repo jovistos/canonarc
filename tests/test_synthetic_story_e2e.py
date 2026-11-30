@@ -39,11 +39,11 @@ def test_mode1_deterministic_blueprint_oracle_e2e() -> None:
     Verifies:
     - Small chunk sizing (18-55 words per chunk across 10 steps)
     - Room occupancy changes across 3 rooms (4 -> 3 -> 1 -> 2 -> 4 characters)
-    - Tier 1-4 entity moods, asymmetric stances, facade masking, belief_state overrides
+    - Tier 1-4 entity moods, asymmetric stances, facade masking, stale epistemic belief overrides
     - Tier 4 scoped disguises ('the hooded courier') pierced by Elena/Julian, masked to Marcus
     - Tier 5 Gate 1 filler rejection ('Yes, cousin.') & Gate 2 low-quality rejection (Step 6)
     - Tier 5 register shift ('Vi' -> 'ti') and voice exemplar retrieval
-    - Tier 6 POV epistemic isolation, deception ('believed_summary'), secondhand truth ('told'),
+    - Tier 6 POV epistemic isolation, deception (believed_payload summaries), secondhand truth ('told'),
       memory suppression ('forgotten'), flashback protection ('is_flashback=True'), and consolidation
     - Causal time-travel branching ('julian_confesses_route'), diffing, and rollback
     - Diagnostic recording of all 5 uncovered/boundary scenarios
@@ -385,7 +385,7 @@ def test_multi_model_extraction_degradation_metrics_on_3k_story(tmp_path: Path) 
     # - Uses mood synonyms ('enraged' for 'furious', 'terrified' for 'panicked') -> soft mood 100%, exact mood < 100%
     assert m_8b.mood_soft_accuracy == pytest.approx(1.0)
     assert m_8b.mood_exact_accuracy < 1.0
-    # - Custom episode IDs ('ep_custom_2_confront') are aligned automatically -> InformDelta F1 & Causal Link Acc = 100%
+    # - Custom episode IDs ('ep_custom_2_confront') are aligned automatically -> episode-awareness F1 & Causal Link Acc = 100%
     assert m_8b.inform_delta_f1 == pytest.approx(1.0)
     assert m_8b.causal_link_accuracy == pytest.approx(1.0)
     # - Drops silent witness char_lyra in Step 2, but has 0 false-positive epistemic leaks

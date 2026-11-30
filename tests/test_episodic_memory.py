@@ -7,7 +7,6 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
     StepDelta,
 )
 
@@ -249,17 +248,16 @@ def test_pitfall_4_asymmetric_epistemic_memory_and_secondhand_inform():
     assert len(ctx_guin_before.episodes) == 0
 
     # Step 60: Lancelot tells Guinevere about the dungeon betrayal
-    engine.commit_step(
+    engine.record_belief(
         step=60,
-        delta=StepDelta(
-            inform=[
-                InformDelta(
-                    episode_id="ep_secret_dungeon",
-                    entity_id="char_guinevere",
-                    epistemic="told",
-                )
-            ]
-        ),
+        observer_chain=["char_guinevere"],
+        target_type="episode",
+        target_key="ep_secret_dungeon",
+        source="testimony",
+        believed_payload={
+            "summary": "Arthur locked Lancelot in the secret dungeon.",
+            "deceptive": False,
+        },
     )
 
     # Step 65: Query from Guinevere's POV -> Now she knows ('told')!
@@ -271,8 +269,9 @@ def test_pitfall_4_asymmetric_epistemic_memory_and_secondhand_inform():
     )
     assert len(ctx_guin_after.episodes) == 1
     assert ctx_guin_after.episodes[0].episode_id == "ep_secret_dungeon"
-    assert ctx_guin_after.episodes[0].known_by["char_guinevere"] == "told"
-    assert ctx_guin_after.episodes[0].known_by["char_arthur"] == "direct"
+    guin_provenance = ctx_guin_after.episode_provenance["ep_secret_dungeon"]
+    assert guin_provenance.source == "testimony"
+    assert guin_provenance.is_direct_witness is False
 
     # Causal check: Querying Guinevere's POV back at Step 55 still sees nothing (no spoiler leakage!)
     ctx_guin_past = engine.retrieve_context(
