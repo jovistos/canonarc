@@ -14,7 +14,6 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
     InteractiveFictionPreset,
     StepDelta,
     VoiceExemplar,
@@ -24,6 +23,14 @@ from canonarc.extractors import (
     DeltaExtractor,
     OpenAICompatibleExtractor,
     _strip_json_fences,
+)
+from synthetic_epistemics import (
+    EpisodeInform,
+    SeedAlias,
+    augment_delta_with_alias_beliefs,
+    informs_to_updates,
+    normalize_legacy_delta_payload,
+    seed_alias_beliefs,
 )
 
 # ============================================================================
@@ -88,7 +95,7 @@ class SyntheticChunkSpec:
     # Diagnostic tags for uncovered/boundary cases tested at this chunk:
     boundary_tags: list[str] = field(default_factory=list)
     acceptable_moods: dict[str, set[str]] = field(default_factory=dict)
-    optional_inform: list[InformDelta] = field(default_factory=list)
+    optional_inform: list[EpisodeInform] = field(default_factory=list)
 
 
 @dataclass
@@ -140,7 +147,7 @@ class SynthStoryParams:
                     initial_location="loc_council",
                     private_state={"true_loyalty": "crown_intelligence"},
                     aliases=[
-                        AliasRecord(
+                        SeedAlias(
                             alias="the hooded courier",
                             entity_id="char_lyra",
                             kind="disguise",
@@ -673,7 +680,7 @@ class DeterministicStoryCompiler:
                             entity_id="char_lyra",
                             state={"mood": "determined"},
                             add_aliases=[
-                                AliasRecord(
+                                SeedAlias(
                                     alias="the hooded courier",
                                     entity_id="char_lyra",
                                     kind="disguise",
@@ -752,14 +759,16 @@ class DeterministicStoryCompiler:
                             state={"location_id": "loc_council"},
                         ),
                     ],
-                    inform=[
-                        InformDelta(
-                            episode_id="ep_step4_seal_accusation",
-                            entity_id="char_marcus",
-                            epistemic="deceived",
-                            believed_summary="Northern raiders broke into the annex and stole the Obsidian Signet while Julian defended the ledger.",
-                        )
-                    ],
+                    epistemic_updates=informs_to_updates(
+                        [
+                            EpisodeInform(
+                                episode_id="ep_step4_seal_accusation",
+                                entity_id="char_marcus",
+                                epistemic="deceived",
+                                believed_summary="Northern raiders broke into the annex and stole the Obsidian Signet while Julian defended the ledger.",
+                            )
+                        ]
+                    ),
                 ),
                 boundary_tags=["sarcastic_surface_dialogue_vs_true_mood"],
             )
@@ -816,20 +825,23 @@ class DeterministicStoryCompiler:
                             caused_by_episode_id="ep_step4_seal_accusation",
                         )
                     ],
-                    inform=[
-                        # Marcus transitions from 'deceived' -> 'told' on ep_step4_seal_accusation
-                        InformDelta(
-                            episode_id="ep_step4_seal_accusation",
-                            entity_id="char_marcus",
-                            epistemic="told",
-                        ),
-                        # Julian forgets ep_step7_siege_memory
-                        InformDelta(
-                            episode_id="ep_step7_siege_memory",
-                            entity_id="char_julian",
-                            epistemic="forgotten",
-                        ),
-                    ],
+                    epistemic_updates=informs_to_updates(
+                        [
+                            # Marcus transitions from 'deceived' -> 'told' on ep_step4_seal_accusation
+                            EpisodeInform(
+                                episode_id="ep_step4_seal_accusation",
+                                entity_id="char_marcus",
+                                epistemic="told",
+                                believed_summary="Elena accused Julian of stealing the Obsidian Signet while Marcus was outside on the balcony.",
+                            ),
+                            # Julian forgets ep_step7_siege_memory
+                            EpisodeInform(
+                                episode_id="ep_step7_siege_memory",
+                                entity_id="char_julian",
+                                epistemic="forgotten",
+                            ),
+                        ]
+                    ),
                 ),
                 expected_gate1_passed_speakers=["char_marcus"],
                 voice_metadata_by_speaker={"char_marcus": {"register": "ti", "tone": "stern"}},
@@ -859,7 +871,7 @@ class BlueprintOracleExtractor:
         delta = self._by_text.get(scene_text.strip())
         if delta is None:
             return StepDelta()
-        return delta.model_copy(deep=True)
+        return augment_delta_with_alias_beliefs(delta.model_copy(deep=True))
 
 
 class HeuristicNarrativeExtractor:
@@ -876,7 +888,7 @@ class HeuristicNarrativeExtractor:
         entities: list[EntityDelta] = []
         edges: list[EdgeDelta] = []
         episodes: list[EpisodeRecord] = []
-        inform: list[InformDelta] = []
+        inform: list[EpisodeInform] = []
         is_flashback = "ten years ago" in text_lower or "remembering" in text_lower
 
         # Room transitions
@@ -996,7 +1008,7 @@ class HeuristicNarrativeExtractor:
                         entity_id="Lyra",
                         state={"mood": "determined"},
                         add_aliases=[
-                            AliasRecord(
+                            SeedAlias(
                                 alias="the hooded courier",
                                 entity_id="char_lyra",
                                 kind="disguise",
@@ -1037,7 +1049,7 @@ class HeuristicNarrativeExtractor:
                 ]
             )
             inform.append(
-                InformDelta(
+                EpisodeInform(
                     episode_id="ep_step4_seal_accusation",
                     entity_id="Marcus",
                     epistemic="deceived",
@@ -1063,12 +1075,12 @@ class HeuristicNarrativeExtractor:
             )
             inform.extend(
                 [
-                    InformDelta(
+                    EpisodeInform(
                         episode_id="ep_step4_seal_accusation",
                         entity_id="Marcus",
                         epistemic="told",
                     ),
-                    InformDelta(
+                    EpisodeInform(
                         episode_id="ep_step7_siege_memory",
                         entity_id="Julian",
                         epistemic="forgotten",
@@ -1080,7 +1092,7 @@ class HeuristicNarrativeExtractor:
             entities=entities,
             edges=edges,
             episodes=episodes,
-            inform=inform,
+            epistemic_updates=informs_to_updates(inform),
             is_flashback=is_flashback,
         )
 
@@ -1217,7 +1229,7 @@ class LLMStoryClosedLoopHarness:
             "char_julian": "the young treasurer",
             "item_signet": "Obsidian Signet",
         }
-        raw_dict = spec.oracle_delta.model_dump()
+        raw_dict = normalize_legacy_delta_payload(spec.oracle_delta.model_dump())
         for ent in raw_dict.get("entities", []):
             ent["entity_id"] = id_to_surface.get(ent["entity_id"], ent["entity_id"])
         for edge in raw_dict.get("edges", []):
@@ -1228,8 +1240,10 @@ class LLMStoryClosedLoopHarness:
                 id_to_surface.get(k, k): v for k, v in ep.get("participants", {}).items()
             }
             ep["witnesses"] = [id_to_surface.get(w, w) for w in ep.get("witnesses", [])]
-        for inf in raw_dict.get("inform", []):
-            inf["entity_id"] = id_to_surface.get(inf["entity_id"], inf["entity_id"])
+        for update in raw_dict.get("epistemic_updates", []):
+            update["observer_chain"] = [
+                id_to_surface.get(observer, observer) for observer in update.get("observer_chain", [])
+            ]
 
         return f"```json\n{json.dumps(raw_dict)}\n```"
 
@@ -1382,6 +1396,7 @@ class SyntheticStoryE2ERunner:
                 aliases=char.aliases,
                 step=0,
             )
+            seed_alias_beliefs(self.engine, char.aliases, step=0)
 
         self.engine.commit_step(
             step=0,
@@ -1683,7 +1698,12 @@ class SyntheticStoryE2ERunner:
                 in_text_only = any(e.entity_id == "char_lyra" for e in ctx_text_only.entities)
                 ep4_list = self.engine.query_episodes(cutoff_step=step)
                 ep4 = next((e for e in ep4_list if e.episode_id == "ep_step4_seal_accusation"), None)
-                lyra_witnessed = bool(ep4 and "char_lyra" in ep4.known_by)
+                lyra_beliefs = {
+                    b.target_key
+                    for b in self.engine.resolve_pov(["char_lyra"], at_step=step)
+                    if b.target_type == "episode"
+                }
+                lyra_witnessed = bool(ep4 and "ep_step4_seal_accusation" in lyra_beliefs)
 
                 report.boundary_diagnostics.append(
                     BoundaryDiagnostic(

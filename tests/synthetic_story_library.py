@@ -6,20 +6,18 @@ import json
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from canonarc import (
     AliasRecord,
-    CachedDeltaExtractor,
     CanonArcEngine,
     DialogueCandidate,
     EdgeDelta,
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
     InteractiveFictionPreset,
     OpenAICompatibleExtractor,
     StepDelta,
@@ -28,6 +26,15 @@ from canonarc import (
     load_dotenv,
 )
 from canonarc.extractors import _strip_json_fences
+from synthetic_epistemics import (
+    EpisodeInform,
+    LegacyCacheDeltaExtractor,
+    SeedAlias,
+    augment_delta_with_alias_beliefs,
+    inform_specs,
+    informs_to_updates,
+    seed_alias_beliefs,
+)
 from synthetic_story_harness import (
     ArtifactSeed,
     CharacterSeed,
@@ -222,7 +229,7 @@ class ChunkBeatBlueprint:
     voice_metadata_by_speaker: dict[str, dict[str, str]] = field(default_factory=dict)
     voice_quality_by_speaker: dict[str, float] = field(default_factory=dict)
     acceptable_moods: dict[str, set[str]] = field(default_factory=dict)
-    optional_inform: list[InformDelta] = field(default_factory=list)
+    optional_inform: list[EpisodeInform] = field(default_factory=list)
     required_prose_cues: list[str] = field(default_factory=list)
 
 
@@ -1209,8 +1216,9 @@ def _build_six_chunk_family_blueprint(
             ),
             extraction_hint=(
                 f"REQUIRED extractions for Chunk 5:\n"
-                f"1) EntityDelta for '{c_spy}': state={{'mood': 'determined'}}, add_aliases=[AliasRecord(alias='{disguise_alias}', "
-                f"entity_id='{c_spy}', kind='disguise', persona_name='{disguise_persona}', known_to=['{c_prot}', '{c_culp}'])]\n"
+                f"1) EntityDelta for '{c_spy}': state={{'mood': 'determined'}}, add_aliases=[SeedAlias(alias='{disguise_alias}', "
+                f"entity_id='{c_spy}', kind='disguise', persona_name='{disguise_persona}')] plus an alias-piercing "
+                f"EpistemicUpdate for observers ['{c_prot}', '{c_culp}']\n"
                 f"2) EntityDelta for '{c_culp}': state={{'mood': 'shocked', 'location_id': '{l_main}'}}, caused_by_episode_id='{ep_unmask}'\n"
                 f"3) EntityDelta for '{c_cmd}': state={{'location_id': '{l_main}'}}\n"
                 f"4) EdgeDelta: source_id='{c_spy}', target_id='{c_culp}', relation_type='stance', "
@@ -1218,8 +1226,8 @@ def _build_six_chunk_family_blueprint(
                 f"5) EpisodeRecord with EXACT episode_id='{ep_unmask}', predicate='revelation', "
                 f"summary='{spy.canonical_name} unmasked her {disguise_alias} disguise to {culprit.canonical_name} in {loc_secret.canonical_name}.', "
                 f"participants={{'{c_spy}': 'actor', '{c_culp}': 'target'}}, witnesses=['{c_spy}', '{c_culp}'], location_id='{l_sec}', salience=9.0\n"
-                f"6) InformDelta: episode_id='{ep_confront}', entity_id='{c_cmd}', epistemic='deceived', "
-                f"believed_summary='{deception_believed_summary}'"
+                f"6) EpistemicUpdate: target_type='episode', target_key='{ep_confront}', observer_chain=['{c_cmd}'], "
+                f"source='testimony', believed_payload={{'summary': '{deception_believed_summary}'}}"
             ),
             expected_room_occupants={
                 l_main: {c_prot, c_cmd, c_culp},
@@ -1246,7 +1254,7 @@ def _build_six_chunk_family_blueprint(
                         entity_id=c_spy,
                         state={"mood": "determined"},
                         add_aliases=[
-                            AliasRecord(
+                            SeedAlias(
                                 alias=disguise_alias,
                                 entity_id=c_spy,
                                 kind="disguise",
@@ -1282,14 +1290,14 @@ def _build_six_chunk_family_blueprint(
                         salience=9.0,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(
                         episode_id=ep_confront,
                         entity_id=c_cmd,
                         epistemic="deceived",
                         believed_summary=deception_believed_summary,
                     )
-                ],
+                ]),
             ),
             voice_metadata_by_speaker={c_spy: {"register": "ti", "tone": "commanding"}},
             voice_quality_by_speaker={c_spy: 9.4},
@@ -1318,8 +1326,8 @@ def _build_six_chunk_family_blueprint(
                 f"2) EntityDelta for '{c_cmd}': state={{'mood': 'indignant'}}, caused_by_episode_id='{ep_confront}'\n"
                 f"3) EdgeDelta: source_id='{c_cmd}', target_id='{c_culp}', relation_type='stance', "
                 f"state={{'register': 'ti', 'tone': 'stern', 'trust': -0.8}}, caused_by_episode_id='{ep_confront}'\n"
-                f"4) InformDelta: episode_id='{ep_confront}', entity_id='{c_cmd}', epistemic='told'\n"
-                f"5) InformDelta: episode_id='{ep_flashback}', entity_id='{c_culp}', epistemic='forgotten'"
+                f"4) EpistemicUpdate: target_type='episode', target_key='{ep_confront}', observer_chain=['{c_cmd}'], source='testimony'\n"
+                f"5) EpistemicUpdate: target_type='episode', target_key='{ep_flashback}', observer_chain=['{c_culp}'], status='forgotten', source='memory'"
             ),
             expected_room_occupants={
                 l_main: {c_prot, c_cmd, c_spy, c_culp},
@@ -1336,9 +1344,9 @@ def _build_six_chunk_family_blueprint(
                 c_culp: {"shocked", "confused", "calm", "bewildered", "dazed", "panicked"},
             },
             optional_inform=[
-                InformDelta(episode_id=ep_handoff, entity_id=c_cmd, epistemic="told"),
-                InformDelta(episode_id=ep_confront, entity_id=c_culp, epistemic="forgotten"),
-                InformDelta(episode_id=ep_handoff, entity_id=c_culp, epistemic="forgotten"),
+                EpisodeInform(episode_id=ep_handoff, entity_id=c_cmd, epistemic="told"),
+                EpisodeInform(episode_id=ep_confront, entity_id=c_culp, epistemic="forgotten"),
+                EpisodeInform(episode_id=ep_handoff, entity_id=c_culp, epistemic="forgotten"),
             ],
             required_prose_cues=[spy.canonical_name, commander.canonical_name, culprit.canonical_name, commander_climax_quote],
             oracle_delta=StepDelta(
@@ -1362,10 +1370,10 @@ def _build_six_chunk_family_blueprint(
                         caused_by_episode_id=ep_confront,
                     )
                 ],
-                inform=[
-                    InformDelta(episode_id=ep_confront, entity_id=c_cmd, epistemic="told"),
-                    InformDelta(episode_id=ep_flashback, entity_id=c_culp, epistemic="forgotten"),
-                ],
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(episode_id=ep_confront, entity_id=c_cmd, epistemic="told"),
+                    EpisodeInform(episode_id=ep_flashback, entity_id=c_culp, epistemic="forgotten"),
+                ]),
             ),
             voice_metadata_by_speaker={c_cmd: {"register": "ti", "tone": "stern"}},
             voice_quality_by_speaker={c_cmd: 9.2},
@@ -1428,7 +1436,7 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
         initial_location="loc_study",
         private_state={"true_loyalty": "scotland_yard_special_branch"},
         aliases=[
-            AliasRecord(
+            SeedAlias(
                 alias="the veiled locksmith",
                 entity_id="char_giles",
                 kind="disguise",
@@ -1734,7 +1742,7 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
                 "Down in the Wine Cellar, the veiled locksmith unmasks as Giles ('determined') to shocked Thorne. "
                 "Upstairs, Cora returns from the Portrait Gallery to the Mahogany Study as Thorne stumbles back in and lies about northern raiders."
             ),
-            extraction_hint="Giles unmasks to Thorne; Thorne ('shocked') and Cora move to loc_study; InformDelta deceived on ep_step2_secret_confrontation for char_cora.",
+            extraction_hint="Giles unmasks to Thorne; Thorne ('shocked') and Cora move to loc_study; a deceived EpistemicUpdate on ep_step2_secret_confrontation for char_cora.",
             expected_room_occupants={
                 "loc_study": {"char_vane", "char_cora", "char_thorne", "char_mina"},
                 "loc_cellar": {"char_giles"},
@@ -1759,7 +1767,7 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
                         entity_id="char_giles",
                         state={"mood": "determined"},
                         add_aliases=[
-                            AliasRecord(
+                            SeedAlias(
                                 alias="the veiled locksmith",
                                 entity_id="char_giles",
                                 kind="disguise",
@@ -1795,14 +1803,14 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
                         salience=9.0,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(
                         episode_id=ep_confront,
                         entity_id="char_cora",
                         epistemic="deceived",
                         believed_summary=deception_summary,
                     )
-                ],
+                ]),
             ),
             voice_metadata_by_speaker={"char_giles": {"register": "ti", "tone": "commanding"}},
             voice_quality_by_speaker={"char_giles": 9.4},
@@ -1819,7 +1827,7 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
                 "Giles enters the Mahogany Study holding the Brass Ledger Key and informs Cora of Thorne's theft. "
                 "Indignant Cora confronts Thorne, who swallows a memory-erasing draught that wipes his memory of the ten-years-ago hospital inquest."
             ),
-            extraction_hint="Giles moves to loc_study; Cora becomes 'indignant'; InformDelta 'told' for char_cora and 'forgotten' for char_thorne.",
+            extraction_hint="Giles moves to loc_study; Cora becomes 'indignant'; EpistemicUpdates: 'told' for char_cora and 'forgotten' for char_thorne.",
             expected_room_occupants={
                 "loc_study": {"char_vane", "char_cora", "char_giles", "char_thorne", "char_mina"},
                 "loc_cellar": set(),
@@ -1835,9 +1843,9 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
             },
             acceptable_moods={"char_thorne": {"shocked", "confused", "calm", "bewildered", "dazed"}},
             optional_inform=[
-                InformDelta(episode_id=ep_handoff, entity_id="char_cora", epistemic="told"),
-                InformDelta(episode_id=ep_confront, entity_id="char_thorne", epistemic="forgotten"),
-                InformDelta(episode_id=ep_handoff, entity_id="char_thorne", epistemic="forgotten"),
+                EpisodeInform(episode_id=ep_handoff, entity_id="char_cora", epistemic="told"),
+                EpisodeInform(episode_id=ep_confront, entity_id="char_thorne", epistemic="forgotten"),
+                EpisodeInform(episode_id=ep_handoff, entity_id="char_thorne", epistemic="forgotten"),
             ],
             oracle_delta=StepDelta(
                 scene_id="scene_4_climax",
@@ -1856,10 +1864,10 @@ def _build_veritas_locked_room_3k_blueprint() -> LongStoryBlueprint:
                         caused_by_episode_id=ep_confront,
                     )
                 ],
-                inform=[
-                    InformDelta(episode_id=ep_confront, entity_id="char_cora", epistemic="told"),
-                    InformDelta(episode_id=ep_flashback, entity_id="char_thorne", epistemic="forgotten"),
-                ],
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(episode_id=ep_confront, entity_id="char_cora", epistemic="told"),
+                    EpisodeInform(episode_id=ep_flashback, entity_id="char_thorne", epistemic="forgotten"),
+                ]),
             ),
             voice_metadata_by_speaker={"char_cora": {"register": "ti", "tone": "stern"}},
             voice_quality_by_speaker={"char_cora": 9.2},
@@ -1931,7 +1939,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
             initial_location="loc_council",
             private_state={"true_loyalty": "crown_intelligence"},
             aliases=[
-                AliasRecord(
+                SeedAlias(
                     alias="the hooded courier",
                     entity_id="char_lyra",
                     kind="disguise",
@@ -2375,7 +2383,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                 "In the Starlight Observatory, Elena informs Isolde of the truth about Julian's theft during the Step 2 confrontation. "
                 "Isolde becomes determined."
             ),
-            extraction_hint="char_isolde mood='determined'; InformDelta(episode_id='ep_step2_secret_confrontation', entity_id='char_isolde', epistemic='told').",
+            extraction_hint="char_isolde mood='determined'; EpisodeInform(episode_id='ep_step2_secret_confrontation', entity_id='char_isolde', epistemic='told').",
             expected_room_occupants={
                 "loc_council": set(),
                 "loc_vault": {"char_lyra"},
@@ -2400,9 +2408,9 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                 entities=[
                     EntityDelta(entity_id="char_isolde", state={"mood": "determined"}, caused_by_episode_id="ep_step2_secret_confrontation")
                 ],
-                inform=[
-                    InformDelta(episode_id="ep_step2_secret_confrontation", entity_id="char_isolde", epistemic="told"),
-                ],
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(episode_id="ep_step2_secret_confrontation", entity_id="char_isolde", epistemic="told"),
+                ]),
             ),
             required_prose_cues=["Elena", "Isolde", "Julian"],
         )
@@ -2586,7 +2594,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
             writing_directives=(
                 "Lyra enters the Council Chamber (loc_council) from the Archive Vault carrying the Obsidian Signet and informs Elena of ep_step9_vault_discovery."
             ),
-            extraction_hint="char_lyra moves to loc_council; InformDelta(episode_id='ep_step9_vault_discovery', entity_id='char_elena', epistemic='told').",
+            extraction_hint="char_lyra moves to loc_council; EpisodeInform(episode_id='ep_step9_vault_discovery', entity_id='char_elena', epistemic='told').",
             expected_room_occupants={
                 "loc_council": {"char_elena", "char_isolde", "char_kaelen", "char_marcus", "char_julian", "char_lyra"},
                 "loc_vault": set(),
@@ -2609,7 +2617,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                 chapter_id="ch_3",
                 story_time="day_2_dawn",
                 entities=[EntityDelta(entity_id="char_lyra", state={"location_id": "loc_council"})],
-                inform=[InformDelta(episode_id="ep_step9_vault_discovery", entity_id="char_elena", epistemic="told")],
+                epistemic_updates=informs_to_updates([EpisodeInform(episode_id="ep_step9_vault_discovery", entity_id="char_elena", epistemic="told")]),
             ),
             required_prose_cues=["Lyra", "Council Chamber", "Obsidian Signet", "Elena"],
         )
@@ -2630,7 +2638,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
             ),
             extraction_hint=(
                 "char_marcus mood='indignant'; EdgeDelta char_marcus -> char_julian stance (register='ti', tone='stern', trust=-0.8); "
-                "InformDelta(episode_id='ep_step2_secret_confrontation', entity_id='char_marcus', epistemic='told')."
+                "EpisodeInform(episode_id='ep_step2_secret_confrontation', entity_id='char_marcus', epistemic='told')."
             ),
             expected_room_occupants={
                 "loc_council": {"char_elena", "char_isolde", "char_kaelen", "char_marcus", "char_julian", "char_lyra"},
@@ -2648,8 +2656,8 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                 "char_isolde": "determined",
             },
             optional_inform=[
-                InformDelta(episode_id="ep_step3_artifact_handoff", entity_id="char_marcus", epistemic="told"),
-                InformDelta(episode_id="ep_step9_vault_discovery", entity_id="char_marcus", epistemic="told"),
+                EpisodeInform(episode_id="ep_step3_artifact_handoff", entity_id="char_marcus", epistemic="told"),
+                EpisodeInform(episode_id="ep_step9_vault_discovery", entity_id="char_marcus", epistemic="told"),
             ],
             oracle_delta=StepDelta(
                 scene_id="scene_11_grand_climax",
@@ -2671,9 +2679,9 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                         caused_by_episode_id="ep_step2_secret_confrontation",
                     )
                 ],
-                inform=[
-                    InformDelta(episode_id="ep_step2_secret_confrontation", entity_id="char_marcus", epistemic="told"),
-                ],
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(episode_id="ep_step2_secret_confrontation", entity_id="char_marcus", epistemic="told"),
+                ]),
             ),
             voice_metadata_by_speaker={"char_marcus": {"register": "ti", "tone": "stern"}},
             voice_quality_by_speaker={"char_marcus": 9.2},
@@ -2695,7 +2703,7 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
                 "of the ten-years-ago winter siege pact (ep_step4_past_flashback), leaving him shocked and bewildered."
             ),
             extraction_hint=(
-                "char_julian mood='shocked'; InformDelta(episode_id='ep_step4_past_flashback', entity_id='char_julian', epistemic='forgotten')."
+                "char_julian mood='shocked'; EpisodeInform(episode_id='ep_step4_past_flashback', entity_id='char_julian', epistemic='forgotten')."
             ),
             expected_room_occupants={
                 "loc_council": {"char_elena", "char_isolde", "char_kaelen", "char_marcus", "char_julian", "char_lyra"},
@@ -2714,15 +2722,15 @@ def _build_aethelgard_chronicle_12k_blueprint() -> LongStoryBlueprint:
             },
             acceptable_moods={"char_julian": {"shocked", "confused", "calm", "bewildered", "dazed", "panicked"}},
             optional_inform=[
-                InformDelta(episode_id="ep_step11_astral_flashback", entity_id="char_julian", epistemic="forgotten"),
-                InformDelta(episode_id="ep_step2_secret_confrontation", entity_id="char_julian", epistemic="forgotten"),
+                EpisodeInform(episode_id="ep_step11_astral_flashback", entity_id="char_julian", epistemic="forgotten"),
+                EpisodeInform(episode_id="ep_step2_secret_confrontation", entity_id="char_julian", epistemic="forgotten"),
             ],
             oracle_delta=StepDelta(
                 scene_id="scene_11_grand_climax",
                 chapter_id="ch_3",
                 story_time="day_2_dawn",
                 entities=[EntityDelta(entity_id="char_julian", state={"mood": "shocked"})],
-                inform=[InformDelta(episode_id="ep_step4_past_flashback", entity_id="char_julian", epistemic="forgotten")],
+                epistemic_updates=informs_to_updates([EpisodeInform(episode_id="ep_step4_past_flashback", entity_id="char_julian", epistemic="forgotten")]),
             ),
             required_prose_cues=["Julian", "Elena", "Marcus", "Council Chamber"],
         )
@@ -2757,7 +2765,7 @@ _FORBIDDEN_META_IDENTIFIERS: tuple[str, ...] = (
     "is_flashback",
     "EntityDelta",
     "EdgeDelta",
-    "InformDelta",
+    "EpistemicUpdate",
     "EpisodeRecord",
     "StepDelta",
     "ep_step",
@@ -2831,7 +2839,7 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
         initial_location="loc_rampart",
         private_state={"true_loyalty": "admiralty_counterintelligence"},
         aliases=[
-            AliasRecord(
+            SeedAlias(
                 alias="the lantern bearer",
                 entity_id="char_nyx",
                 kind="disguise",
@@ -3139,7 +3147,7 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
                 "In the Tidal Sub-Vault, the lantern bearer lowers her cowl, revealing Nyx with unflinching jaw to blood-drained Orin. "
                 "Upstairs in the Navigators Chartroom, Bastian and Orin return, and Orin lies to Bastian about smugglers scaling the seawall."
             ),
-            extraction_hint="Nyx unmasks to Orin; Orin & Bastian move to loc_chartroom; InformDelta deceived on ep_step3_chartroom_accusation for char_bastian.",
+            extraction_hint="Nyx unmasks to Orin; Orin & Bastian move to loc_chartroom; a deceived EpistemicUpdate on ep_step3_chartroom_accusation for char_bastian.",
             expected_room_occupants={
                 "loc_chartroom": {"char_sera", "char_bastian", "char_orin"},
                 "loc_rampart": {"char_cassian"},
@@ -3163,7 +3171,7 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
                         entity_id="char_nyx",
                         state={"mood": "determined"},
                         add_aliases=[
-                            AliasRecord(
+                            SeedAlias(
                                 alias="the lantern bearer",
                                 entity_id="char_nyx",
                                 kind="disguise",
@@ -3199,14 +3207,14 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
                         salience=9.0,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(
                         episode_id=ep_confront,
                         entity_id="char_bastian",
                         epistemic="deceived",
                         believed_summary=deception_summary,
                     )
-                ],
+                ]),
             ),
             voice_metadata_by_speaker={"char_nyx": {"register": "ti", "tone": "commanding"}},
             voice_quality_by_speaker={"char_nyx": 9.4},
@@ -3224,7 +3232,7 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
                 "Nyx and Cassian enter the Navigators Chartroom; Nyx informs Bastian of the full truth about Orin's compass tampering. "
                 "Bastian slams the compass casing onto the table; cornered, Orin inhales an ether salt vial that wipes his recollection of the ten-years-ago winter blockade."
             ),
-            extraction_hint="Nyx & Cassian move to loc_chartroom; Bastian mood='indignant'; InformDelta told (char_bastian) and forgotten (char_orin on ep_step2_early_flashback).",
+            extraction_hint="Nyx & Cassian move to loc_chartroom; Bastian mood='indignant'; EpistemicUpdates: told (char_bastian) and forgotten (char_orin on ep_step2_early_flashback).",
             expected_room_occupants={
                 "loc_chartroom": {"char_sera", "char_bastian", "char_nyx", "char_orin", "char_cassian"},
                 "loc_rampart": set(),
@@ -3239,8 +3247,8 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
             },
             acceptable_moods={"char_orin": {"shocked", "confused", "calm", "bewildered", "dazed"}},
             optional_inform=[
-                InformDelta(episode_id=ep_handoff, entity_id="char_bastian", epistemic="told"),
-                InformDelta(episode_id=ep_confront, entity_id="char_orin", epistemic="forgotten"),
+                EpisodeInform(episode_id=ep_handoff, entity_id="char_bastian", epistemic="told"),
+                EpisodeInform(episode_id=ep_confront, entity_id="char_orin", epistemic="forgotten"),
             ],
             oracle_delta=StepDelta(
                 scene_id="scene_5_climax",
@@ -3260,10 +3268,10 @@ def _build_subtext_intrigue_3k_blueprint() -> LongStoryBlueprint:
                         caused_by_episode_id=ep_confront,
                     )
                 ],
-                inform=[
-                    InformDelta(episode_id=ep_confront, entity_id="char_bastian", epistemic="told"),
-                    InformDelta(episode_id=ep_flash, entity_id="char_orin", epistemic="forgotten"),
-                ],
+                epistemic_updates=informs_to_updates([
+                    EpisodeInform(episode_id=ep_confront, entity_id="char_bastian", epistemic="told"),
+                    EpisodeInform(episode_id=ep_flash, entity_id="char_orin", epistemic="forgotten"),
+                ]),
             ),
             voice_metadata_by_speaker={"char_bastian": {"register": "ti", "tone": "stern"}},
             voice_quality_by_speaker={"char_bastian": 9.2},
@@ -3469,7 +3477,7 @@ def compile_deterministic_long_story_chunks(blueprint: LongStoryBlueprint) -> li
                     f"With a swift motion, the {art_name} was pressed into the hand of {holder_name} for safekeeping."
                 )
 
-        for inf in beat.oracle_delta.inform:
+        for inf in inform_specs(beat.oracle_delta):
             listener_name = _surface_for_char(inf.entity_id, 99)
             if inf.epistemic == "deceived":
                 action_sents.append(
@@ -3567,7 +3575,7 @@ def get_story_blueprint_catalog() -> dict[str, LongStoryBlueprint]:
             initial_location="loc_council",
             private_state={"true_loyalty": "crown_intelligence"},
             aliases=[
-                AliasRecord(
+                SeedAlias(
                     alias="the hooded courier",
                     entity_id="char_lyra",
                     kind="disguise",
@@ -3635,7 +3643,7 @@ def get_story_blueprint_catalog() -> dict[str, LongStoryBlueprint]:
             initial_location="loc_council",
             private_state={"true_loyalty": "orbital_intelligence"},
             aliases=[
-                AliasRecord(
+                SeedAlias(
                     alias="the hooded courier",
                     entity_id="char_lyra",
                     kind="disguise",
@@ -3703,7 +3711,7 @@ def get_story_blueprint_catalog() -> dict[str, LongStoryBlueprint]:
             initial_location="loc_council",
             private_state={"true_loyalty": "secret_tribunal"},
             aliases=[
-                AliasRecord(
+                SeedAlias(
                     alias="the hooded courier",
                     entity_id="char_lyra",
                     kind="disguise",
@@ -4413,6 +4421,7 @@ class StoryLibraryManager:
                 aliases=char.aliases,
                 step=0,
             )
+            seed_alias_beliefs(engine, char.aliases, step=0)
         engine.commit_step(
             step=0,
             delta=StepDelta(
@@ -4446,7 +4455,7 @@ class StoryLibraryManager:
                     f"- If you extract the primary plot episode in this chunk, use exact "
                     f"episode_id='{beat.expected_episode_id}' so later steps can reference it."
                 )
-            for inf in beat.oracle_delta.inform:
+            for inf in inform_specs(beat.oracle_delta):
                 lines.append(
                     f"- Note: Prior episode '{inf.episode_id}' is available in history if referenced."
                 )
@@ -4491,9 +4500,8 @@ class StoryLibraryManager:
             aliases_by_ent: dict[str, list[str]] = {}
             for a in aliases:
                 if a.kind == "disguise":
-                    known_names = [name_by_id.get(k, k) for k in a.known_to]
                     aliases_by_ent.setdefault(a.entity_id, []).append(
-                        f"disguise='{a.alias}' (persona='{a.persona_name}', known_to={known_names})"
+                        f"disguise='{a.alias}' (persona='{a.persona_name}')"
                     )
                 else:
                     aliases_by_ent.setdefault(a.entity_id, []).append(f"alias='{a.alias}'")
@@ -4518,7 +4526,7 @@ class StoryLibraryManager:
                 *(chars or ["(none)"]),
             ]
             if selected_eps:
-                lines.append("**Prior Plot Episodes (Use `episode_id` for `InformDelta` or `caused_by_episode_id`)**:")
+                lines.append("**Prior Plot Episodes (Use `episode_id` for `epistemic_updates` or `caused_by_episode_id`)**:")
                 for ep in selected_eps:
                     w_names = [name_by_id.get(w, w) for w in ep.witnesses]
                     loc_name = name_by_id.get(ep.location_id or "", ep.location_id or "")
@@ -4537,7 +4545,7 @@ class StoryLibraryManager:
         for a in aliases:
             if a.kind == "disguise":
                 aliases_by_ent.setdefault(a.entity_id, []).append(
-                    f"disguise='{a.alias}' (persona='{a.persona_name}', known_to={a.known_to})"
+                    f"disguise='{a.alias}' (persona='{a.persona_name}')"
                 )
             else:
                 aliases_by_ent.setdefault(a.entity_id, []).append(f"alias='{a.alias}'")
@@ -4563,7 +4571,7 @@ class StoryLibraryManager:
             *(chars or ["(none)"]),
         ]
         if selected_eps:
-            lines.append("**Complete Timeline Episode Ledger (Use these exact `episode_id`s for `InformDelta` or `caused_by_episode_id`)**:")
+            lines.append("**Complete Timeline Episode Ledger (Use these exact `episode_id`s for `epistemic_updates` or `caused_by_episode_id`)**:")
             for ep in selected_eps:
                 lines.append(
                     f"- {ep.episode_id} (step={ep.step}, predicate='{ep.predicate}', location='{ep.location_id}', witnesses={ep.witnesses}): {ep.summary}"
@@ -4636,7 +4644,7 @@ class StoryLibraryManager:
                 timeout=180.0,
             )
 
-        cached_extractor = CachedDeltaExtractor(
+        cached_extractor = LegacyCacheDeltaExtractor(
             base_extractor,
             cache_dir=extractions_dir,
             bypass_cache=effective_bypass,
@@ -4757,10 +4765,19 @@ class StoryLibraryManager:
             except Exception:  # noqa: BLE001, S110
                 pass
 
+        # Synthetic fixtures predate relayed-summary capture and expect "told" episodes to remain
+        # retrievable verbatim, so opt back into verbatim rendering for these benchmarks.
+        test_policy = replace(
+            preset.policy,
+            episodic_policy=replace(
+                preset.policy.episodic_policy, testimony_without_summary="verbatim"
+            ),
+        )
+        preset.policy = test_policy
         engine = CanonArcEngine(":memory:", preset=preset)
         oracle_engine = CanonArcEngine(
             ":memory:",
-            preset=InteractiveFictionPreset(include_background_edges=True),
+            preset=InteractiveFictionPreset(policy=test_policy, include_background_edges=True),
         )
 
         # Seed Step 0 world on both the model engine and the reference oracle engine
@@ -4858,7 +4875,9 @@ class StoryLibraryManager:
                 raw_delta = tx.last_raw_delta or committed_delta
 
             # Advance reference oracle engine in lockstep
-            oracle_norm = oracle_engine.normalize_delta(chunk.oracle_delta, step=step)
+            oracle_norm = augment_delta_with_alias_beliefs(
+                oracle_engine.normalize_delta(chunk.oracle_delta, step=step)
+            )
             oracle_engine.commit_step(step=step, delta=oracle_norm, exemplars=exemplars_to_stage)
 
             extracted_deltas[step] = committed_delta
@@ -4915,7 +4934,7 @@ class StoryLibraryManager:
                 ep_flashback_id = blueprint.key_episode_ids.get("flashback", "ep_step4_past_flashback")
                 oracle_ep_ids = {ep.episode_id for ep in chunk.oracle_delta.episodes}
                 oracle_deceived_informs = [
-                    inf for inf in chunk.oracle_delta.inform if inf.epistemic == "deceived"
+                    inf for inf in inform_specs(chunk.oracle_delta) if inf.epistemic == "deceived"
                 ]
                 oracle_unmask_entities = [
                     ed
@@ -5445,7 +5464,7 @@ class ExtractionBenchmarkScorer:
                 self._classify_raw_id(wid, sm)
             if ep.location_id:
                 self._classify_raw_id(ep.location_id, sm)
-        for inf in raw_delta.inform:
+        for inf in inform_specs(raw_delta):
             self._classify_raw_id(inf.entity_id, sm)
 
         # 2. Align Episodes at this step (requiring score >= MIN_EPISODE_ALIGNMENT_SCORE) & score Witness metrics
@@ -5585,12 +5604,12 @@ class ExtractionBenchmarkScorer:
                 if a_edge and self.align_episode_id(a_edge.caused_by_episode_id) == o_edge.caused_by_episode_id:
                     sm.causal_links_matched += 1
 
-        # 5. InformDelta Scoring (with Episode ID Alignment & Optional Prose-Supported Informs)
-        exp_informs = {(inf.episode_id, inf.entity_id, inf.epistemic): inf for inf in oracle.inform}
+        # 5. Episode-Awareness Epistemic Update Scoring (with Episode ID Alignment & Optional Prose-Supported Informs)
+        exp_informs = {(inf.episode_id, inf.entity_id, inf.epistemic): inf for inf in inform_specs(oracle)}
         opt_informs = {(inf.episode_id, inf.entity_id, inf.epistemic): inf for inf in chunk.optional_inform}
         act_informs = {
             (self.align_episode_id(inf.episode_id), inf.entity_id, inf.epistemic): inf
-            for inf in committed_delta.inform
+            for inf in inform_specs(committed_delta)
         }
         sm.inform_tp = len(set(exp_informs) & set(act_informs))
         sm.inform_fp = len(set(act_informs) - set(exp_informs) - set(opt_informs))
@@ -6005,7 +6024,7 @@ class SimulatedModelTierExtractor:
             return StepDelta()
 
         step = spec.step
-        delta = spec.oracle_delta.model_copy(deep=True)
+        delta = augment_delta_with_alias_beliefs(spec.oracle_delta.model_copy(deep=True))
         retries = 0
         val_errs = 0
 
@@ -6042,9 +6061,14 @@ class SimulatedModelTierExtractor:
                 # Misses silent witness char_lyra in Step 2 confrontation
                 if step == 2 and "char_lyra" in ep.witnesses:
                     ep.witnesses = [w for w in ep.witnesses if w != "char_lyra"]
-            for inf in delta.inform:
-                if inf.episode_id in ep_rename:
-                    inf.episode_id = ep_rename[inf.episode_id]
+            delta.epistemic_updates = [
+                update.model_copy(
+                    update={"target_key": ep_rename.get(update.target_key, update.target_key)}
+                )
+                if update.target_type == "episode"
+                else update
+                for update in delta.epistemic_updates
+            ]
 
             usage = TokenUsage(prompt_tokens=3800, completion_tokens=360, total_tokens=4160, api_calls=1, latency_ms=420.0)
             self.last_usage = usage
@@ -6069,8 +6093,8 @@ class SimulatedModelTierExtractor:
                 # Forgets is_flashback=True -> overwrites Elena's present-day furious mood with naive_trusting!
                 delta.is_flashback = False
             elif step == 6:
-                # Misses memory suppression InformDelta(epistemic='forgotten')
-                delta.inform = [inf for inf in delta.inform if inf.epistemic != "forgotten"]
+                # Misses memory suppression EpisodeInform(epistemic='forgotten')
+                delta.epistemic_updates = [u for u in delta.epistemic_updates if u.status != "forgotten"]
 
             usage = TokenUsage(
                 prompt_tokens=3800 * (1 + retries),
@@ -6091,7 +6115,7 @@ class SimulatedModelTierExtractor:
             val_errs = 1
         delta.is_flashback = False
         delta.edges = []
-        delta.inform = []
+        delta.epistemic_updates = []
         if delta.entities:
             delta.entities = delta.entities[:1]
             delta.entities.append(EntityDelta(entity_id="hallucinated_npc", state={"mood": "confused"}))
@@ -6304,10 +6328,10 @@ class RuleBasedNarrativeExtractor:
 
         ep_id = f"ep_rule_{self._step_counter}"
         episodes: list[EpisodeRecord] = []
-        inform: list[InformDelta] = []
+        inform: list[EpisodeInform] = []
         edges: list[EdgeDelta] = []
 
-        # Detect InformDelta cues referencing prior episodes purely from generic verbs & sentence order
+        # Detect episode-awareness cues referencing prior episodes from generic verbs & sentence order
         confront_ep = next(
             (eid for eid, summ in recent_eps if "accused" in summ.lower() or "stole" in summ.lower() or "confront" in eid),
             None,
@@ -6337,7 +6361,7 @@ class RuleBasedNarrativeExtractor:
                     sc = _ordered_sentence_chars(sl)
                     if len(sc) >= 2:
                         inform.append(
-                            InformDelta(
+                            EpisodeInform(
                                 episode_id=confront_ep,
                                 entity_id=sc[1],
                                 epistemic="deceived",
@@ -6352,7 +6376,7 @@ class RuleBasedNarrativeExtractor:
                 if "informed" in sl or "truth" in sl:
                     sc = _ordered_sentence_chars(sl)
                     if len(sc) >= 2:
-                        inform.append(InformDelta(episode_id=confront_ep, entity_id=sc[1], epistemic="told"))
+                        inform.append(EpisodeInform(episode_id=confront_ep, entity_id=sc[1], epistemic="told"))
                         break
 
         if flashback_ep and any(kw in text_lower for kw in ("erased", "wiped", "blanked", "memory-erasing")):
@@ -6361,7 +6385,7 @@ class RuleBasedNarrativeExtractor:
                 if any(kw in sl for kw in ("erased", "wiped", "blanked", "memory")):
                     sc = _ordered_sentence_chars(sl)
                     if sc:
-                        inform.append(InformDelta(episode_id=flashback_ep, entity_id=sc[0], epistemic="forgotten"))
+                        inform.append(EpisodeInform(episode_id=flashback_ep, entity_id=sc[0], epistemic="forgotten"))
                         break
 
         # Generic artifact possession transfer: pick the second character mentioned in the transfer sentence
@@ -6415,7 +6439,7 @@ class RuleBasedNarrativeExtractor:
             entities=entities,
             edges=edges,
             episodes=episodes,
-            inform=inform,
+            epistemic_updates=informs_to_updates(inform),
             is_flashback=is_flashback,
             story_time=story_time,
         )
