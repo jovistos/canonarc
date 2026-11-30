@@ -49,10 +49,10 @@ These domains are directly supported by built-in [Domain Presets](presets.md) an
 Because the 6-tier model is domain-agnostic and customizable via `SchemaPolicy` and custom `DomainPreset` implementations (see [Domain Presets](presets.md)), it also fits well in:
 
 ### Tabletop RPG (TTRPG) & AI Game Master Assistants
-- Tracks campaign lore, faction intrigue, NPC disguises (`AliasRecord.known_to`), hidden agendas (`private_state` and `facade` edges), and strict separation between player knowledge and GM ground truth.
+- Tracks campaign lore, faction intrigue, NPC disguises (alias-piercing epistemic beliefs), hidden agendas (`private_state` and `facade` edges), and strict separation between player knowledge and GM ground truth.
 
 ### Mystery, Espionage & Social Deduction Games
-- Fits detective games, *Werewolf/Mafia*-style LLM benchmarks, and hidden-role scenarios where false beliefs (`deceived` epistemics with `believed_summary` vector isolation), information asymmetry, and unpierced disguises are core mechanics.
+- Fits detective games, *Werewolf/Mafia*-style LLM benchmarks, and hidden-role scenarios where false beliefs (`deceived` epistemics with `believed_payload['summary']` vector isolation), information asymmetry, and unpierced disguises are core mechanics.
 
 ### Branching Roleplay & Training Simulators
 - Supports clinical, legal, crisis-negotiation, or customer-support roleplay where trainees rewind a scenario to test a different strategy and instructors inspect or diff the resulting decision trees.
@@ -70,8 +70,8 @@ Because the 6-tier model is domain-agnostic and customizable via `SchemaPolicy` 
 | Literary & Game Localization | `TranslationPreset` | Tier 1 base grammar/exonyms, Tier 2 asymmetric register, Tier 5 gated Voice Bank |
 | Multi-Agent Simulations | `SimulationPreset` | Per-tick deltas, directed affinity edges, Tier 6 epistemics, `diff_timelines()` |
 | Creative Writing Co-Pilots | `InteractiveFictionPreset` | Flashbacks (`is_flashback`), alias coreference, `prior_state`, `caused_by_episode_id` |
-| TTRPG / AI Game Master | `InteractiveFictionPreset` | Disguise masking (`known_to`), `private_state`, `facade` edges, POV projection |
-| Mystery & Social Deduction | Custom / `SimulationPreset` | `deceived` epistemics (`believed_summary`), dramatic irony tags, POV isolation |
+| TTRPG / AI Game Master | `InteractiveFictionPreset` | Disguise masking (alias beliefs), `private_state`, `facade` edges, POV projection |
+| Mystery & Social Deduction | Custom / `SimulationPreset` | `deceived` epistemics (`believed_payload`), dramatic irony tags, POV isolation |
 | Branching Training Simulators | Custom / `InteractiveFictionPreset` | `rollback_to()`, `branch()`, `diff_timelines()`, CLI `tree`/`inspect` |
 | Counterfactual Agent Search | Custom / `SimulationPreset` | Zero-copy SQLite lineage tree, atomic `step_transaction()` |
 

@@ -94,7 +94,7 @@ Designed for multi-agent autonomous simulations and social dynamics. Surfaces ag
 Agent agent_01 (Alice): state={'energy': 80, 'morale': 'optimistic'}
 Relation [stance] agent_01 -> agent_02: {'affinity': 0.85, 'stance': 'cooperative'}
 Episodic Memory:
-  [Tick 42 | item_transfer] Alice shared her medical supplies with Bob (known_by=['agent_01', 'agent_02'])
+  [Tick 42 | item_transfer] Alice shared her medical supplies with Bob (known to: agent_01, agent_02)
 Past Utterance Anchors:
   agent_01: We should pool our rations before crossing the mountain pass.
 ```
