@@ -76,7 +76,17 @@ class ConversationalPreset:
 
         has_nested_pov = len(ctx.pov_chain) >= 2
         ck_set = set(ctx.common_knowledge_episode_ids)
-        returned_ck_count = sum(1 for ep in ctx.episodes if ep.episode_id in ck_set)
+        prov_map = ctx.episode_provenance
+        direct_ck_ids = {
+            ep.episode_id
+            for ep in ctx.episodes
+            if ep.episode_id in ck_set
+            and (
+                ep.episode_id not in prov_map
+                or prov_map[ep.episode_id].is_direct_witness
+            )
+        }
+        returned_ck_count = len(direct_ck_ids)
 
         if has_nested_pov:
             lines.append(_format_pov_chain_header(ctx.pov_chain, ctx.entity_names))
@@ -132,6 +142,26 @@ class ConversationalPreset:
             }
 
             def _format_episode_line(ep: EpisodeRecord) -> str:
+                prov = prov_map.get(ep.episode_id)
+                if prov is not None and not prov.is_direct_witness:
+                    by_str = (
+                        f" by {ctx.entity_names.get(prov.informed_by, prov.informed_by)}"
+                        if prov.informed_by
+                        else ""
+                    )
+                    shared_str = (
+                        " | shared briefing"
+                        if (has_nested_pov and ep.episode_id in ck_set)
+                        else ""
+                    )
+                    source_label = (
+                        "secondhand" if prov.source == "testimony" else prov.source
+                    )
+                    return (
+                        f"- [Turn {ep.step} | reported at Turn {prov.formed_at_step} "
+                        f"({source_label}{by_str}){shared_str}] {ep.summary}"
+                    )
+
                 known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
                 known_str = (
                     f" | known to: {', '.join(known_ids)}"
@@ -146,7 +176,7 @@ class ConversationalPreset:
                 ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
                 co_present_str = (
                     " | co-present"
-                    if (has_nested_pov and ep.episode_id in ck_set)
+                    if (has_nested_pov and ep.episode_id in direct_ck_ids)
                     else ""
                 )
                 loc_str = f" @ {ep.location_id}" if ep.location_id else ""
@@ -198,36 +228,48 @@ class ConversationalPreset:
             "physically present in the room during this turn. NEVER include absent, departed, or "
             "not-yet-arrived characters in `participants` or `witnesses`.\n"
             "3. **Testimony, Recaps & Overhearing (`epistemic_updates` / `EpistemicUpdate`)**:\n"
-            "   - **Recaps / Briefings (`source='testimony'`)**: When a late-arriving or returning "
-            "participant is briefed/caught up on an earlier turn or topic from `### Recent Episode IDs` "
-            "(e.g., 'We were just talking about X', 'Earlier Alice mentioned Y', or explicitly "
-            "summarizing what happened while they were away), emit "
+            "   - **Recaps / Briefings (`source='testimony'`)**: When a speaker explicitly restates "
+            "or summarizes a **specific fact, claim, decision, or answer** from an earlier episode "
+            "in `### Recent Episode IDs` to a late-arriving or returning participant (e.g., 'Alice "
+            "just told us the code is 4815', 'We decided to move the launch to Friday', 'Bob "
+            "revealed he is leaving the company'), emit "
             "`EpistemicUpdate(scope='chain', observer_chain=['<briefed_char_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='active', "
-            "source='testimony')` for EACH earlier episode whose substance is shared with them. "
-            "If multiple participants hear the recap together (or the briefer and listener share "
+            "source='testimony', believed_payload={'summary': '<only the specific claim conveyed "
+            "in this turn>', 'deceptive': False})` for EACH earlier episode whose concrete "
+            "claim/content is actually conveyed in this turn. Always populate "
+            "`believed_payload={'summary': ..., 'deceptive': False}` with ONLY what was actually "
+            "relayed (so unmentioned details from the earlier episode are never leaked). If "
+            "multiple participants hear the recap together (or the briefer and listener share "
             "common knowledge of the briefing), you may emit a single `scope='group'` update with "
             "`group_members=[...]`.\n"
             "   - **Overhearing / Eavesdropping (`source='perception'`)**: When an absent or "
-            "late-arriving participant overhears or catches part of an earlier turn from outside "
-            "the room (e.g., 'couldn't help but overhear', 'heard the tail end', listening at the "
-            "door), emit `EpistemicUpdate` with `source='perception'` for EACH specific earlier "
-            "episode they actually overheard:\n"
+            "late-arriving participant overhears or catches the specific substantive claim/content "
+            "of an earlier turn from outside the room (e.g., 'I couldn't help but overhear you say "
+            "the budget was cut by 20%', 'heard the tail end where you picked Friday'), emit "
+            "`EpistemicUpdate` with `source='perception'` for EACH specific earlier episode whose "
+            "actual content they overheard:\n"
             "     - If the overhearing is **secret / unacknowledged** (others do not know they "
             "heard), use `scope='chain'` with `observer_chain=['<overhearer_id>']`.\n"
             "     - Once the overhearing is **acknowledged** (the overhearer reveals they heard it "
             "or the group notices), use `scope='group'` with `group_members=[...]` including the "
             "overhearer and the aware co-present participants.\n"
             "   - **False Recaps / Deception**: If someone feeds a participant a false recap, lie, "
-            "or cover story about an earlier episode, emit "
+            "or cover story stating a specific (false) claim about an earlier episode, emit "
             "`EpistemicUpdate(scope='chain', observer_chain=['<listener_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='active', "
             "source='testimony', believed_payload={'summary': '<the false version they are told>'})`.\n"
             "   - **Strict Scope Guardrail**: Do NOT emit `source='testimony'` for direct witnesses "
             "already present in the room (direct listeners belong in `episode.witnesses`). Do NOT "
-            "propagate earlier episodes when a speaker merely greets the returning person or changes "
-            "the subject, and on partial recaps/overhearings emit updates ONLY for the specific "
-            "earlier episode(s) actually revealed.\n"
+            "propagate earlier episodes on greetings, small talk, subject changes, **bare topic "
+            "callbacks**, **meta-references to the prior discussion**, or **opaque continuations** "
+            "that omit the actual content (e.g., 'We were just talking about X', 'Speaking of Y...', "
+            "'Last I recall you were discussing Z', 'Did you finish talking about X?', 'I agree with "
+            "what Alice said'). Emit an update ONLY if the listener could learn the specific fact, "
+            "claim, decision, or answer of the missed episode from what is stated in THIS turn "
+            "alone. On partial recaps/overhearings, emit updates ONLY for the specific earlier "
+            "episode(s) whose concrete content is revealed (omit other missed episodes even if they "
+            "share the same topic).\n"
             "4. **Forgetting / Suppression**:\n"
             "   - Only emit `EpistemicUpdate(scope='chain', observer_chain=['<char_id>'], "
             "target_type='episode', target_key='<earlier_episode_id>', status='forgotten', "

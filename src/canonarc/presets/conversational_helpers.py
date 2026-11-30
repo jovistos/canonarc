@@ -22,7 +22,12 @@ _LINKER_SYSTEM_PROMPT = (
     "You are a precise epistemic episode linker for multi-party conversations. "
     "Given a conversational turn and a list of earlier episodes missed by one or more "
     "joining/returning participants, identify ONLY the specific missed episode_ids whose "
-    "substance is explicitly recapped, briefed, or overheard in the turn. "
+    "concrete substantive claim, fact, decision, or answer is explicitly restated, briefed, "
+    "or overheard in the turn. Never link an episode based solely on a bare topic mention, "
+    "keyword overlap, vague acknowledgment/agreement, or meta-reference that a discussion occurred. "
+    "For every source=\"testimony\" link, you MUST provide relayed_summary (or believed_summary "
+    "for deceptive/false recaps) containing ONLY the concrete claim actually stated in the current "
+    "turn—never copy unrecapped details from the missed episode. "
     "Return strict JSON only."
 )
 
@@ -156,16 +161,17 @@ def build_recap_overhearing_prompt(
             "",
             "Instructions:",
             "- Return ONLY valid JSON with key \"links\" (a list of objects).",
-            "- Include an entry ONLY for candidate episode_ids whose actual substance is recapped, briefed, or overheard in the turn.",
-            "- On partial recaps or partial overhearing, include ONLY the specific episode_id(s) revealed; omit unrelated missed episodes.",
-            "- If the turn is merely a greeting, small talk, or unrelated topic, return {\"links\": []}.",
-            "- Use source=\"testimony\" when someone tells/briefs/recaps the episode to the listener(s).",
-            "- Use source=\"perception\" when the listener(s) overheard/eavesdropped on the episode.",
+            "- Include an entry ONLY for candidate episode_ids whose specific substantive claim, fact, decision, or answer is actually stated or revealed in the turn — enough that the listener could learn that missed fact/answer from THIS turn alone.",
+            "- On partial recaps or partial overhearing, include ONLY the specific episode_id(s) whose concrete content is revealed; omit other missed episodes even if they share the same topic.",
+            "- Do NOT link an episode on greetings, small talk, unrelated topics, bare topic callbacks/mentions (e.g., 'We were just talking about X', 'Speaking of Y...'), meta-references to the prior discussion (e.g., 'Last I recall you were discussing Z', 'Did you finish talking about X?'), or vague agreements/opaque continuations (e.g., 'Sounds like a great plan!', 'That makes sense', 'I agree with Alice' without restating what Alice said). In all such cases, return {\"links\": []}.",
+            "- Use source=\"testimony\" when someone tells/briefs/recaps the specific claim or content of the episode to the listener(s).",
+            "- Use source=\"perception\" when the listener(s) overheard/eavesdropped on the specific claim or content of the episode.",
             "- Set common_knowledge=true if the present participants mutually know the listener(s) learned/overheard it (e.g., an open recap or acknowledged overhearing); set common_knowledge=false for secret/unacknowledged overhearing or private whispering.",
-            "- Set believed_summary to a string ONLY if the listener was fed a false/deceptive version of the episode; otherwise null.",
+            "- For every truthful source=\"testimony\" link, you MUST set relayed_summary to a concise summary of ONLY the concrete claim, fact, or answer explicitly stated in Current Turn Text (never include unrecapped details from the candidate episode). Links with source=\"testimony\" and neither relayed_summary nor believed_summary are discarded.",
+            "- Set believed_summary to a string ONLY if the listener was fed a false/deceptive claim about the episode (and leave relayed_summary null); otherwise set believed_summary to null.",
             "",
             "JSON Schema:",
-            '{"links": [{"episode_id": "<candidate_id>", "listeners": ["<participant_id>"], "source": "testimony" | "perception", "common_knowledge": true | false, "believed_summary": null}]}',
+            '{"links": [{"episode_id": "<candidate_id>", "listeners": ["<participant_id>"], "source": "testimony" | "perception", "common_knowledge": true | false, "relayed_summary": "<concise summary of ONLY what this turn actually relayed, or null>", "believed_summary": null}]}',
         ]
     )
     return "\n".join(lines)
@@ -239,6 +245,7 @@ def link_recap_or_overhearing(
     timeline_id: str | None = None,
     max_tokens: int | None = 512,
     temperature: float | None = 0.0,
+    require_testimony_summary: bool = True,
 ) -> list[EpistemicUpdate]:
     """Targeted join/re-entry helper that links recaps or overhearings to specific missed episodes.
 
@@ -341,11 +348,17 @@ def link_recap_or_overhearing(
 
         common_knowledge = bool(item.get("common_knowledge", source == "testimony"))
         believed_summary = item.get("believed_summary")
-        believed_payload: dict[str, Any] | None = (
-            {"summary": believed_summary.strip()}
-            if isinstance(believed_summary, str) and believed_summary.strip()
-            else None
-        )
+        relayed_summary = item.get("relayed_summary")
+        believed_payload: dict[str, Any] | None = None
+        if isinstance(believed_summary, str) and believed_summary.strip():
+            believed_payload = {"summary": believed_summary.strip()}
+            if item.get("deceptive") is False:
+                believed_payload["deceptive"] = False
+        elif isinstance(relayed_summary, str) and relayed_summary.strip():
+            believed_payload = {"summary": relayed_summary.strip(), "deceptive": False}
+
+        if source == "testimony" and believed_payload is None and require_testimony_summary:
+            continue
 
         if common_knowledge:
             group = _dedup_ids([*valid_listeners, *present])
