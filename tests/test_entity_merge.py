@@ -249,8 +249,13 @@ def test_merge_migrates_voice_exemplars_and_episodes_with_branch_isolation() -> 
         assert branch_ep is not None
         assert "char_arthur" in branch_ep.participants
         assert "char_stranger" not in branch_ep.participants
-        assert branch_ep.known_by.get("char_arthur") == "direct"
-        assert "char_stranger" not in branch_ep.known_by
+        branch_beliefs = {
+            b.target_key: b
+            for b in engine.resolve_pov(["char_arthur"], at_step=2, timeline_id="merged_branch")
+            if b.target_type == "episode"
+        }
+        assert branch_beliefs["ep_tavern"].status == "active"
+        assert branch_beliefs["ep_tavern"].source == "perception"
 
         # On parent 'main': untouched!
         main_entities = {e.entity_id for e in engine.store.get_all_active_entities("main", 2)}
@@ -260,7 +265,12 @@ def test_merge_migrates_voice_exemplars_and_episodes_with_branch_isolation() -> 
         main_ep = engine.store.get_episode("ep_tavern", timeline_id="main", cutoff_step=2)
         assert main_ep is not None
         assert "char_stranger" in main_ep.participants
-        assert "char_arthur" not in main_ep.known_by
+        main_beliefs = {
+            b.target_key
+            for b in engine.resolve_pov(["char_arthur"], at_step=2, timeline_id="main")
+            if b.target_type == "episode"
+        }
+        assert "ep_tavern" not in main_beliefs
 
 
 def test_merge_rollback_undoes_graph_merge() -> None:

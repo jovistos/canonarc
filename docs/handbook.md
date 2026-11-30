@@ -42,7 +42,7 @@ flowchart LR
 
     A1["1. Continuous Wall-Clock Time"] --> E1["Breaks on discrete turns, scenes, and ticks"] -.-> B1["Discrete causal steps (step: int) + story_time"]
     A2["2. Global Semantic Vector Search"] --> E2["Spoiler leakage (future spills into past)"] -.-> B2["Causal lineage cutoff (step less than current_step)"]
-    A3["3. Flat Symmetric Entity Graph"] --> E3["Cannot express asymmetric A to B vs B to A"] -.-> B3["Directed multigraph (stance / facade / belief_state)"]
+    A3["3. Flat Symmetric Entity Graph"] --> E3["Cannot express asymmetric A to B vs B to A"] -.-> B3["Directed multigraph (stance / facade)"]
     A4["4. Unfiltered History Injection"] --> E4["Error compounding and voice drift"] -.-> B4["2-stage anti-drift gate + dyadic voice cascade"]
     A5["5. Linear Append-Only History"] --> E5["No save slots, undo, or branching"] -.-> B5["Zero-copy SQLite lineage tree + sub-1ms rollback"]
     A6["6. State-Only Memory (No Ledger)"] --> E6["Causes erased on reset and metagaming"] -.-> B6["Tier 6 episodic ledger + per-POV projection"]
@@ -76,7 +76,7 @@ Standard RAG indexes all chunks into one flat vector store. If a query at Chapte
 Chatbots treat relationships as symmetric facts (*"Arthur and Merlin know each other"*). In drama, localization, and social simulations, relationships must be **directed**, **asymmetric**, and **typed**:
 - **Directed** *(structure)*: Every edge has an explicit direction (`source_id -> target_id`), so `Arthur -> Merlin` and `Merlin -> Arthur` are stored independently.
 - **Asymmetric** *(values)*: Because directions are separate, `A -> B` does not have to match `B -> A`—one character can be furious and informal while the other remains calm and formal.
-- **Typed** *(multiple layers)*: Each edge carries a `relation_type` (keyed as `source_id:relation_type->target_id`), letting the same pair hold multiple concurrent relationships—such as `stance`, `facade`, `kinship`, or `belief_state`—without overwriting each other.
+- **Typed** *(multiple layers)*: Each edge carries a `relation_type` (keyed as `source_id:relation_type->target_id`), letting the same pair hold multiple concurrent relationships—such as `stance`, `facade`, or `kinship`—without overwriting each other. Stale or false beliefs about an edge live in the separate epistemic layer.
 
 For example:
 - **Arthur $\to$ Merlin (`stance`):** furious, informal register (`"ti"`), distrustful.
@@ -163,7 +163,7 @@ erDiagram
 ├───────────────────────────────────────────────────────────────────┤
 │ Tier 3: Rolling State Deltas & Windowed Trajectories (prior_state)│
 ├───────────────────────────────────────────────────────────────────┤
-│ Tier 2: Pairwise Directed Edges (stance, facade, belief_state...) │
+│ Tier 2: Pairwise Directed Edges (stance, facade, kinship...)        │
 ├───────────────────────────────────────────────────────────────────┤
 │ Tier 1: Base Entity Attributes (Immutable Archetypes & Grammar)   │
 └───────────────────────────────────────────────────────────────────┘
@@ -191,7 +191,7 @@ arthur = EntityRecord(
 Relationships are directed, typed multigraph edges keyed by `source_id:relation_type->target_id`. Because `relation_type` is part of the key, a single pair of characters can simultaneously hold multiple independent edges:
 - `stance`: Private interpersonal attitude and grammatical register (e.g., `register: "ti" | "Vi"`, `tone: "furious"`, `trust: -0.6`).
 - `facade`: Outwardly performed politeness or loyalty that conceals a private `stance` from non-POV observers.
-- `belief_state`: What `source_id` *believes* `target_id`'s state to be (e.g., believing a captured ally is still `"alive"`).
+- Stale/false beliefs about an entity's state are **not** edges; store them as `EpistemicUpdate(scope="chain", target_type="entity", target_key="<entity_id>", believed_payload={...})` so POV projection can override ground truth.
 - Domain-specific types: `kinship`, `debt`, `allegiance`, `holds` (inventory).
 
 ```python
@@ -272,7 +272,7 @@ CREATE TABLE IF NOT EXISTS graph_revisions (
     step          INTEGER NOT NULL,
     record_type   TEXT NOT NULL, -- 'entity' | 'edge' | 'alias'
     subject_key   TEXT NOT NULL, -- 'char_arthur' | 'char_arthur:stance->char_merlin' | 'char_merlin:the old wizard'
-    relation_type TEXT,          -- 'stance', 'facade', 'belief_state', 'kinship'; NULL for entity/alias
+    relation_type TEXT,          -- 'stance', 'facade', 'kinship'; NULL for entity/alias
     source_id     TEXT,
     target_id     TEXT,
     is_tombstone  INTEGER NOT NULL DEFAULT 0,

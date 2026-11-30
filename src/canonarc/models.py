@@ -15,9 +15,7 @@ def is_deceptive_payload(payload: Mapping[str, Any] | None) -> bool:
     """
     if payload is None:
         return False
-    if isinstance(payload, Mapping) and payload.get("deceptive") is False:
-        return False
-    return True
+    return not (isinstance(payload, Mapping) and payload.get("deceptive") is False)
 
 
 def extract_episode_override_summary(
@@ -294,9 +292,8 @@ class EpistemicUpdate(BaseModel):
                 raise ValueError("group_members must be non-empty when scope='group'.")
             if self.observer_chain:
                 raise ValueError("observer_chain must be empty when scope='group'.")
-        elif self.scope == "public":
-            if self.observer_chain or self.group_members:
-                raise ValueError("observer_chain and group_members must be empty when scope='public'.")
+        elif self.scope == "public" and (self.observer_chain or self.group_members):
+            raise ValueError("observer_chain and group_members must be empty when scope='public'.")
         return self
 
 

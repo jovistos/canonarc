@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import gc
 import json
-from pathlib import Path
 import statistics
 import tempfile
 import time
 import tracemalloc
+from pathlib import Path
 from typing import Any
 
 from canonarc import (
@@ -15,7 +15,7 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
+    EpistemicUpdate,
     InteractiveFictionPreset,
     StepDelta,
 )
@@ -363,12 +363,16 @@ def run_engine_performance_benchmarks(
                     ),
                     *adversarial_distractors,
                 ],
-                inform=[
-                    InformDelta(
-                        episode_id="ep_secret_cellar_theft",
-                        entity_id="char_marcus",
-                        epistemic="deceived",
-                        believed_summary="Northern mountain raiders ambushed the caravan on the high glacier pass.",
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_marcus"],
+                        target_type="episode",
+                        target_key="ep_secret_cellar_theft",
+                        source="testimony",
+                        believed_payload={
+                            "summary": "Northern mountain raiders ambushed the caravan on the high glacier pass."
+                        },
                     )
                 ],
             ),

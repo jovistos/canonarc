@@ -40,7 +40,6 @@ class SchemaPolicy:
     enabled_tiers: frozenset[int] | None = None
     edge_layer_order: tuple[str, ...] = ("stance", "facade")
     facade_relation: str = "facade"
-    belief_relation: str = "belief_state"
     entity_disguise_key: str = "disguise"
     exemplar_persona_key: str = "persona"
     masked_entity_kind: str = "character"

@@ -58,7 +58,6 @@ def _seed_translation_engine(db_path: str | Path = ":memory:") -> CanonArcEngine
                 entity_id="char_lyra",
                 kind="disguise",
                 persona_name="the hooded courier",
-                known_to=["char_lyra"],
             )
         ],
         step=0,

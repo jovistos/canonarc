@@ -285,7 +285,7 @@ def test_multigraph_independent_edge_lifecycles():
 def test_bounded_episode_loading_and_sql_prefilter():
     """get_lineage_episodes(limit=...) bounds rows loaded while preserving pinned, cue, FTS, and POV matches."""
     from canonarc.engine import CanonArcEngine
-    from canonarc.models import EpisodeRecord, InformDelta
+    from canonarc.models import EpisodeRecord, EpistemicUpdate
 
     engine = CanonArcEngine(":memory:")
     engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
@@ -304,7 +304,6 @@ def test_bounded_episode_loading_and_sql_prefilter():
                     salience=5.0,
                     participants={"char_arthur": "smith"},
                     witnesses=[],
-                    known_by={"char_arthur": "direct"},
                 ),
                 b"",
             ),
@@ -316,7 +315,6 @@ def test_bounded_episode_loading_and_sql_prefilter():
                     summary="Merlin hid the ancient crown.",
                     salience=9.0,
                     participants={"char_merlin": "actor"},
-                    known_by={"char_merlin": "direct"},
                 ),
                 b"",
             ),
@@ -334,13 +332,43 @@ def test_bounded_episode_loading_and_sql_prefilter():
                 summary=f"Routine patrol number {i} along the eastern wall.",
                 salience=3.0,
                 participants={"char_merlin": "observer"},
-                known_by={"char_arthur": "direct", "char_merlin": "direct"},
             ),
             b"",
         )
         for i in range(300)
     ]
     engine.store.insert_episodes(filler, timeline_id="main")
+
+    # Compile direct-witnessing epistemics (insert_episodes intentionally skips the engine's
+    # observability pipeline, so record the awareness rows explicitly).
+    engine.record_epistemics(
+        310,
+        [
+            EpistemicUpdate(
+                scope="chain",
+                observer_chain=["char_arthur"],
+                target_type="episode",
+                target_key="ep_old_sword",
+                source="perception",
+            ),
+            EpistemicUpdate(
+                scope="chain",
+                observer_chain=["char_merlin"],
+                target_type="episode",
+                target_key="ep_secret_merlin",
+                source="perception",
+            ),
+            *[
+                EpistemicUpdate(
+                    scope="public",
+                    target_type="episode",
+                    target_key=f"ep_filler_{i}",
+                    source="perception",
+                )
+                for i in range(300)
+            ],
+        ],
+    )
 
     # Bounded query with limit=10: must still surface ep_old_sword via FTS + cue, and exclude ep_secret_merlin for Arthur POV
     bounded = engine.store.get_lineage_episodes(
@@ -359,8 +387,17 @@ def test_bounded_episode_loading_and_sql_prefilter():
 
     # Forgotten override in branch should be respected by get_known_episode_ids & POV-filtered get_lineage_episodes
     engine.branch(350, "alt", from_timeline="main")
-    engine.store.record_epistemic(
-        InformDelta(episode_id="ep_old_sword", entity_id="char_arthur", epistemic="forgotten"),
+    engine.store.record_epistemic_updates(
+        [
+            EpistemicUpdate(
+                scope="chain",
+                observer_chain=["char_arthur"],
+                target_type="episode",
+                target_key="ep_old_sword",
+                status="forgotten",
+                source="memory",
+            )
+        ],
         step=360,
         timeline_id="alt",
     )

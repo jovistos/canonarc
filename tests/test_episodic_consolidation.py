@@ -77,7 +77,6 @@ def test_llm_consolidation_auto_with_retry_usage_and_cache(tmp_path):
                         summary=f"Routine archive check {s}.",
                         participants={"char_elena": "actor", "char_marcus": "partner"},
                         witnesses=["char_elena", "char_marcus", "char_guard"],
-                        known_by={"char_elena": "direct", "char_marcus": "direct"},
                         location_id="loc_archive",
                         chapter_id="ch_1",
                         salience=2.5,
@@ -268,12 +267,13 @@ def test_provenance_and_deceived_epistemic_protection():
                 )
             ],
         )
-        engine.inform_entity(
+        engine.record_belief(
             step=2,
-            episode_id="ep_deceived",
-            entity_id="char_elena",
-            epistemic="deceived",
-            believed_summary="Julian filed the ledger properly.",
+            observer_chain=["char_elena"],
+            target_type="episode",
+            target_key="ep_deceived",
+            source="testimony",
+            believed_payload={"summary": "Julian filed the ledger properly."},
         )
         # Steps 3, 4: ordinary low-salience episodes with different POVs
         engine.index_episodes(
@@ -283,7 +283,7 @@ def test_provenance_and_deceived_epistemic_protection():
                     episode_id="ep_plain_1",
                     summary="Elena and Marcus checked the south gate.",
                     participants={"char_elena": "actor", "char_marcus": "partner"},
-                    known_by={"char_elena": "direct", "char_marcus": "direct"},
+                    witnesses=["char_elena", "char_marcus"],
                     salience=2.0,
                 )
             ],
@@ -295,7 +295,7 @@ def test_provenance_and_deceived_epistemic_protection():
                     episode_id="ep_plain_2",
                     summary="Elena logged the shift change alone.",
                     participants={"char_elena": "actor"},
-                    known_by={"char_elena": "direct"},
+                    witnesses=["char_elena"],
                     salience=2.0,
                 )
             ],
@@ -313,7 +313,19 @@ def test_provenance_and_deceived_epistemic_protection():
         assert len(compacted) == 1
         assert set(compacted[0].consolidated_from) == {"ep_plain_1", "ep_plain_2"}
         # Intersection prevents leaking ep_plain_2 (Elena-only) to Marcus
-        assert compacted[0].known_by == {"char_elena": "direct"}
+        summary_id = compacted[0].episode_id
+        elena_beliefs = {
+            b.target_key: b
+            for b in engine.resolve_pov(["char_elena"], at_step=10)
+            if b.target_type == "episode"
+        }
+        marcus_beliefs = {
+            b.target_key: b
+            for b in engine.resolve_pov(["char_marcus"], at_step=10)
+            if b.target_type == "episode"
+        }
+        assert elena_beliefs[summary_id].status == "active"
+        assert summary_id not in marcus_beliefs
 
         remaining_ids = {e.episode_id for e in engine.query_episodes(cutoff_step=15)}
         assert "ep_pinned" in remaining_ids

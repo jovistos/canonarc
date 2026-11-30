@@ -42,7 +42,6 @@ def _seed_sample_world(engine: CanonArcEngine) -> None:
                 alias="the hooded courier",
                 entity_id="char_arthur",
                 kind="disguise",
-                known_to=["char_merlin"],
                 persona_name="Courier",
             ),
         ],
@@ -113,7 +112,6 @@ def test_json_export_and_lossless_round_trip(tmp_path: Path) -> None:
     }
     disguise = aliases[("char_arthur", "the hooded courier")]
     assert disguise.kind == "disguise"
-    assert disguise.known_to == ["char_merlin"]
     assert disguise.persona_name == "Courier"
 
     edges = dst_engine.store.get_all_active_edges("main", 0)

@@ -1,6 +1,7 @@
 from canonarc import (
     AliasRecord,
     CanonArcEngine,
+    CausalStore,
     EdgeDelta,
     EntityDelta,
     EntityRecord,
@@ -39,7 +40,6 @@ def test_disguise_alias_scoped_resolution():
                             alias="the old beggar",
                             entity_id="char_odysseus",
                             kind="disguise",
-                            known_to=["char_odysseus", "char_eurycleia"],
                             persona_name="The Old Beggar",
                         )
                     ],
@@ -54,6 +54,14 @@ def test_disguise_alias_scoped_resolution():
                 )
             ],
         ),
+    )
+
+    # Only Odysseus and Eurycleia pierce the disguise (alias-scoped common knowledge)
+    engine.record_common_knowledge(
+        step=10,
+        group_members=["char_odysseus", "char_eurycleia"],
+        target_type="alias",
+        target_key=CausalStore.alias_subject_key("char_odysseus", "the old beggar"),
     )
 
     # Antinous (fooled) sees only the masked persona, NOT Odysseus's identity or edges
@@ -146,8 +154,7 @@ def test_private_state_and_provenance_redaction():
 
 
 def test_deception_and_believed_summary():
-    """Tests that InformDelta(epistemic='deceived', believed_summary=...) gives the deceived
-    observer a false summary while preserving ground truth for others."""
+    """Tests that a deceived epistemic belief gives the observer a false summary while preserving ground truth for others."""
     engine = CanonArcEngine(":memory:")
     for eid, name in [
         ("char_mordred", "Mordred"),
@@ -172,12 +179,13 @@ def test_deception_and_believed_summary():
     )
 
     # Step 35: Mordred deceives Guinevere into believing Gawain stole it
-    engine.inform_entity(
+    engine.record_belief(
         step=35,
-        episode_id="ep_crown_theft",
-        entity_id="char_guinevere",
-        epistemic="deceived",
-        believed_summary="Gawain stole the royal crown from the vault.",
+        observer_chain=["char_guinevere"],
+        target_type="episode",
+        target_key="ep_crown_theft",
+        source="testimony",
+        believed_payload={"summary": "Gawain stole the royal crown from the vault."},
     )
 
     # Guinevere's POV recalls the false believed_summary
@@ -189,7 +197,8 @@ def test_deception_and_believed_summary():
     )
     assert len(ctx_guin.episodes) == 1
     assert ctx_guin.episodes[0].summary == "Gawain stole the royal crown from the vault."
-    assert ctx_guin.episodes[0].known_by["char_guinevere"] == "deceived"
+    assert ctx_guin.episode_provenance["ep_crown_theft"].is_deceived is True
+    assert ctx_guin.episode_provenance["ep_crown_theft"].source == "testimony"
 
     # Mordred's POV recalls the true summary
     ctx_mordred = engine.retrieve_context(
@@ -202,8 +211,8 @@ def test_deception_and_believed_summary():
     assert ctx_mordred.episodes[0].summary == "Mordred stole the royal crown from the vault."
 
 
-def test_stale_belief_state_override():
-    """Tests that a belief_state edge overrides ground-truth entity state for a character
+def test_stale_epistemic_belief_override():
+    """Tests that a watermarked stale belief overrides ground-truth entity state for a character
     who has not yet learned of a distant change (e.g. a battlefield death)."""
     engine = CanonArcEngine(":memory:")
     engine.register_entity(
@@ -214,18 +223,12 @@ def test_stale_belief_state_override():
 
     # Step 90: Guinevere believes Arthur is alive on campaign
     # Step 100: Arthur dies in battle (ground truth)
-    engine.commit_step(
+    engine.record_belief(
         step=90,
-        delta=StepDelta(
-            edges=[
-                EdgeDelta(
-                    source_id="char_guinevere",
-                    target_id="char_arthur",
-                    relation_type="belief_state",
-                    state={"status": "alive"},
-                )
-            ]
-        ),
+        observer_chain=["char_guinevere"],
+        target_type="entity",
+        target_key="char_arthur",
+        as_of_step=90,
     )
     engine.commit_step(
         step=100,
@@ -378,12 +381,13 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
             ],
         ),
     )
-    engine.inform_entity(
+    engine.record_belief(
         step=12,
-        episode_id="ep_vault_theft",
-        entity_id="char_clara",
-        epistemic="deceived",
-        believed_summary="The archivist misplaced the cipher in the library.",
+        observer_chain=["char_clara"],
+        target_type="episode",
+        target_key="ep_vault_theft",
+        source="testimony",
+        believed_payload={"summary": "The archivist misplaced the cipher in the library."},
     )
 
     # Single deceived POV: sees believed_summary, location_id cleared, and Mira's ground-truth reason redacted
@@ -419,7 +423,7 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
 
 def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
     """Tests that masked speakers have masked:<id> on returned VoiceExemplars and
-    InteractiveFictionPreset renders status differences under belief_state."""
+    InteractiveFictionPreset renders stale entity beliefs as overridden state."""
     engine = CanonArcEngine(":memory:")
     engine.register_entity(EntityRecord(entity_id="char_clara", canonical_name="Clara"), step=0)
     engine.register_entity(
@@ -433,7 +437,6 @@ def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
                 alias="The Velvet Courier",
                 entity_id="char_vance",
                 kind="disguise",
-                known_to=["char_vance"],
                 persona_name="The Velvet Courier",
             )
         ],
@@ -447,18 +450,15 @@ def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
         ),
         step=0,
     )
+    engine.record_belief(
+        step=5,
+        observer_chain=["char_clara"],
+        target_type="entity",
+        target_key="char_henrik",
+        believed_payload={"status": "alive"},
+    )
     engine.commit_step(
         step=5,
-        delta=StepDelta(
-            edges=[
-                EdgeDelta(
-                    source_id="char_clara",
-                    target_id="char_henrik",
-                    relation_type="belief_state",
-                    state={"status": "alive"},
-                )
-            ]
-        ),
         exemplars=[
             VoiceExemplar(
                 step=5,

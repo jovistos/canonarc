@@ -18,7 +18,7 @@ from canonarc import (
     EntityRecord,
     EpisodeRecord,
     EpisodicScoringPolicy,
-    InformDelta,
+    EpistemicUpdate,
     OfflineNgramEmbedder,
     SchemaPolicy,
     StepDelta,
@@ -26,6 +26,7 @@ from canonarc import (
     VoiceExemplar,
 )
 from canonarc.cli import main as cli_main
+from canonarc.engine.epistemics import resolve_pov
 
 
 def test_disguise_fuzzy_alias_and_comention_do_not_leak():
@@ -45,7 +46,6 @@ def test_disguise_fuzzy_alias_and_comention_do_not_leak():
                 alias="the old beggar",
                 entity_id="char_odysseus",
                 kind="disguise",
-                known_to=["char_odysseus", "char_eurycleia"],
                 persona_name="Old Beggar",
             )
         ],
@@ -53,6 +53,12 @@ def test_disguise_fuzzy_alias_and_comention_do_not_leak():
     )
     engine.register_entity(EntityRecord(entity_id="char_suitor", canonical_name="Antinous"), step=0)
     engine.register_entity(EntityRecord(entity_id="char_eurycleia", canonical_name="Eurycleia"), step=0)
+    engine.record_belief(
+        step=0,
+        observer_chain=["char_eurycleia"],
+        target_type="alias",
+        target_key=CausalStore.alias_subject_key("char_odysseus", "the old beggar"),
+    )
     engine.commit_step(
         step=1,
         delta=StepDelta(
@@ -142,20 +148,39 @@ def test_deceived_pov_semantic_search_uses_believed_summary():
                     episode_id="ep_egg",
                     summary="Merlin hid the dragon egg in the cellar.",
                     participants={"char_merlin": "actor"},
-                    known_by={"char_arthur": "deceived", "char_merlin": "direct"},
-                    believed_summaries={
-                        "char_arthur": "The dragon fled to the northern mountains."
-                    },
                     salience=5.0,
                 ),
                 EpisodeRecord(
                     episode_id="ep_feast",
                     summary="Merlin baked bread in the hall.",
                     participants={"char_merlin": "actor"},
-                    known_by={"char_arthur": "direct", "char_merlin": "direct"},
                     salience=5.0,
                 ),
-            ]
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["char_arthur"],
+                    target_type="episode",
+                    target_key="ep_egg",
+                    source="testimony",
+                    believed_payload={"summary": "The dragon fled to the northern mountains."},
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["char_arthur"],
+                    target_type="episode",
+                    target_key="ep_feast",
+                    source="perception",
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["char_merlin"],
+                    target_type="episode",
+                    target_key="ep_egg",
+                    source="perception",
+                ),
+            ],
         ),
     )
 
@@ -231,7 +256,6 @@ def test_cte_same_step_branch_override_and_snapshot_revision_count(tmp_path):
                 EpisodeRecord(
                     episode_id="ep_1",
                     summary="Secret council meeting",
-                    known_by={"char_arthur": "direct"},
                 )
             ],
         ),
@@ -244,13 +268,17 @@ def test_cte_same_step_branch_override_and_snapshot_revision_count(tmp_path):
         delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "joyful"})]),
         timeline_id="alt",
     )
-    store.record_epistemic(
-        InformDelta(
-            episode_id="ep_1",
-            entity_id="char_arthur",
-            epistemic="deceived",
-            believed_summary="Peaceful banquet",
-        ),
+    store.record_epistemic_updates(
+        [
+            EpistemicUpdate(
+                scope="chain",
+                observer_chain=["char_arthur"],
+                target_type="episode",
+                target_key="ep_1",
+                source="testimony",
+                believed_payload={"summary": "Peaceful banquet"},
+            )
+        ],
         step=10,
         timeline_id="alt",
     )
@@ -285,9 +313,16 @@ def test_cte_same_step_branch_override_and_snapshot_revision_count(tmp_path):
 
         ep = snap_store.get_episode("ep_1", cutoff_step=15)
         assert ep is not None
-        assert ep.known_by["char_arthur"] == "deceived"
-        assert ep.believed_summaries["char_arthur"] == "Peaceful banquet"
-        ep_rows = snap_store.conn.execute("SELECT COUNT(*) FROM episode_epistemics").fetchone()[0]
+        beliefs = {
+            b.target_key: b
+            for b in resolve_pov(snap_store, "main", 15, ["char_arthur"])
+            if b.target_type == "episode"
+        }
+        assert beliefs["ep_1"].believed_value == "Peaceful banquet"
+        assert beliefs["ep_1"].truth_status == "deceived"
+        ep_rows = snap_store.conn.execute(
+            "SELECT COUNT(*) FROM epistemic_states WHERE target_type='episode' AND target_key='ep_1'"
+        ).fetchone()[0]
         assert ep_rows == 1
     store.close()
 
@@ -326,8 +361,8 @@ def test_normalize_delta_intra_step_new_entity_and_alias():
     engine.close()
 
 
-def test_multipov_all_mode_belief_state_consistency():
-    """In pov_mode='all', belief_state only overrides attributes shared by all POV observers."""
+def test_multipov_all_mode_entity_belief_consistency():
+    """In pov_mode='all', entity belief overrides project only attributes shared by all POV observers."""
     engine = CanonArcEngine(":memory:")
     engine.register_entity(
         EntityRecord(
@@ -340,24 +375,19 @@ def test_multipov_all_mode_belief_state_consistency():
     engine.register_entity(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
     engine.register_entity(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
 
-    engine.commit_step(
+    engine.record_belief(
         step=5,
-        delta=StepDelta(
-            edges=[
-                EdgeDelta(
-                    source_id="char_alice",
-                    target_id="char_arthur",
-                    relation_type="belief_state",
-                    state={"status": "alive", "location": "camelot"},
-                ),
-                EdgeDelta(
-                    source_id="char_bob",
-                    target_id="char_arthur",
-                    relation_type="belief_state",
-                    state={"status": "alive", "location": "north"},
-                ),
-            ]
-        ),
+        observer_chain=["char_alice"],
+        target_type="entity",
+        target_key="char_arthur",
+        believed_payload={"status": "alive", "location": "camelot"},
+    )
+    engine.record_belief(
+        step=5,
+        observer_chain=["char_bob"],
+        target_type="entity",
+        target_key="char_arthur",
+        believed_payload={"status": "alive", "location": "north"},
     )
 
     ctx_all = engine.retrieve_context(
@@ -368,7 +398,8 @@ def test_multipov_all_mode_belief_state_consistency():
     )
     arthur = ctx_all.entities[0]
     assert arthur.state["status"] == "alive"  # agreed by both
-    assert arthur.state["location"] == "avalon"  # diverged -> ground truth preserved
+    # Divergent attributes are omitted from the common ground rather than leaking ground truth.
+    assert "location" not in arthur.state
     engine.close()
 
 
@@ -400,7 +431,14 @@ def test_epistemic_forgetting_and_suppression():
     assert [e.episode_id for e in ctx_before.episodes] == ["ep_spell"]
 
     # At step 20, Merlin wipes Arthur's memory
-    engine.inform_entity(step=20, episode_id="ep_spell", entity_id="char_arthur", epistemic="forgotten")
+    engine.record_belief(
+        step=20,
+        observer_chain=["char_arthur"],
+        target_type="episode",
+        target_key="ep_spell",
+        status="forgotten",
+        source="memory",
+    )
 
     # At step 25, Arthur no longer recalls ep_spell
     ctx_after = engine.retrieve_context(
@@ -411,9 +449,13 @@ def test_epistemic_forgetting_and_suppression():
     assert ctx_after.episodes == []
 
     # Time-travel back to step 10 still shows Arthur knew it before step 20!
-    ep_at_10 = engine.store.get_episode("ep_spell", cutoff_step=10)
-    assert ep_at_10 is not None
-    assert ep_at_10.known_by["char_arthur"] == "direct"
+    beliefs_at_10 = {
+        b.target_key: b
+        for b in engine.resolve_pov(["char_arthur"], at_step=10)
+        if b.target_type == "episode"
+    }
+    assert beliefs_at_10["ep_spell"].status == "active"
+    assert beliefs_at_10["ep_spell"].source == "perception"
     engine.close()
 
 

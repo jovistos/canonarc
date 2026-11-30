@@ -14,21 +14,26 @@ import os
 import tempfile
 import time
 import urllib.request
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from IPython.display import HTML, SVG, display
 
 from canonarc import (
+    DEFAULT_EPISODIC_POLICY,
+    DEFAULT_SCHEMA_POLICY,
     AliasRecord,
     BaseEngineHooks,
     CachedDeltaExtractor,
     CanonArcEngine,
+    CausalStore,
     EdgeDelta,
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    InformDelta,
+    EpistemicUpdate,
     InteractiveFictionPreset,
     OpenAICompatibleExtractor,
     StepDelta,
@@ -37,6 +42,42 @@ from canonarc import (
     VoiceExemplar,
     load_dotenv,
 )
+
+# The walkthrough narrates secondhand reveals verbatim; opt into verbatim testimony rendering.
+_DEMO_POLICY = replace(
+    DEFAULT_SCHEMA_POLICY,
+    episodic_policy=replace(DEFAULT_EPISODIC_POLICY, testimony_without_summary="verbatim"),
+)
+
+
+def _episode_belief(
+    episode_id: str,
+    entity_id: str,
+    *,
+    mode: str = "told",
+    believed_summary: str | None = None,
+) -> EpistemicUpdate:
+    """Builds the unified epistemic update corresponding to a legacy-style episode awareness mode."""
+    if mode in ("forgotten", "suppressed"):
+        return EpistemicUpdate(
+            scope="chain",
+            observer_chain=[entity_id],
+            target_type="episode",
+            target_key=episode_id,
+            status=mode,
+            source="memory",
+        )
+    payload = {"summary": believed_summary} if believed_summary else None
+    if mode == "told" and believed_summary:
+        payload = {"summary": believed_summary, "deceptive": False}
+    return EpistemicUpdate(
+        scope="chain",
+        observer_chain=[entity_id],
+        target_type="episode",
+        target_key=episode_id,
+        source="perception" if mode == "direct" else "testimony",
+        believed_payload=payload,
+    )
 
 load_dotenv()
 
@@ -397,7 +438,7 @@ class MysteryDemoSession:
     # Step 1: Omniscient vs. canonarc POV A/B Experiment
     # ------------------------------------------------------------------
     def run_step1_ab_metagaming_proof(self) -> None:
-        ab_engine = CanonArcEngine(":memory:", preset=InteractiveFictionPreset(include_background_edges=True))
+        ab_engine = CanonArcEngine(":memory:", preset=InteractiveFictionPreset(policy=_DEMO_POLICY, include_background_edges=True))
         ab_engine.register_entity(
             EntityRecord(entity_id="char_clara", canonical_name="Detective Clara", state={"mood": "analytical"}),
             aliases=["Clara"],
@@ -415,7 +456,6 @@ class MysteryDemoSession:
                     alias="The Velvet Courier",
                     entity_id="char_vance",
                     kind="disguise",
-                    known_to=["char_vance"],
                     persona_name="The Velvet Courier",
                 )
             ],
@@ -434,11 +474,11 @@ class MysteryDemoSession:
                         salience=9.5,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=[
+                    _episode_belief(
                         episode_id="ep_ab_theft",
                         entity_id="char_clara",
-                        epistemic="deceived",
+                        mode="deceived",
                         believed_summary="The royal cipher was accidentally misplaced by the archivist during the banquet.",
                     )
                 ],
@@ -503,7 +543,7 @@ class MysteryDemoSession:
         self.hook = EpistemicAuditHook()
         self.engine = CanonArcEngine(
             ":memory:",
-            preset=InteractiveFictionPreset(include_background_edges=True),
+            preset=InteractiveFictionPreset(policy=_DEMO_POLICY, include_background_edges=True),
             hooks=[self.hook],
         )
         engine = self.engine
@@ -530,7 +570,6 @@ class MysteryDemoSession:
                     alias="The Velvet Courier",
                     entity_id="char_vance",
                     kind="disguise",
-                    known_to=["char_vance", "char_mira"],
                     persona_name="The Velvet Courier",
                 ),
             ],
@@ -573,6 +612,15 @@ class MysteryDemoSession:
         ]:
             engine.register_entity(EntityRecord(entity_id=eid, kind=kind, canonical_name=name, state=st), step=0)
 
+        courier_alias_key = CausalStore.alias_subject_key("char_vance", "The Velvet Courier")
+        for observer in ("char_vance", "char_mira"):
+            engine.record_belief(
+                0,
+                observer_chain=[observer],
+                target_type="alias",
+                target_key=courier_alias_key,
+            )
+
         engine.commit_step(
             step=5,
             delta=StepDelta(
@@ -602,12 +650,6 @@ class MysteryDemoSession:
                         state={"register": "formal", "tone": "charming", "trust": 0.70},
                     ),
                     EdgeDelta(
-                        source_id="char_clara",
-                        target_id="char_archivist",
-                        relation_type="belief_state",
-                        state={"status": "alive", "location_id": "loc_library"},
-                    ),
-                    EdgeDelta(
                         source_id="loc_vault",
                         target_id="item_royal_cipher",
                         relation_type="possesses",
@@ -615,6 +657,15 @@ class MysteryDemoSession:
                     ),
                 ]
             ),
+        )
+
+        # Clara still believes the archivist is alive and in the library (stale epistemic belief).
+        engine.record_belief(
+            5,
+            observer_chain=["char_clara"],
+            target_type="entity",
+            target_key="char_archivist",
+            believed_payload={"status": "alive", "location_id": "loc_library"},
         )
 
         engine.commit_step(
@@ -700,7 +751,7 @@ class MysteryDemoSession:
             (
                 "🕵️ Clara's POV (Step 13 — All 4 Boundaries Active)",
                 "#2563eb",
-                "Vance masked · Mira [facade] only · Mira reason redacted · Henrik belief_state='alive'",
+                "Vance masked · Mira [facade] only · Mira reason redacted · Henrik epistemic belief='alive'",
                 engine.format_context(clara_13),
             ),
             (
@@ -712,7 +763,7 @@ class MysteryDemoSession:
         ])
 
     # ------------------------------------------------------------------
-    # Step 3: All 5 EpistemicMode States & Vector Isolation Proof
+    # Step 3: Epistemic Modes & Vector Isolation Proof
     # ------------------------------------------------------------------
     def run_step3_epistemic_modes(self) -> None:
         assert self.engine is not None
@@ -750,20 +801,20 @@ class MysteryDemoSession:
                         salience=9.0,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=[
+                    _episode_belief(
                         episode_id="ep_step12_cipher_theft",
                         entity_id="char_clara",
-                        epistemic="deceived",
+                        mode="deceived",
                         believed_summary="The royal cipher was accidentally misplaced by the archivist during the banquet.",
                     )
                 ],
             ),
         )
 
-        engine.inform_entity(step=16, episode_id="ep_step12_cipher_theft", entity_id="char_guard", epistemic="told")
-        engine.inform_entity(step=17, episode_id="ep_step14_courier_glimpse", entity_id="char_guard", epistemic="forgotten")
-        engine.inform_entity(step=18, episode_id="ep_step15_cellar_ambush", entity_id="char_archivist", epistemic="suppressed")
+        engine.record_belief(16, observer_chain=["char_guard"], target_type="episode", target_key="ep_step12_cipher_theft", source="testimony")
+        engine.record_belief(17, observer_chain=["char_guard"], target_type="episode", target_key="ep_step14_courier_glimpse", status="forgotten", source="memory")
+        engine.record_belief(18, observer_chain=["char_archivist"], target_type="episode", target_key="ep_step15_cellar_ambush", status="suppressed", source="memory")
 
         clara_secret_probe = engine.retrieve_context(
             step=20,
@@ -837,8 +888,13 @@ class MysteryDemoSession:
             summaries: dict[str, str] = {}
             for ep_id, _ in ep_headers:
                 if ep_id in visible_eps:
-                    ep = visible_eps[ep_id]
-                    mode = ep.known_by.get(eid, "direct")
+                    provenance = ctx.episode_provenance.get(ep_id)
+                    if provenance is not None and provenance.is_deceived:
+                        mode = "deceived"
+                    elif provenance is not None and not provenance.is_direct_witness:
+                        mode = "told"
+                    else:
+                        mode = "direct"
                     modes[ep_id] = mode
                     if mode == "deceived":
                         summaries[ep_id] = "Believes: archivist misplaced cipher"
@@ -1107,7 +1163,6 @@ class MysteryDemoSession:
                                 alias="The Velvet Courier",
                                 entity_id="char_vance",
                                 kind="disguise",
-                                known_to=["char_vance", "char_mira", "char_clara"],
                                 persona_name="The Velvet Courier",
                             )
                         ],
@@ -1115,17 +1170,26 @@ class MysteryDemoSession:
                 ],
                 edges=[
                     EdgeDelta(source_id="char_vance", target_id="char_clara", relation_type="facade", remove=True),
-                    EdgeDelta(
-                        source_id="char_clara",
-                        target_id="char_archivist",
-                        relation_type="belief_state",
-                        state={"status": "incapacitated", "location_id": "loc_cellar"},
-                    ),
                 ],
-                inform=[
-                    InformDelta(episode_id="ep_step12_cipher_theft", entity_id="char_clara", epistemic="told")
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_clara"],
+                        target_type="alias",
+                        target_key=CausalStore.alias_subject_key("char_vance", "The Velvet Courier"),
+                    ),
+                    _episode_belief(episode_id="ep_step12_cipher_theft", entity_id="char_clara", mode="told"),
                 ],
             ),
+        )
+
+        # Clara's belief is corrected after the unmasking.
+        engine.record_belief(
+            30,
+            observer_chain=["char_clara"],
+            target_type="entity",
+            target_key="char_archivist",
+            believed_payload={"status": "incapacitated", "location_id": "loc_cellar"},
         )
 
         day3_ballots = run_deduction_vote(31, "Day 3 (Step 31 — Post-Unmasking)")
@@ -1362,11 +1426,11 @@ class MysteryDemoSession:
                         salience=8.5,
                     )
                 ],
-                inform=[
-                    InformDelta(
+                epistemic_updates=[
+                    _episode_belief(
                         episode_id="ep_step40_ledger_hiding",
                         entity_id="char_guard",
-                        epistemic="deceived",
+                        mode="deceived",
                         believed_summary="The second cipher ledger was smuggled aboard a ship at the harbor docks.",
                     )
                 ],
@@ -1435,7 +1499,7 @@ class MysteryDemoSession:
             ("1. A/B Live LLM Test: Zero secret leaks under canonarc POV projection", len(s["leaked_pov"]) == 0),
             ("2. Disguise Masking: Vance masked to masked:char_vance for fooled Clara", any(e.entity_id == "masked:char_vance" for e in s["clara_13"].entities)),
             ("3. Unmasked Facade: Clara sees ONLY Mira's [facade], hidden stance concealed", len(s["mira_edges_clara"]) == 1 and s["mira_edges_clara"][0].relation_type == "facade"),
-            ("4. Stale belief_state: Clara projects Henrik='alive' while GM sees 'incapacitated'", s["henrik_for_clara"].state["status"] == "alive" and s["henrik_for_gm"].state["status"] == "incapacitated"),
+            ("4. Stale epistemic belief: Clara projects Henrik='alive' while GM sees 'incapacitated'", s["henrik_for_clara"].state["status"] == "alive" and s["henrik_for_gm"].state["status"] == "incapacitated"),
             ("5. Causal Provenance Redaction: Clara sees Mira's mood='tense', reason=None", s["mira_for_clara"].state["mood"] == "tense" and s["mira_for_clara"].reason is None),
             ("6. Deceived-POV Vector Isolation: Secret-keyword query leaks 0 vault facts", len(s["leaks_clara_20"]) == 0 and any("misplaced by the archivist" in ep.summary for ep in s["clara_cover_probe"].episodes)),
             ("7. Memory Erasure (forgotten): Brandt's drugged corridor sighting invisible", not any(ep.episode_id == "ep_step14_courier_glimpse" for ep in s["brandt_20"].episodes)),

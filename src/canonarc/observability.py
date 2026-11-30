@@ -380,7 +380,7 @@ class CoLocationObservabilityPolicy:
             if ep.location_id:
                 ep_locations.append(ep.location_id)
             else:
-                for pid in ep.participants.keys():
+                for pid in ep.participants:
                     ploc = entity_locations.get(pid) or prior_locations.get(pid)
                     if ploc and ploc not in ep_locations:
                         ep_locations.append(ploc)
