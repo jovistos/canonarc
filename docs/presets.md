@@ -106,8 +106,8 @@ Past Utterance Anchors:
 Designed for multi-party dialogues, meetings, and Theory-of-Mind transcripts (e.g., FANToM). Defaults to chronological episode ordering (`order_episodes_by="step"`) and epistemic-safe rendering (`show_witnesses=False`, `show_ignorant=False`) so POV-scoped prompts are not polluted by witness or ignorance tags.
 
 - **Non-Leaking Epistemic Gap Interleaving:** When `order_episodes_by="step"` and `ctx.episode_gaps` is populated (via `retrieve_context(..., include_epistemic_gaps=True)`), unobserved step ranges are interleaved chronologically into `#### Conversation History:` without revealing any hidden content.
-- **Nested Perspective & Co-Presence Annotations:** When `len(ctx.pov_chain) >= 2`, renders a perspective header using canonical names from `ctx.entity_names` and annotates turns in `ctx.common_knowledge_episode_ids` (`scope in ("group", "public")`) as mutually co-witnessed (`| co-present`), remaining epistemic-safe even with `show_witnesses=False`.
-- **Recap & Overhearing Extraction Instructions:** `extraction_instructions()` guides extractors to emit `EpistemicUpdate(source="testimony", ...)` for recaps/briefings (including false recaps via `believed_payload`) and `EpistemicUpdate(source="perception", ...)` for overhearing/eavesdropping (`scope="chain"` when secret/unacknowledged, `scope="group"` once acknowledged), while forbidding false-positive leakage on partial recaps or greetings.
+- **Nested Perspective, Co-Presence & Secondhand Testimony Rendering:** When `len(ctx.pov_chain) >= 2`, renders a perspective header using canonical names from `ctx.entity_names` and annotates directly co-witnessed turns in `ctx.common_knowledge_episode_ids` (`is_direct_witness=True`) as `| co-present` (remaining epistemic-safe even with `show_witnesses=False`). Episodes known only via secondhand testimony (`ctx.episode_provenance[eid].is_direct_witness=False`) are rendered distinctly as `[Turn X | reported at Turn Y (secondhand...)]` (with `| shared briefing` instead of `| co-present` for group briefings, and without leaking `location_id`, original room witnesses, or `"deceived"` status).
+- **Recap & Overhearing Extraction Instructions:** `extraction_instructions()` guides extractors to emit `EpistemicUpdate(source="testimony", believed_payload={"summary": ..., "deceptive": False})` for truthful recaps/briefings (and `believed_payload={"summary": ...}` for false recaps) and `EpistemicUpdate(source="perception", ...)` for overhearing/eavesdropping (`scope="chain"` when secret/unacknowledged, `scope="group"` once acknowledged), while forbidding false-positive leakage on partial recaps or greetings.
 - **Optional Join/Re-Entry Linker (`link_recap_or_overhearing`):** For custom ingestion loops, pair `ConversationalPreset` with `link_recap_or_overhearing(engine, step, turn_text, client, apply=True)` (plus `detect_joining_participants` and `find_unobserved_episodes`) to run a targeted check against missed episodes *only* on turns where a previously absent participant joins or speaks (0 LLM calls on normal turns).
 
 ### Injected Context Format
@@ -119,7 +119,7 @@ Co-presence: Alice and Bob were co-present and directly heard the turns marked `
 #### Conversation History:
 - [Turns 2–4: 3 turns occurred while absent/unobserved]
 - [Turn 5 | disclosure @ loc_room | co-present] Alice says the dinner is at 8pm.
-- [Turn 6 | statement @ loc_room] Charlie left the keys under the mat.
+- [Turn 6 | reported at Turn 7 (secondhand by Bob)] Bob told Charlie that the keys are under the mat.
 ```
 
 ---

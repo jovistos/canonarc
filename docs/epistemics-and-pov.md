@@ -25,16 +25,16 @@ Every `EpistemicUpdate` records orthogonal epistemic attributes:
 - **`source`**: `"perception"` | `"testimony"` | `"inference"` | `"memory"` | `"imagination"` | `"narration"`.
 - **`representation`**: `"explicit"` | `"implicit"`.
 - **`as_of_step`**: Temporal watermark referencing `graph_revisions` history — enables **zero-duplication stale beliefs** when ground truth mutates later while an observer is absent.
-- **`believed_payload`**: Optional JSON override for deception (`source="testimony"`) or false inference (`source="inference"`). For overridden episodes (`target_type="episode"` with `believed_payload={"summary": "..."}`), `canonarc` embeds `believed_payload["summary"]` into `believed_embedding` at write time for **0% ground-truth vector leakage**.
+- **`believed_payload`**: Optional JSON override for deception (`source="testimony"`), false inference (`source="inference"`), or truthful partial/relayed testimony summaries (`{"summary": "...", "deceptive": False}`). For overridden episodes (`target_type="episode"` with `believed_payload={"summary": "..."}`, or `metadata={"relayed_summary": "..."}`), `canonarc` embeds the override summary into `believed_embedding` at write time for **0% ground-truth vector leakage**.
 
 When resolved via `engine.resolve_pov(observer_chain, at_step=...) -> list[ResolvedBelief]`, `truth_status` is derived deterministically against ground truth:
 
 | `truth_status` | Condition |
 | :--- | :--- |
-| `"aligned"` | `believed_value == ground_truth_value` |
+| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive relayed summary (`deceptive: False` / `metadata["relayed_summary"]`) against an existing ground-truth episode |
 | `"stale"` | `believed_payload is None` and the watermarked revision at `as_of_step` diverges from current ground truth |
-| `"deceived"` | `believed_payload` diverges from ground truth and `source == "testimony"` |
-| `"false"` | `believed_payload` diverges from ground truth and `source != "testimony"` (e.g. `source == "inference"`) |
+| `"deceived"` | Deceptive `believed_payload` diverges from ground truth and `source == "testimony"` |
+| `"false"` | Deceptive `believed_payload` diverges from ground truth and `source != "testimony"` (e.g. `source == "inference"`) |
 | `"unknown"` | Neither a ground-truth value nor a watermarked revision exists |
 
 ---
@@ -257,14 +257,15 @@ When `pov_chain` or `pov_entity_ids` is active, `retrieve_context()` enforces fo
 - **Single Higher-Order Chain (`pov_chain=["char_bob", "char_alice"]`):**
   - Projects the world state through what `char_bob` believes `char_alice` knows (arbitrary depth).
 - **Multiple 1st-Order Observers (`pov_entity_ids=["char_arthur", "char_lancelot"]`):**
-  - **`pov_mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it.
-  - **`pov_mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value).
-- **POV & Co-Witness Metadata on `StepContext`:**
-  - `retrieve_context()` preserves `pov_chain`, `pov_entity_ids`, and `pov_mode` on the returned `StepContext`, resolves canonical names for POV entities in `entity_names` (even if off-screen), and populates `common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs (excluding private `scope="chain"` testimony).
-  - Presets such as `ConversationalPreset` use this metadata to render an explicit nested perspective header (e.g., `Perspective: What Alice knows about Bob's knowledge`) and mark mutually co-witnessed turns without leaking witness lists when `show_witnesses=False`.
+  - **`pov_mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it. Direct witnessing (`source="perception"`) dominates secondhand testimony when combining observers.
+  - **`pov_mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value). If one observer directly witnessed an episode while another only received a truthful relayed recap, conservative common ground projects only the relayed summary (never leaking unwitnessed details).
+- **POV, Co-Witness & Direct vs. Secondhand Provenance Metadata on `StepContext`:**
+  - `retrieve_context()` preserves `pov_chain`, `pov_entity_ids`, and `pov_mode` on the returned `StepContext`, resolves canonical names for POV entities in `entity_names` (even if off-screen), populates `common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs, and populates `episode_provenance: dict[str, EpisodeEpistemicMeta]` recording `source`, `formed_at_step`, `is_direct_witness`, `is_relayed_summary`, `is_deceived`, `is_common_knowledge`, and optional `informed_by`.
+  - For testimony-only episodes (`is_direct_witness=False`), `DefaultEpisodeRanker` suppresses `location_bonus`, clears `location_id`, anchors recency decay to `formed_at_step`, and scores against `believed_embedding` when a relayed summary is present. When `source="testimony"` has no relayed summary (`believed_payload=None`), configure `EpisodicScoringPolicy.testimony_without_summary` (`"omit"` default, which drops the episode to avoid verbatim leakage; `"stub"` for a non-leaking placeholder; or `"verbatim"` to opt back into rendering the raw summary).
+  - Presets such as `ConversationalPreset` use `episode_provenance` to render an explicit nested perspective header (e.g., `Perspective: What Alice knows about Bob's knowledge`), distinguish direct co-witnessing (`| co-present`) from group briefings (`| shared briefing`), and tag secondhand turns as `[Turn X | reported at Turn Y (secondhand...)]` without leaking witness lists or `"deceived"` flags.
 - **Non-Leaking Epistemic Gap Markers (`include_epistemic_gaps=True`):**
   - Pass `include_epistemic_gaps=True` to `retrieve_context()` (available on `CanonArcEngine` and `TimelineSession`) to surface contiguous stretches of episodes unobserved by the active POV in `StepContext.episode_gaps` (`list[EpisodeGap(start_step, end_step, count)]`).
-  - **Pre-truncation invariant:** Gaps are computed by comparing *all* lineage episode steps up to `cutoff_step` against *all* POV-accessible episode steps prior to `top_k_episodes` ranking/truncation—so episodes dropped for prompt budget are never falsely labeled as absences.
+  - **Pre-truncation & direct-witness invariant:** Gaps are computed by comparing *all* lineage episode steps up to `cutoff_step` against *all* directly witnessed episode steps (`is_direct_witness=True`) prior to `top_k_episodes` ranking/truncation—so episodes dropped for prompt budget are never falsely labeled as absences, while turns only learned secondhand via testimony/recaps still remain in `episode_gaps` because the POV observer was not directly present.
   - **Zero-leakage invariant:** Each `EpisodeGap` carries only step bounds and a count (no summaries, speakers, locations, or predicates). When rendered chronologically in `ConversationalPreset(order_episodes_by="step")`, gap markers interleave cleanly into the conversation history (e.g., `- [Turns 1–12: 12 turns occurred while absent/unobserved]`).
 
 ---
@@ -353,10 +354,11 @@ When a previously absent participant learns about an earlier episode later in a 
    Avoids manually constructing `EpistemicUpdate` lists in custom ingestion loops:
    - `source="testimony"` for recaps/briefings; `source="perception"` for overhearing/eavesdropping.
    - `common_knowledge=True` emits `scope="group"` (combining `listeners` and `co_present` so both 1st- and 2nd-order POVs reflect shared awareness); `common_knowledge=False` emits private `scope="chain"` updates (e.g., secret overhearing where others remain unaware the listener heard).
-   - `believed_payload={"summary": "..."}` records a deceptive/false recap with zero-leak believed embeddings.
+   - `believed_payload={"summary": "...", "deceptive": False}` (or `metadata={"relayed_summary": "..."}`) records a **truthful partial/paraphrased recap** with zero-leak believed embeddings and `truth_status="aligned"` (the listener is marked `aware`, not `deceived`).
+   - `believed_payload={"summary": "..."}` (default `deceptive=True`) records a **deceptive/false recap** with zero-leak believed embeddings and `truth_status="deceived"`.
 
 ```python
-# Open recap: Bob briefs Charlie on ep_vault in front of Alice (common knowledge)
+# Truthful partial recap: Bob briefs Charlie on ep_vault in front of Alice (common knowledge)
 engine.propagate_episode_awareness(
     step=3,
     episode_ids=["ep_vault"],
@@ -364,6 +366,11 @@ engine.propagate_episode_awareness(
     co_present=["alice", "bob"],
     source="testimony",
     common_knowledge=True,
+    believed_payload={
+        "summary": "Bob told Charlie the vault code is 4815.",
+        "deceptive": False,
+    },
+    metadata={"informed_by": "bob"},
 )
 
 # Secret overhearing: Charlie hears ep_distrust from outside (others do not know)
