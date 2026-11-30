@@ -108,6 +108,7 @@ from .models import (
     EntityDelta,
     EntityMergeReport,
     EntityRecord,
+    EpisodeEpistemicMeta,
     EpisodeGap,
     EpisodeRecord,
     EpistemicDiffReport,
@@ -131,6 +132,7 @@ from .models import (
     TruthStatus,
     VoiceExemplar,
     VoiceHarvestTrace,
+    is_deceptive_payload,
 )
 from .observability import (
     CoLocationObservabilityPolicy,
@@ -249,6 +251,7 @@ __all__ = [
     "EntityMergeReport",
     "EntityRecord",
     "EpisodeConsolidator",
+    "EpisodeEpistemicMeta",
     "EpisodeGap",
     "EpisodeOrdering",
     "EpisodeRanker",
@@ -337,6 +340,7 @@ __all__ = [
     "get_embedder_info",
     "get_model_pricing_per_1m_usd",
     "infer_audit_export_format",
+    "is_deceptive_payload",
     "link_recap_or_overhearing",
     "load_dotenv",
     "mask_ignored_spans",
