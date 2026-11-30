@@ -18,6 +18,8 @@ from ..models import (
     TargetAwarenessReport,
     TargetType,
     TruthStatus,
+    extract_episode_override_summary,
+    is_deceptive_payload,
 )
 from ..presets import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 from ..store.graph import _GraphStoreMixin
@@ -104,17 +106,20 @@ def _derive_truth_status(
     has_payload_override: bool,
     has_watermarked_rev: bool,
     source: EpistemicSource,
+    is_deceptive: bool = True,
 ) -> TruthStatus:
     """Deterministically derives truth_status from believed_value vs. ground truth."""
     if ground_truth_value is None:
         if has_payload_override:
+            if not is_deceptive:
+                return "unknown"
             return "deceived" if source == "testimony" else "false"
         if has_watermarked_rev:
             return "stale"
         return "unknown"
 
     if has_payload_override:
-        if believed_value == ground_truth_value:
+        if not is_deceptive or believed_value == ground_truth_value:
             return "aligned"
         return "deceived" if source == "testimony" else "false"
 
@@ -283,17 +288,23 @@ def resolve_pov(
         seen_targets.add(("episode", tkey))
         gt_val = gt_values.get(("episode", tkey))
         believed_payload = b["believed_payload"]
-        has_override = believed_payload is not None
+        override_summary, override_deceptive = extract_episode_override_summary(
+            believed_payload, b.get("metadata")
+        )
+        has_override = believed_payload is not None or override_summary is not None
 
-        if has_override:
-            if isinstance(believed_payload, dict) and isinstance(believed_payload.get("summary"), str):
-                believed_val = believed_payload["summary"]
-            else:
-                believed_val = dict(believed_payload)
+        if override_summary is not None:
+            believed_val = override_summary
+            is_deceptive_override = override_deceptive
+        elif believed_payload is not None:
+            believed_val = dict(believed_payload)
+            is_deceptive_override = is_deceptive_payload(believed_payload)
         elif gt_val is not None:
             believed_val = gt_val
+            is_deceptive_override = False
         else:
             believed_val = ""
+            is_deceptive_override = False
 
         source = b["source"]
         truth = _derive_truth_status(
@@ -302,6 +313,7 @@ def resolve_pov(
             has_payload_override=has_override,
             has_watermarked_rev=gt_val is not None,
             source=source,
+            is_deceptive=is_deceptive_override,
         )
         resolved.append(
             ResolvedBelief(
