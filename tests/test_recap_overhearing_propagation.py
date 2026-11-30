@@ -5,6 +5,7 @@ from typing import Any
 
 from canonarc import (
     CanonArcEngine,
+    CoLocationObservabilityPolicy,
     ConversationalPreset,
     EntityDelta,
     EpisodeRecord,
@@ -118,6 +119,13 @@ def test_conversational_preset_extraction_instructions_cover_overhearing_and_rec
     assert "scope='group'" in instructions
     # Partial-recap guardrail
     assert "partial" in instructions.lower()
+    # Topic-callback / meta-reference guardrail (must forbid bare topic mentions, not encourage them)
+    recap_section = instructions.split("Strict Scope Guardrail")[0]
+    guardrail_section = instructions.split("Strict Scope Guardrail")[1]
+    assert "We were just talking about X" not in recap_section
+    assert "bare topic callbacks" in guardrail_section.lower()
+    assert "meta-references" in guardrail_section.lower()
+    assert "We were just talking about X" in guardrail_section
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +292,7 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
                     "listeners": ["charlie", "alice"],  # alice already knew -> filtered out
                     "source": "testimony",
                     "common_knowledge": True,
+                    "relayed_summary": "The vault code is 4815.",
                     "believed_summary": None,
                 },
                 {
@@ -291,6 +300,7 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
                     "listeners": ["charlie"],
                     "source": "testimony",
                     "common_knowledge": True,
+                    "relayed_summary": "Hallucinated recap.",
                 },
             ]
         }
@@ -316,6 +326,10 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
     assert upd.source == "testimony"
     assert upd.scope == "group"
     assert set(upd.group_members) == {"alice", "bob", "charlie"}
+    assert upd.believed_payload == {
+        "summary": "The vault code is 4815.",
+        "deceptive": False,
+    }
 
     # Verify committed state
     vault_aw = engine.query_awareness("episode", "ep_vault", at_step=3)
@@ -433,3 +447,233 @@ def test_build_recap_overhearing_prompt_format() -> None:
     assert "ep_1 (Turn 2, missed by: charlie): Alice reveals the code." in prompt
     assert "Joining/Returning Participants: charlie" in prompt
     assert "Present Participants: alice, bob, charlie" in prompt
+    # Substantive-claim, relayed_summary, and bare-topic-callback guardrails
+    assert "specific substantive claim" in prompt.lower()
+    assert "bare topic callbacks" in prompt.lower()
+    assert "meta-references" in prompt.lower()
+    assert "sounds like a great plan" in prompt.lower()
+    assert '"relayed_summary"' in prompt
+
+    from canonarc.presets.conversational_helpers import _LINKER_SYSTEM_PROMPT
+
+    assert "substantive claim" in _LINKER_SYSTEM_PROMPT.lower()
+    assert "bare topic mention" in _LINKER_SYSTEM_PROMPT.lower()
+    assert "relayed_summary" in _LINKER_SYSTEM_PROMPT
+
+
+def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> None:
+    """Regression: testimony links with believed_payload=None must be dropped by default
+    so opaque/off-by-one join turns never leak raw missed turns verbatim."""
+    engine = CanonArcEngine(
+        ":memory:",
+        preset=ConversationalPreset(),
+        observability_policy=CoLocationObservabilityPolicy(),
+    )
+    engine.commit_step(
+        0,
+        StepDelta(
+            entities=[
+                EntityDelta(entity_id="room", canonical_name="Room", kind="location"),
+                EntityDelta(entity_id="away", canonical_name="Away", kind="location"),
+                EntityDelta(
+                    entity_id="sophia",
+                    canonical_name="Sophia",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="bethany",
+                    canonical_name="Bethany",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="amber",
+                    canonical_name="Amber",
+                    kind="character",
+                    state={"location_id": "away"},
+                ),
+            ]
+        ),
+    )
+    engine.commit_step(
+        20,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_20",
+                    step=20,
+                    predicate="statement",
+                    summary="Sophia: Yes, Settlers of Catan is also a big hit in my group of friends.",
+                    participants={"sophia": "speaker"},
+                )
+            ]
+        ),
+    )
+    # Presence segmentation places Amber's arrival 1 turn early on an opaque line
+    engine.commit_step(
+        21,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="amber",
+                    canonical_name="Amber",
+                    kind="character",
+                    state={"location_id": "room"},
+                )
+            ],
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_21",
+                    step=21,
+                    predicate="statement",
+                    summary="Bethany: Sounds like a great plan!",
+                    participants={"bethany": "speaker"},
+                )
+            ],
+        ),
+    )
+
+    # Even if the linker LLM mistakenly emits a testimony link with believed_summary=None
+    # and no relayed_summary, link_recap_or_overhearing must drop it by default.
+    bad_stub = _StubJsonClient(
+        {
+            "links": [
+                {
+                    "episode_id": "turn_20",
+                    "listeners": ["amber"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    "relayed_summary": None,
+                    "believed_summary": None,
+                }
+            ]
+        }
+    )
+    updates = link_recap_or_overhearing(
+        engine,
+        21,
+        "Bethany: Sounds like a great plan!",
+        bad_stub,
+        apply=True,
+    )
+    assert updates == []
+
+    # Amber must NOT receive turn_20 (Settlers of Catan) in her POV context
+    ctx_amber = engine.retrieve_context(22, text="Settlers of Catan", pov_entity_ids=["amber"])
+    assert all(ep.episode_id != "turn_20" for ep in ctx_amber.episodes)
+    assert "Settlers of Catan" not in engine.format_context(ctx_amber)
+
+
+def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_pov() -> None:
+    """Regression: on a multi-sentence missed turn, partial recap via relayed_summary must
+    expose ONLY the recapped claim to both first-order POV and nested ToM chains."""
+    engine = CanonArcEngine(
+        ":memory:",
+        preset=ConversationalPreset(),
+        observability_policy=CoLocationObservabilityPolicy(),
+    )
+    engine.commit_step(
+        0,
+        StepDelta(
+            entities=[
+                EntityDelta(entity_id="room", canonical_name="Room", kind="location"),
+                EntityDelta(entity_id="away", canonical_name="Away", kind="location"),
+                EntityDelta(
+                    entity_id="marvin",
+                    canonical_name="Marvin",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="kira",
+                    canonical_name="Kira",
+                    kind="character",
+                    state={"location_id": "room"},
+                ),
+                EntityDelta(
+                    entity_id="natasha",
+                    canonical_name="Natasha",
+                    kind="character",
+                    state={"location_id": "away"},
+                ),
+            ]
+        ),
+    )
+    engine.commit_step(
+        4,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_4",
+                    step=4,
+                    predicate="statement",
+                    summary="Marvin: That's a great improvement, Kira. My personal goal was to run a 10K.",
+                    participants={"marvin": "speaker"},
+                )
+            ]
+        ),
+    )
+    engine.commit_step(
+        12,
+        StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="natasha",
+                    canonical_name="Natasha",
+                    kind="character",
+                    state={"location_id": "room"},
+                )
+            ],
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_12",
+                    step=12,
+                    predicate="recap",
+                    summary="Marvin: Welcome Natasha! I was just saying my personal goal was to run a 10K.",
+                    participants={"marvin": "speaker"},
+                )
+            ],
+        ),
+    )
+
+    stub = _StubJsonClient(
+        {
+            "links": [
+                {
+                    "episode_id": "turn_4",
+                    "listeners": ["natasha"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    "relayed_summary": "Marvin's personal goal was to run a 10K.",
+                    "believed_summary": None,
+                }
+            ]
+        }
+    )
+    updates = link_recap_or_overhearing(
+        engine,
+        12,
+        "Marvin: Welcome Natasha! I was just saying my personal goal was to run a 10K.",
+        stub,
+        apply=True,
+    )
+    assert len(updates) == 1
+    assert updates[0].believed_payload == {
+        "summary": "Marvin's personal goal was to run a 10K.",
+        "deceptive": False,
+    }
+
+    # Natasha's first-order POV sees Marvin's goal, NOT Kira's improvement
+    ctx_natasha = engine.retrieve_context(13, pov_entity_ids=["natasha"], top_k_episodes=10)
+    rendered_natasha = engine.format_context(ctx_natasha)
+    assert "run a 10K" in rendered_natasha
+    assert "Kira" not in rendered_natasha
+    assert "improvement" not in rendered_natasha
+
+    # Nested ToM chain [marvin, natasha] ("what Marvin knows Natasha knows") also must not leak Kira
+    ctx_nested = engine.retrieve_context(13, pov_chain=["marvin", "natasha"], top_k_episodes=10)
+    rendered_nested = engine.format_context(ctx_nested)
+    assert "run a 10K" in rendered_nested
+    assert "Kira" not in rendered_nested
+    assert "improvement" not in rendered_nested
