@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import EpisodeRecord, EpistemicUpdate, VoiceExemplar
+from ..models import EpisodeRecord, EpistemicUpdate, VoiceExemplar, is_deceptive_payload
 from .epistemics import canonical_observer_chain
 from .schema import (
     LINEAGE_CTE_SQL,
@@ -185,8 +185,11 @@ class _EpisodeStoreMixin:
         )
         known: set[str] = set()
         for ep_id, beliefs in beliefs_by_ep.items():
-            # Exclude deceived/overridden beliefs from true provenance knowledge
-            non_deceived = [b for b in beliefs if b.get("believed_payload") is None]
+            # Exclude deceived/overridden beliefs from true provenance knowledge,
+            # while allowing non-deceptive relayed testimony summaries.
+            non_deceived = [
+                b for b in beliefs if not is_deceptive_payload(b.get("believed_payload"))
+            ]
             if eff_mode == "all":
                 if len(non_deceived) == len(chains):
                     known.add(ep_id)
