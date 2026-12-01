@@ -113,6 +113,8 @@ def test_narrative_tom_preset_defaults_and_instructions() -> None:
     instructions = preset.extraction_instructions()
     assert "private_state" in instructions
     assert "facade" in instructions
+    assert "concrete textual evidence of unexpressed thoughts, contradiction, or deception" in instructions
+    assert "Do NOT invent hidden insincerity or motives for sincere/neutral statements." in instructions
     assert "multiple episodes" in instructions.lower()
     assert "target_type='entity'" in instructions
     assert "target_type='episode'" in instructions
@@ -258,7 +260,8 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         omni_ctx = engine.retrieve_context(5, text="Alice and Bob in the kitchen.", top_k_episodes=10)
         omni_text = engine.format_context(omni_ctx)
         assert "### Narrative Context (Step 5)" in omni_text
-        assert "[private: true_feeling=disappointed, insincere=True]" in omni_text
+        assert "[inferred private: true_feeling=disappointed, insincere=True]" in omni_text
+        assert "[private:" not in omni_text
         assert "[facade]" in omni_text
         assert "Alice admitted to Carol that the soup was far too salty." in omni_text
         # Both episodes from step 2 are present in chronological order
@@ -274,12 +277,13 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
             top_k_episodes=10,
         )
         bob_text = engine.format_context(bob_ctx)
+        assert "[inferred private:" not in bob_text
         assert "[private:" not in bob_text
         assert "reported at Step 4 (secondhand)" in bob_text
         assert "Alice thought the soup needed less salt." in bob_text
         assert "far too salty" not in bob_text
 
-        # 3. Alice's 1st-order POV at step 5: sees her own private_state
+        # 3. Alice's 1st-order POV at step 5: sees her own private_state (hedged as inferred)
         alice_ctx = engine.retrieve_context(
             5,
             text="Alice and Bob in the kitchen.",
@@ -287,7 +291,7 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
             top_k_episodes=10,
         )
         alice_text = engine.format_context(alice_ctx)
-        assert "[private: true_feeling=disappointed, insincere=True]" in alice_text
+        assert "[inferred private: true_feeling=disappointed, insincere=True]" in alice_text
 
         # 4. 2nd-order POV (Alice's model of Bob) at step 4 (after steps 1-3 committed):
         #    nested POV banner + co-presence + gap for step 3
@@ -302,6 +306,7 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         assert "Perspective: What Alice knows about Bob's knowledge" in nested_text
         assert "Co-presence: Alice and Bob were co-present and directly witnessed" in nested_text
         assert "[Step 3: 1 event occurred while absent/unobserved]" in nested_text
+        assert "[inferred private:" not in nested_text
         assert "[private:" not in nested_text
 
 
