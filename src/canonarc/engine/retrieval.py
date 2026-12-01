@@ -22,6 +22,7 @@ from ..models import (
 from ..presets import SchemaPolicy
 from ..store.protocols import fetch_active_graph_state
 from .epistemics import (
+    collect_omniscient_beliefs,
     project_scene_for_pov,
     query_awareness,
     resolve_epistemic_disguises,
@@ -663,6 +664,8 @@ def _build_entity_names_map(
     for ep in episodes:
         referenced_ids.update(ep.participants.keys())
         referenced_ids.update(ep.witnesses)
+        if ep.location_id:
+            referenced_ids.add(ep.location_id)
     for missing_id in sorted(referenced_ids - entity_names.keys()):
         if missing_id.startswith("masked:"):
             continue
@@ -895,6 +898,14 @@ def retrieve_context_impl(
                 epistemic_default=eff_default,
             )
 
+    epistemic_beliefs: list[ResolvedBelief] = []
+    if not has_pov and callable(getattr(engine.store, "list_epistemic_observer_chains", None)):
+        epistemic_beliefs = collect_omniscient_beliefs(
+            engine.store,
+            tl,
+            cutoff_step,
+        )
+
     episode_gaps: list[EpisodeGap] = []
     if include_epistemic_gaps and has_pov and has_episodes:
         episode_gaps = _compute_episode_gaps(
@@ -914,6 +925,24 @@ def retrieve_context_impl(
         awareness_entity_ids.extend(report.forgotten)
         awareness_entity_ids.extend(report.suppressed)
 
+    belief_entity_ids: list[str] = []
+    for belief in epistemic_beliefs:
+        belief_entity_ids.extend(belief.observer_chain)
+        if belief.target_type == "entity":
+            belief_entity_ids.append(belief.target_key)
+        elif belief.target_type == "edge" and "->" in belief.target_key:
+            left, dst = belief.target_key.split("->", 1)
+            src = left.split(":", 1)[0]
+            if src:
+                belief_entity_ids.append(src)
+            if dst:
+                belief_entity_ids.append(dst)
+        for val_dict in (belief.believed_value, belief.ground_truth_value):
+            if isinstance(val_dict, dict):
+                for k, v in val_dict.items():
+                    if isinstance(v, str) and v and (k == "location_id" or k.endswith("_id")):
+                        belief_entity_ids.append(v)
+
     entity_names = _build_entity_names_map(
         engine,
         timeline_id=tl,
@@ -929,6 +958,7 @@ def retrieve_context_impl(
             *clean_pov_entity_ids,
             *(prov.informed_by for prov in episode_provenance.values() if prov.informed_by),
             *awareness_entity_ids,
+            *belief_entity_ids,
         ],
     )
 
@@ -952,5 +982,6 @@ def retrieve_context_impl(
         common_knowledge_episode_ids=common_knowledge_episode_ids,
         episode_provenance=episode_provenance,
         episode_awareness=episode_awareness,
+        epistemic_beliefs=epistemic_beliefs,
         entity_names=entity_names,
     )

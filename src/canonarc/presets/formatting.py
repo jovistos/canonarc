@@ -206,13 +206,15 @@ def _format_epistemic_episode_timeline(
             show_awareness=show_awareness,
             show_ignorant=show_ignorant,
             scene_char_ids=scene_char_ids,
+            id_labels=ctx.entity_names,
         )
         co_present_str = (
             " | co-present"
             if (has_nested_pov and ep.episode_id in eff_direct_ck_ids)
             else ""
         )
-        loc_str = f" @ {ep.location_id}" if ep.location_id else ""
+        loc_label = ctx.entity_names.get(ep.location_id, ep.location_id) if ep.location_id else ""
+        loc_str = f" @ {loc_label}" if loc_label else ""
         return (
             f"- [{step_label} {ep.step} | {ep.predicate}{loc_str}"
             f"{awareness_str}{co_present_str}] {ep.summary}"
@@ -241,6 +243,82 @@ def _format_epistemic_episode_timeline(
         timeline_items.sort(key=lambda item: (item[0], item[1]))
         return [line for _, _, line in timeline_items]
     return [_format_episode_line(ep) for ep in ordered_episodes]
+
+
+def _format_epistemic_beliefs(
+    ctx: StepContext,
+    *,
+    step_label: str = "Step",
+) -> list[str]:
+    """Formats omniscient divergent 1st-order beliefs and active higher-order beliefs.
+
+    Returns an empty list when a POV filter is active (preventing omniscient leakage
+    into POV-scoped prompts) or when ``ctx.epistemic_beliefs`` is empty.
+    """
+    if ctx.pov_entity_ids or ctx.pov_chain or not ctx.epistemic_beliefs:
+        return []
+
+    names = ctx.entity_names
+    ep_steps = {ep.episode_id: ep.step for ep in ctx.episodes}
+
+    def _label(eid: str) -> str:
+        return names.get(eid, eid)
+
+    def _format_val(k: str, v: Any) -> str:
+        if isinstance(v, str) and (k == "location_id" or k.endswith("_id") or v in names):
+            return names.get(v, v)
+        return str(v)
+
+    def _format_dict(d: Mapping[str, Any]) -> str:
+        return ", ".join(f"{k}={_format_val(k, v)}" for k, v in d.items() if v is not None)
+
+    lines: list[str] = []
+    for b in ctx.epistemic_beliefs:
+        observer_prefix = " believes ".join(_label(eid) for eid in b.observer_chain) + " believes"
+        truth_tag = f" [{b.truth_status}]" if b.truth_status in ("false", "stale", "deceived") else ""
+
+        if b.target_type == "episode":
+            ep_ref = (
+                f"[{step_label} {ep_steps[b.target_key]}]"
+                if b.target_key in ep_steps
+                else b.target_key
+            )
+            if isinstance(b.believed_value, str):
+                summary = b.believed_value
+            elif isinstance(b.believed_value, dict):
+                summary = str(b.believed_value.get("summary", b.believed_value))
+            else:
+                summary = str(b.believed_value)
+            lines.append(f'- {observer_prefix} {ep_ref}: "{summary}"{truth_tag}')
+            continue
+
+        if b.target_type == "edge" and "->" in b.target_key and ":" in b.target_key:
+            left, dst = b.target_key.split("->", 1)
+            src, rel = left.split(":", 1)
+            target_label = f"{_label(src)} → {_label(dst)} [{rel}]"
+        else:
+            target_label = _label(b.target_key)
+
+        if isinstance(b.believed_value, dict) and b.believed_value:
+            val_str = _format_dict(b.believed_value)
+            actual_str = ""
+            if b.belief_order == 1 and isinstance(b.ground_truth_value, dict):
+                diff = {
+                    k: b.ground_truth_value.get(k)
+                    for k in b.believed_value
+                    if b.ground_truth_value.get(k) != b.believed_value[k]
+                }
+                if diff:
+                    actual_parts = ", ".join(
+                        f"{k}={_format_val(k, v) if v is not None else 'none'}"
+                        for k, v in diff.items()
+                    )
+                    actual_str = f" (actual: {actual_parts})"
+            lines.append(f"- {observer_prefix} {target_label}: {val_str}{actual_str}{truth_tag}")
+        else:
+            lines.append(f"- {observer_prefix} {target_label}: {b.believed_value}{truth_tag}")
+
+    return lines
 
 
 def _cap_voice_exemplars_per_speaker(

@@ -4,6 +4,7 @@ from ..models import StepContext
 from .formatting import (
     EpisodeOrdering,
     _direct_common_knowledge_episode_ids,
+    _format_epistemic_beliefs,
     _format_epistemic_episode_timeline,
     _format_nested_pov_banner,
     _validate_episode_ordering,
@@ -91,6 +92,11 @@ class ConversationalPreset:
                 lines.append(
                     f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
                 )
+
+        belief_lines = _format_epistemic_beliefs(ctx, step_label="Turn")
+        if belief_lines:
+            lines.append("\n#### Character Beliefs & Misconceptions:")
+            lines.extend(belief_lines)
 
         show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
         if ctx.episodes or show_gaps:
