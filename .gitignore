@@ -42,3 +42,15 @@ Thumbs.db
 *~
 .idea/
 .vscode/
+
+# Local scratch and transient tooling artifacts
+*.orig
+*.rej
+*.bak
+*.tmp
+*.temp
+.dmypy.json
+.hypothesis/
+.tox/
+.nox/
+pip-wheel-metadata/
