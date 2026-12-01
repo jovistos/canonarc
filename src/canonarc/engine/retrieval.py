@@ -15,6 +15,7 @@ from ..models import (
     ResolvedBelief,
     ResolvedMention,
     StepContext,
+    TargetAwarenessReport,
     VoiceExemplar,
     extract_episode_override_summary,
 )
@@ -22,6 +23,7 @@ from ..presets import SchemaPolicy
 from ..store.protocols import fetch_active_graph_state
 from .epistemics import (
     project_scene_for_pov,
+    query_awareness,
     resolve_epistemic_disguises,
     resolve_pov,
     resolve_speaker_voice_targets,
@@ -877,6 +879,22 @@ def retrieve_context_impl(
         top_k_episodes=eff_top_k_episodes,
     )
 
+    episode_awareness: dict[str, TargetAwarenessReport] = {}
+    if not has_pov and episodes and callable(getattr(engine.store, "get_target_observers", None)):
+        candidate_observers = [
+            e.entity_id for e in active_entities if e.kind in ("character", "agent")
+        ]
+        for ep in episodes:
+            episode_awareness[ep.episode_id] = query_awareness(
+                engine.store,
+                tl,
+                cutoff_step,
+                "episode",
+                ep.episode_id,
+                candidate_observers=candidate_observers,
+                epistemic_default=eff_default,
+            )
+
     episode_gaps: list[EpisodeGap] = []
     if include_epistemic_gaps and has_pov and has_episodes:
         episode_gaps = _compute_episode_gaps(
@@ -888,6 +906,13 @@ def retrieve_context_impl(
             observer_chains=observer_chains,
             pov_mode=eff_pov_mode,
         )
+
+    awareness_entity_ids: list[str] = []
+    for report in episode_awareness.values():
+        awareness_entity_ids.extend(report.aware)
+        awareness_entity_ids.extend(report.deceived)
+        awareness_entity_ids.extend(report.forgotten)
+        awareness_entity_ids.extend(report.suppressed)
 
     entity_names = _build_entity_names_map(
         engine,
@@ -903,6 +928,7 @@ def retrieve_context_impl(
             *clean_pov_chain,
             *clean_pov_entity_ids,
             *(prov.informed_by for prov in episode_provenance.values() if prov.informed_by),
+            *awareness_entity_ids,
         ],
     )
 
@@ -925,5 +951,6 @@ def retrieve_context_impl(
         pov_mode=eff_pov_mode,
         common_knowledge_episode_ids=common_knowledge_episode_ids,
         episode_provenance=episode_provenance,
+        episode_awareness=episode_awareness,
         entity_names=entity_names,
     )
