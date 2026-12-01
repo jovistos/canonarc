@@ -19,7 +19,6 @@ from ..models import (
     TargetType,
     TruthStatus,
     extract_episode_override_summary,
-    is_deceptive_payload,
 )
 from ..presets import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 from ..store.graph import _GraphStoreMixin
@@ -101,27 +100,45 @@ def resolve_speaker_voice_targets(
 
 def _derive_truth_status(
     *,
+    target_type: TargetType,
     believed_value: dict[str, Any] | str,
     ground_truth_value: dict[str, Any] | str | None,
     has_payload_override: bool,
     has_watermarked_rev: bool,
     source: EpistemicSource,
-    is_deceptive: bool = True,
+    is_deceptive: bool = False,
 ) -> TruthStatus:
-    """Deterministically derives truth_status from believed_value vs. ground truth."""
+    """Deterministically derives truth_status from believed_value vs. ground truth.
+
+    - ``is_deceptive=True`` overrides yield ``"deceived"`` (when ``source == "testimony"``)
+      or ``"false"`` unless ``believed_value == ground_truth_value``.
+    - ``is_deceptive=False`` on ``target_type == "episode"`` with a payload override
+      represents a truthful partial/relayed summary (``"aligned"`` when ground truth exists,
+      ``"unknown"`` otherwise).
+    - ``is_deceptive=False`` on graph targets (``entity`` / ``edge`` / ``alias``) with a
+      payload override compares ``believed_value`` against ``ground_truth_value``: matching
+      values are ``"aligned"``, while diverging values are ``"stale"`` if anchored to a
+      watermarked revision or ``"false"`` otherwise.
+    """
     if ground_truth_value is None:
         if has_payload_override:
-            if not is_deceptive:
+            if is_deceptive:
+                return "deceived" if source == "testimony" else "false"
+            if target_type == "episode":
                 return "unknown"
-            return "deceived" if source == "testimony" else "false"
+            return "stale" if has_watermarked_rev else "false"
         if has_watermarked_rev:
             return "stale"
         return "unknown"
 
     if has_payload_override:
-        if not is_deceptive or believed_value == ground_truth_value:
+        if believed_value == ground_truth_value:
             return "aligned"
-        return "deceived" if source == "testimony" else "false"
+        if is_deceptive:
+            return "deceived" if source == "testimony" else "false"
+        if target_type == "episode":
+            return "aligned"
+        return "stale" if has_watermarked_rev else "false"
 
     if believed_value != ground_truth_value:
         return "stale"
@@ -251,11 +268,13 @@ def resolve_pov(
 
         source: EpistemicSource = row["source"]
         truth = _derive_truth_status(
+            target_type=ttype,
             believed_value=believed_val,
             ground_truth_value=gt_val,
             has_payload_override=has_override,
             has_watermarked_rev=has_wm,
             source=source,
+            is_deceptive=bool(row.get("is_deceptive", False)),
         )
         scope: EpistemicScope = row["scope"]
         status: EpistemicStatus = row["status"]
@@ -288,26 +307,24 @@ def resolve_pov(
         seen_targets.add(("episode", tkey))
         gt_val = gt_values.get(("episode", tkey))
         believed_payload = b["believed_payload"]
-        override_summary, override_deceptive = extract_episode_override_summary(
+        override_summary = extract_episode_override_summary(
             believed_payload, b.get("metadata")
         )
         has_override = believed_payload is not None or override_summary is not None
+        is_deceptive_override = bool(b.get("is_deceptive", False))
 
         if override_summary is not None:
             believed_val = override_summary
-            is_deceptive_override = override_deceptive
         elif believed_payload is not None:
             believed_val = dict(believed_payload)
-            is_deceptive_override = is_deceptive_payload(believed_payload)
         elif gt_val is not None:
             believed_val = gt_val
-            is_deceptive_override = False
         else:
             believed_val = ""
-            is_deceptive_override = False
 
         source = b["source"]
         truth = _derive_truth_status(
+            target_type="episode",
             believed_value=believed_val,
             ground_truth_value=gt_val,
             has_payload_override=has_override,

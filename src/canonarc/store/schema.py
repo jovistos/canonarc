@@ -6,7 +6,7 @@ from typing import Any
 
 from ..models import EpisodeRecord
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 TIMELINE_OWNED_TABLES: tuple[str, ...] = (
     "graph_revisions",
@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS epistemic_states (
     representation     TEXT NOT NULL DEFAULT 'explicit',     -- 'explicit' | 'implicit'
     as_of_step         INTEGER,                              -- watermark into ground-truth history
     believed_payload   TEXT,                                 -- optional JSON override
+    is_deceptive       INTEGER NOT NULL DEFAULT 0,           -- 1 if deceptive/false cover story override
     believed_embedding BLOB NOT NULL DEFAULT X'',            -- zero-leak embedding for overridden episodes
     metadata           TEXT NOT NULL DEFAULT '{}'
 );

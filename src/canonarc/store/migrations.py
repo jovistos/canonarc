@@ -12,6 +12,18 @@ from .epistemics import canonical_observer_chain, parse_observer_chain
 from .schema import LINEAGE_CTE_SQL, _pack_episode_metadata
 
 
+def run_schema_migrations(conn: sqlite3.Connection) -> None:
+    """Applies idempotent SQLite schema migrations to bring older databases up to SCHEMA_VERSION."""
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(epistemic_states)").fetchall()
+    }
+    if "is_deceptive" not in cols:
+        conn.execute(
+            "ALTER TABLE epistemic_states ADD COLUMN is_deceptive INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 def _remap_target_key(target_type: str, target_key: str, dup_id: str, canon_id: str) -> str | None:
     """Remaps duplicate_id inside an epistemic target_key; returns None if an edge collapses to a self-loop."""
     if target_type == "entity":
@@ -199,7 +211,7 @@ class _MigrationStoreMixin:
             + """
         SELECT es.id, es.timeline_id, es.step, es.scope, es.observer_chain, es.belief_order,
                es.target_type, es.target_key, es.status, es.source, es.representation,
-               es.as_of_step, es.believed_payload, es.believed_embedding, es.metadata
+               es.as_of_step, es.believed_payload, es.is_deceptive, es.believed_embedding, es.metadata
         FROM epistemic_states es
         JOIN lineage l
           ON es.timeline_id = l.timeline_id
@@ -278,6 +290,7 @@ class _MigrationStoreMixin:
                     representation=row["representation"],
                     as_of_step=row["as_of_step"],
                     believed_payload=payload,
+                    is_deceptive=bool(row["is_deceptive"]),
                     metadata=meta,
                 )
                 epistemic_rewrites.append((upd, bytes(row["believed_embedding"]) if row["believed_embedding"] else b""))

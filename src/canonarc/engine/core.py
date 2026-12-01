@@ -723,6 +723,7 @@ class CanonArcEngine:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
         timeline_id: str | None = None,
     ) -> list[int]:
@@ -737,6 +738,7 @@ class CanonArcEngine:
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
             metadata=dict(metadata) if metadata else {},
         )
         return self.record_epistemics(step, [upd], timeline_id=timeline_id)
@@ -754,6 +756,7 @@ class CanonArcEngine:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
         timeline_id: str | None = None,
     ) -> list[int]:
@@ -768,6 +771,7 @@ class CanonArcEngine:
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
             metadata=dict(metadata) if metadata else {},
         )
         return self.record_epistemics(step, [upd], timeline_id=timeline_id)
@@ -785,6 +789,7 @@ class CanonArcEngine:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
         timeline_id: str | None = None,
     ) -> list[int]:
@@ -833,6 +838,7 @@ class CanonArcEngine:
                             representation=representation,
                             as_of_step=as_of_step,
                             believed_payload=believed_payload,
+                            is_deceptive=is_deceptive,
                             metadata=dict(meta_copy),
                         )
                     )
@@ -849,6 +855,7 @@ class CanonArcEngine:
                             representation=representation,
                             as_of_step=as_of_step,
                             believed_payload=believed_payload,
+                            is_deceptive=is_deceptive,
                             metadata=dict(meta_copy),
                         )
                     )
@@ -866,6 +873,7 @@ class CanonArcEngine:
                             representation=representation,
                             as_of_step=as_of_step,
                             believed_payload=believed_payload,
+                            is_deceptive=is_deceptive,
                             metadata=dict(meta_copy),
                         )
                     )

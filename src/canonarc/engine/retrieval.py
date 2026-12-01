@@ -371,9 +371,10 @@ def _extract_episode_provenance(
 
         classified: list[tuple[dict[str, Any], str | None, bool, EpistemicSource, int]] = []
         for b in beliefs:
-            ov_summary, ov_deceptive = extract_episode_override_summary(
+            ov_summary = extract_episode_override_summary(
                 b.get("believed_payload"), b.get("metadata")
             )
+            ov_deceptive = bool(b.get("is_deceptive", False))
             src: EpistemicSource = b.get("source") or "perception"
             fstep = int(b.get("step", ep.step))
             classified.append((b, ov_summary, ov_deceptive, src, fstep))

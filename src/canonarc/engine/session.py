@@ -252,6 +252,7 @@ class TimelineSession:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> list[int]:
         return self.engine.record_belief(
@@ -264,6 +265,7 @@ class TimelineSession:
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
             metadata=metadata,
             timeline_id=self.timeline_id,
         )
@@ -281,6 +283,7 @@ class TimelineSession:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> list[int]:
         return self.engine.record_common_knowledge(
@@ -294,6 +297,7 @@ class TimelineSession:
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
             metadata=metadata,
             timeline_id=self.timeline_id,
         )
@@ -311,6 +315,7 @@ class TimelineSession:
         representation: EpistemicRepresentation = "explicit",
         as_of_step: int | None = None,
         believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> list[int]:
         return self.engine.propagate_episode_awareness(
@@ -324,6 +329,7 @@ class TimelineSession:
             representation=representation,
             as_of_step=as_of_step,
             believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
             metadata=metadata,
             timeline_id=self.timeline_id,
         )

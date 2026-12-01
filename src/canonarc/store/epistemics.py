@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import EpistemicUpdate, TargetType, is_deceptive_payload
+from ..models import EpistemicUpdate, TargetType
 from .schema import LINEAGE_CTE_SQL, _bind_in_clause
 
 
@@ -62,9 +62,9 @@ class _EpistemicStoreMixin:
                 INSERT INTO epistemic_states (
                     timeline_id, step, scope, observer_chain, belief_order,
                     target_type, target_key, status, source, representation,
-                    as_of_step, believed_payload, believed_embedding, metadata
+                    as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timeline_id,
@@ -79,6 +79,7 @@ class _EpistemicStoreMixin:
                     upd.representation,
                     upd.as_of_step,
                     payload_json,
+                    1 if upd.is_deceptive else 0,
                     emb_bytes,
                     meta_json,
                 ),
@@ -160,6 +161,7 @@ class _EpistemicStoreMixin:
                 es.representation,
                 es.as_of_step,
                 es.believed_payload,
+                es.is_deceptive,
                 es.believed_embedding,
                 es.metadata,
                 l.depth,
@@ -206,6 +208,7 @@ class _EpistemicStoreMixin:
             "representation": row["representation"],
             "as_of_step": row["as_of_step"],
             "believed_payload": json.loads(raw_payload) if raw_payload is not None else None,
+            "is_deceptive": bool(row["is_deceptive"]),
             "believed_embedding": bytes(row["believed_embedding"]) if row["believed_embedding"] else b"",
             "metadata": json.loads(raw_meta) if raw_meta else {},
         }
@@ -239,7 +242,7 @@ class _EpistemicStoreMixin:
             + f"""
         SELECT id, timeline_id, step, scope, observer_chain, belief_order,
                target_type, target_key, status, source, representation,
-               as_of_step, believed_payload, believed_embedding, metadata
+               as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
         {from_clause}
         ORDER BY target_type ASC, target_key ASC;
         """
@@ -286,6 +289,7 @@ class _EpistemicStoreMixin:
                 b.representation,
                 b.as_of_step,
                 b.believed_payload,
+                b.is_deceptive,
                 b.metadata AS belief_metadata,
                 r.revision_id,
                 r.step AS rev_step,
@@ -350,6 +354,7 @@ class _EpistemicStoreMixin:
                         if r["believed_payload"] is not None
                         else None
                     ),
+                    "is_deceptive": bool(r["is_deceptive"]),
                     "metadata": json.loads(r["belief_metadata"]) if r["belief_metadata"] else {},
                     "rev_step": r["rev_step"],
                     "relation_type": r["relation_type"],
@@ -418,7 +423,7 @@ class _EpistemicStoreMixin:
             LINEAGE_CTE_SQL
             + """
         SELECT es.id, es.step, es.scope, es.observer_chain, es.belief_order,
-               es.status, es.believed_payload, l.depth
+               es.status, es.is_deceptive, l.depth
         FROM epistemic_states es
         JOIN lineage l
           ON es.timeline_id = l.timeline_id
@@ -459,17 +464,7 @@ class _EpistemicStoreMixin:
 
         for r in rows:
             status = str(r["status"])
-            raw_payload = r["believed_payload"]
-            if raw_payload is None:
-                has_deceptive_payload = False
-            else:
-                try:
-                    parsed_payload = json.loads(raw_payload)
-                except (TypeError, ValueError):
-                    parsed_payload = raw_payload
-                has_deceptive_payload = is_deceptive_payload(
-                    parsed_payload if isinstance(parsed_payload, Mapping) else {"raw": parsed_payload}
-                )
+            has_deceptive_payload = bool(r["is_deceptive"])
             scope = str(r["scope"])
             if scope == "public":
                 is_public = status == "active"

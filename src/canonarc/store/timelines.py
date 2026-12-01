@@ -229,7 +229,7 @@ class _TimelineStoreMixin:
                         meta = parsed_m
                 except (TypeError, ValueError):
                     pass
-            summary, _ = extract_episode_override_summary(payload, meta)
+            summary = extract_episode_override_summary(payload, meta)
             if summary:
                 results.append((int(row["id"]), summary))
         return results
@@ -582,6 +582,7 @@ class _TimelineStoreMixin:
             es.representation,
             es.as_of_step,
             es.believed_payload,
+            es.is_deceptive,
             es.believed_embedding,
             es.metadata,
             l.depth
@@ -930,9 +931,9 @@ class _TimelineStoreMixin:
                     INSERT INTO epistemic_states (
                         timeline_id, step, scope, observer_chain, belief_order,
                         target_type, target_key, status, source, representation,
-                        as_of_step, believed_payload, believed_embedding, metadata
+                        as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
                     )
-                    VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["step"],
@@ -946,6 +947,7 @@ class _TimelineStoreMixin:
                         row["representation"],
                         row["as_of_step"],
                         row["believed_payload"],
+                        row["is_deceptive"],
                         row["believed_embedding"],
                         row["metadata"],
                     ),

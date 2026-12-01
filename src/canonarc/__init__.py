@@ -132,7 +132,7 @@ from .models import (
     TruthStatus,
     VoiceExemplar,
     VoiceHarvestTrace,
-    is_deceptive_payload,
+    extract_episode_override_summary,
 )
 from .observability import (
     CoLocationObservabilityPolicy,
@@ -334,13 +334,13 @@ __all__ = [
     "detect_joining_participants",
     "embed_texts_batch",
     "export_bible",
+    "extract_episode_override_summary",
     "find_duplicate_candidates",
     "find_unobserved_episodes",
     "generate_inflections_batch",
     "get_embedder_info",
     "get_model_pricing_per_1m_usd",
     "infer_audit_export_format",
-    "is_deceptive_payload",
     "link_recap_or_overhearing",
     "load_dotenv",
     "mask_ignored_spans",
