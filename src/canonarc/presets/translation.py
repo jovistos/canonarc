@@ -423,5 +423,5 @@ class TranslationPreset:
             "and `story_time` on the `StepDelta` so present-day character moods and T–V registers are preserved.\n"
             "5. **Epistemic Transitions (`epistemic_updates`)**:\n"
             "   - Do NOT emit `source='perception'` updates (direct witnesses belong in `episode.witnesses`).\n"
-            "   - Use `source='testimony'` with an optional `believed_payload={'summary': '<cover story>'}` for lies, `source='testimony'` for truthful secondhand revelations, and `status='forgotten'` / `'suppressed'` for memory loss on an earlier episode."
+            "   - Use `source='testimony'` with `believed_payload={'summary': '<cover story>'}, is_deceptive=True` for lies, `source='testimony'` (optionally with `believed_payload={'summary': '<truthful recap>'}` and default `is_deceptive=False`) for truthful secondhand revelations, and `status='forgotten'` / `'suppressed'` for memory loss on an earlier episode."
         )
