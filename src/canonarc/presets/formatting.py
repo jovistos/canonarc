@@ -1,11 +1,69 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from ..models import EpisodeRecord, VoiceExemplar
+from ..models import EpisodeRecord, StepContext, VoiceExemplar
 
 EpisodeOrdering = Literal["score", "step"]
+
+
+def _scene_agent_ids(ctx: StepContext) -> set[str]:
+    """Returns unmasked character/agent entity IDs present in ``ctx.entities``."""
+    return {
+        e.entity_id
+        for e in ctx.entities
+        if e.kind in ("character", "agent") and not e.entity_id.startswith("masked:")
+    }
+
+
+def _format_episode_awareness_tags(
+    ctx: StepContext,
+    episode_id: str,
+    *,
+    show_awareness: bool,
+    show_ignorant: bool,
+    scene_char_ids: set[str] | frozenset[str] = frozenset(),
+    id_labels: Mapping[str, str] | None = None,
+) -> str:
+    """Formats resolved omniscient awareness metadata tags for an episode.
+
+    Returns an empty string when neither flag is enabled, when a POV filter is active
+    (preventing omniscient ground-truth leakage into POV-scoped prompts), or when no
+    resolved ``TargetAwarenessReport`` is attached for ``episode_id``.
+    """
+    if not show_awareness and not show_ignorant:
+        return ""
+    if ctx.pov_entity_ids or ctx.pov_chain:
+        return ""
+    report = ctx.episode_awareness.get(episode_id)
+    if report is None:
+        return ""
+
+    def _fmt(ids: Sequence[str]) -> str:
+        if id_labels is None:
+            return ", ".join(ids)
+        return ", ".join(id_labels.get(eid, eid) for eid in ids)
+
+    parts: list[str] = []
+    if show_awareness:
+        if report.is_public:
+            parts.append("public")
+        elif report.aware:
+            parts.append(f"known to: {_fmt(report.aware)}")
+        if report.deceived:
+            parts.append(f"deceived: {_fmt(report.deceived)}")
+        if report.forgotten:
+            parts.append(f"forgotten: {_fmt(report.forgotten)}")
+        if report.suppressed:
+            parts.append(f"suppressed: {_fmt(report.suppressed)}")
+
+    if show_ignorant and scene_char_ids:
+        ignorant_in_scene = sorted(set(report.ignorant) & set(scene_char_ids))
+        if ignorant_in_scene:
+            parts.append(f"ignorant: {_fmt(ignorant_in_scene)}")
+
+    return (" | " + " | ".join(parts)) if parts else ""
 
 
 def _order_episodes(

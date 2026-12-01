@@ -271,7 +271,7 @@ def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
 
 
 def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> None:
-    preset = ConversationalPreset(show_witnesses=False, show_ignorant=False)
+    preset = ConversationalPreset(show_awareness=False, show_ignorant=False)
     engine = _seed_dialogue_engine(preset=preset)
 
     # Step 2: Alice and Bob co-witness ep_shared (group common knowledge).
@@ -345,7 +345,7 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
     rendered = preset.format_prompt_context(ctx)
     assert "Perspective: What Alice knows about Bob's knowledge" in rendered
     assert "Co-presence: Alice and Bob were co-present and directly heard the turns marked `co-present` together." in rendered
-    assert "known to:" not in rendered  # show_witnesses=False still respected
+    assert "known to:" not in rendered  # show_awareness=False still respected
 
     # ep_shared has | co-present, ep_private does not.
     shared_line = next(line for line in rendered.splitlines() if "dinner is at 8pm" in line)
@@ -355,7 +355,7 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
 
 
 def test_nested_pov_all_co_present_header_and_third_order_chain() -> None:
-    preset = ConversationalPreset(show_witnesses=False)
+    preset = ConversationalPreset(show_awareness=False)
     engine = _seed_dialogue_engine(preset=preset)
 
     engine.commit_step(

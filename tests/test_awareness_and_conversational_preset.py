@@ -268,23 +268,45 @@ def _sample_step_context() -> StepContext:
                 location_id="room",
             ),
         ],
+        episode_awareness={
+            "ep_4": TargetAwarenessReport(
+                timeline_id="main",
+                step=4,
+                target_type="episode",
+                target_key="ep_4",
+                aware=["alice", "bob"],
+                ignorant=["charlie"],
+            ),
+            "ep_2": TargetAwarenessReport(
+                timeline_id="main",
+                step=4,
+                target_type="episode",
+                target_key="ep_2",
+                aware=["alice", "bob"],
+                ignorant=["charlie"],
+            ),
+        },
     )
 
 
 def test_interactive_fiction_preset_formatting_knobs() -> None:
     ctx = _sample_step_context()
 
-    # Default preserves backwards-compatible score ordering and witness/ignorant tags.
+    # Default uses score ordering, shows resolved awareness, and keeps ignorant opt-in (False).
     default_out = InteractiveFictionPreset().format_prompt_context(ctx)
     assert default_out.index("Fourth turn event.") < default_out.index("Second turn event.")
     assert "| known to: alice, bob" in default_out
-    assert "| ignorant: charlie" in default_out
+    assert "| ignorant:" not in default_out
 
-    # Chronological + epistemic-safe suppresses ignorant (and optionally witnesses).
+    # Opt-in show_ignorant=True emits ignorant tag scoped to scene characters.
+    with_ignorant = InteractiveFictionPreset(show_ignorant=True).format_prompt_context(ctx)
+    assert "| ignorant: charlie" in with_ignorant
+
+    # Chronological + epistemic-safe suppresses awareness and ignorant tags.
     safe_out = InteractiveFictionPreset(
         order_episodes_by="step",
         show_ignorant=False,
-        show_witnesses=False,
+        show_awareness=False,
     ).format_prompt_context(ctx)
     assert safe_out.index("Second turn event.") < safe_out.index("Fourth turn event.")
     assert "| ignorant:" not in safe_out
@@ -297,13 +319,17 @@ def test_interactive_fiction_preset_formatting_knobs() -> None:
 def test_simulation_and_translation_preset_formatting_knobs() -> None:
     ctx = _sample_step_context()
 
-    sim_out = SimulationPreset(order_episodes_by="step", show_witnesses=False).format_prompt_context(ctx)
-    assert sim_out.index("Second turn event.") < sim_out.index("Fourth turn event.")
-    assert "witnesses=" not in sim_out
+    sim_default = SimulationPreset(order_episodes_by="step").format_prompt_context(ctx)
+    assert sim_default.index("Second turn event.") < sim_default.index("Fourth turn event.")
+    assert "| known to: alice, bob" in sim_default
+    assert "| ignorant:" not in sim_default
+
+    sim_out = SimulationPreset(order_episodes_by="step", show_awareness=False).format_prompt_context(ctx)
+    assert "| known to:" not in sim_out
 
     tr_out = TranslationPreset(
         order_episodes_by="step",
-        show_witnesses=False,
+        show_awareness=False,
         show_ignorant=False,
     ).format_prompt_context(ctx)
     assert tr_out.index("Second turn event.") < tr_out.index("Fourth turn event.")
@@ -315,14 +341,14 @@ def test_conversational_preset_defaults_and_instructions() -> None:
     ctx = _sample_step_context()
     preset = ConversationalPreset(default_location_id="lounge", away_location_id="hallway")
 
-    # Defaults: chronological & epistemic-safe (no witness/ignorant tags).
+    # Defaults: chronological & epistemic-safe (no awareness/ignorant tags).
     out = preset.format_prompt_context(ctx)
     assert out.index("Second turn event.") < out.index("Fourth turn event.")
     assert "| known to:" not in out
     assert "| ignorant:" not in out
 
-    # Opt-in witness/ignorant display works when requested.
-    verbose_out = ConversationalPreset(show_witnesses=True, show_ignorant=True).format_prompt_context(ctx)
+    # Opt-in awareness/ignorant display works when requested.
+    verbose_out = ConversationalPreset(show_awareness=True, show_ignorant=True).format_prompt_context(ctx)
     assert "| known to: alice, bob" in verbose_out
     assert "| ignorant: charlie" in verbose_out
 
@@ -396,3 +422,190 @@ def test_colocation_policy_infers_episode_witnesses_without_explicit_location_id
     formatted = engine.format_context(ctx)
     assert "Alice says the launch date is moved to Monday." in formatted
     assert "| ignorant:" not in formatted
+
+
+# ---------------------------------------------------------------------------
+# 5. Resolved Epistemic Awareness in format_prompt_context & POV Guard
+# ---------------------------------------------------------------------------
+
+
+def test_format_prompt_context_uses_resolved_awareness_not_raw_witnesses() -> None:
+    engine = _seed_three_party_engine()
+
+    # Step 2: Alice and Bob witness ep_secret; Charlie and Dave are absent.
+    engine.commit_step(
+        2,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_secret",
+                    step=2,
+                    predicate="confrontation",
+                    summary="Alice reveals the vault key is hidden in the clock.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob"],
+                    location_id="room",
+                )
+            ]
+        ),
+    )
+
+    # Step 3: Charlie is briefed truthfully via testimony, Dave is fed a lie (deceived),
+    # and Bob's memory is wiped (forgotten). Raw ep.witnesses is still ["bob"]!
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[
+                EntityDelta(entity_id="charlie", state={"location_id": "room"}),
+                EntityDelta(entity_id="dave", state={"location_id": "room"}),
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["charlie"],
+                    target_type="episode",
+                    target_key="ep_secret",
+                    status="active",
+                    source="testimony",
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["dave"],
+                    target_type="episode",
+                    target_key="ep_secret",
+                    status="active",
+                    source="testimony",
+                    believed_payload={"summary": "The vault key was lost at sea."},
+                    is_deceptive=True,
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["bob"],
+                    target_type="episode",
+                    target_key="ep_secret",
+                    status="forgotten",
+                    source="memory",
+                ),
+            ],
+        ),
+    )
+
+    # Omniscient retrieval at step 4: awareness matches query_awareness(), NOT raw ep.witnesses.
+    ctx_omni = engine.retrieve_context(
+        step=4,
+        text="Alice, Bob, Charlie, and Dave discussed the vault key.",
+        mentions=["Alice", "Bob", "Charlie", "Dave"],
+    )
+    assert "ep_secret" in ctx_omni.episode_awareness
+    rep = ctx_omni.episode_awareness["ep_secret"]
+    assert rep == engine.query_awareness("episode", "ep_secret", at_step=3)
+    assert rep.aware == ["alice", "charlie"]
+    assert rep.deceived == ["dave"]
+    assert rep.forgotten == ["bob"]
+    assert rep.ignorant == []
+
+    # All 4 presets reflect resolved awareness (alice, charlie aware; dave deceived; bob forgotten).
+    for preset in (
+        InteractiveFictionPreset(show_awareness=True, show_ignorant=True),
+        ConversationalPreset(show_awareness=True, show_ignorant=True),
+        SimulationPreset(show_awareness=True, show_ignorant=True),
+    ):
+        rendered = preset.format_prompt_context(ctx_omni)
+        assert "| known to: alice, charlie" in rendered
+        assert "| deceived: dave" in rendered
+        assert "| forgotten: bob" in rendered
+        assert "| ignorant:" not in rendered
+
+    # TranslationPreset resolves human display names even for observers added via later testimony/deception.
+    tr_rendered = TranslationPreset(show_awareness=True, show_ignorant=True).format_prompt_context(ctx_omni)
+    assert "| known to: Alice, Charlie" in tr_rendered
+    assert "| deceived: Dave" in tr_rendered
+    assert "| forgotten: Bob" in tr_rendered
+
+    # Step 4: Public broadcast makes ep_secret public (while Dave remains deceived and Bob forgotten).
+    engine.commit_step(
+        4,
+        StepDelta(
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="public",
+                    target_type="episode",
+                    target_key="ep_secret",
+                    status="active",
+                    source="testimony",
+                )
+            ]
+        ),
+    )
+    ctx_pub = engine.retrieve_context(step=5, text="vault key", mentions=["Alice", "Charlie"])
+    pub_rendered = InteractiveFictionPreset().format_prompt_context(ctx_pub)
+    assert "| public" in pub_rendered
+    assert "| deceived: dave" in pub_rendered
+    assert "| forgotten: bob" in pub_rendered
+
+
+def test_pov_anti_metagaming_guard_blocks_omniscient_awareness() -> None:
+    engine = _seed_three_party_engine()
+
+    engine.commit_step(
+        2,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_secret",
+                    step=2,
+                    predicate="disclosure",
+                    summary="Alice tells Bob the secret code is 4815.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob"],
+                    location_id="room",
+                )
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["dave"],
+                    target_type="episode",
+                    target_key="ep_secret",
+                    status="active",
+                    source="testimony",
+                    believed_payload={"summary": "The code is 9999."},
+                    is_deceptive=True,
+                )
+            ],
+        ),
+    )
+
+    # 1. retrieve_context with POV never populates episode_awareness.
+    ctx_pov = engine.retrieve_context(step=3, text="secret code", pov_entity_ids=["alice"])
+    assert ctx_pov.episode_awareness == {}
+
+    ctx_chain = engine.retrieve_context(step=3, text="secret code", pov_chain=["alice", "bob"])
+    assert ctx_chain.episode_awareness == {}
+
+    # 2. Even if someone manually attaches episode_awareness to a POV StepContext,
+    #    no preset leaks omniscient awareness tags.
+    polluted_ctx = ctx_pov.model_copy(
+        update={
+            "episode_awareness": {
+                "ep_secret": TargetAwarenessReport(
+                    timeline_id="main",
+                    step=2,
+                    target_type="episode",
+                    target_key="ep_secret",
+                    aware=["alice", "bob"],
+                    deceived=["dave"],
+                    ignorant=["charlie"],
+                )
+            }
+        }
+    )
+    for preset in (
+        InteractiveFictionPreset(show_awareness=True, show_ignorant=True),
+        TranslationPreset(show_awareness=True, show_ignorant=True),
+        ConversationalPreset(show_awareness=True, show_ignorant=True),
+        SimulationPreset(show_awareness=True, show_ignorant=True),
+    ):
+        rendered = preset.format_prompt_context(polluted_ctx)
+        for forbidden in ("known to:", "deceived:", "forgotten:", "suppressed:", "ignorant:", "| public"):
+            assert forbidden not in rendered

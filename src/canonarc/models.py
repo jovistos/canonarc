@@ -574,6 +574,10 @@ class StepContext(BaseModel):
         default_factory=dict,
         description="Optional episode_id -> POV-relative epistemic provenance (direct witnessing vs. secondhand testimony)",
     )
+    episode_awareness: dict[str, TargetAwarenessReport] = Field(
+        default_factory=dict,
+        description="Optional episode_id -> resolved omniscient awareness report (populated only when no POV filter is active)",
+    )
     entity_names: dict[str, str] = Field(
         default_factory=dict,
         description="Optional entity_id -> canonical_name lookup for entities referenced in edges, episodes, or voice exemplars",
@@ -604,6 +608,8 @@ class StepContext(BaseModel):
             counts["episode_gaps"] = len(self.episode_gaps)
         if self.common_knowledge_episode_ids:
             counts["common_knowledge_episodes"] = len(self.common_knowledge_episode_ids)
+        if self.episode_awareness:
+            counts["episode_awareness"] = len(self.episode_awareness)
         return StepContextSummary(
             timeline_id=self.timeline_id,
             step=self.step,

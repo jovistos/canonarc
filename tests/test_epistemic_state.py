@@ -6,6 +6,7 @@ from canonarc import (
     EntityDelta,
     EntityRecord,
     EpisodeRecord,
+    InteractiveFictionPreset,
     StepDelta,
     TranslationPreset,
     VoiceExemplar,
@@ -326,7 +327,7 @@ def test_facade_vs_private_stance_voice_selection_and_irony_prompt():
     # Arthur does NOT see Mordred's private hostile stance edge when facade exists
     assert all(e.relation_type == "facade" for e in ctx_arthur.active_edges)
 
-    # Omniscient scene with Mordred & Percival shows dramatic irony ignorant tag only for co-present Percival
+    # Omniscient scene with Mordred & Percival shows dramatic irony ignorant tag only when opted in
     ctx_omni = engine.retrieve_context(
         step=20,
         text="Mordred greeted Percival in the hall.",
@@ -334,14 +335,16 @@ def test_facade_vs_private_stance_voice_selection_and_irony_prompt():
     )
     assert "char_arthur" not in {e.entity_id for e in ctx_omni.entities}
     assert "char_arthur" in {e.entity_id for e in ctx_omni.related_entities}
-    prompt = engine.format_context(ctx_omni)
-    assert "ignorant: char_percival" in prompt
+    prompt_default = engine.format_context(ctx_omni)
+    assert "ignorant:" not in prompt_default
+    prompt_with_ignorant = InteractiveFictionPreset(show_ignorant=True).format_prompt_context(ctx_omni)
+    assert "ignorant: char_percival" in prompt_with_ignorant
 
     # TranslationPreset also preserves epistemic boundaries (human names by default, IDs when enabled)
-    trans_prompt = TranslationPreset().format_prompt_context(ctx_omni)
+    trans_prompt = TranslationPreset(show_ignorant=True).format_prompt_context(ctx_omni)
     assert "ignorant: Percival" in trans_prompt
     assert "char_percival" not in trans_prompt
-    trans_prompt_with_ids = TranslationPreset(show_entity_ids=True).format_prompt_context(ctx_omni)
+    trans_prompt_with_ids = TranslationPreset(show_entity_ids=True, show_ignorant=True).format_prompt_context(ctx_omni)
     assert "ignorant: char_percival" in trans_prompt_with_ids
 
 

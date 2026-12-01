@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 from ..models import DirectedEdgeRecord, StepContext
-from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
+from .formatting import (
+    EpisodeOrdering,
+    _format_episode_awareness_tags,
+    _order_episodes,
+    _scene_agent_ids,
+    _validate_episode_ordering,
+)
 from .policy import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 
 
@@ -14,13 +20,13 @@ class InteractiveFictionPreset:
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "score",
-        show_witnesses: bool = True,
-        show_ignorant: bool = True,
+        show_awareness: bool = True,
+        show_ignorant: bool = False,
     ) -> None:
         self.policy: SchemaPolicy = policy or DEFAULT_SCHEMA_POLICY
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_witnesses: bool = show_witnesses
+        self.show_awareness: bool = show_awareness
         self.show_ignorant: bool = show_ignorant
 
     @staticmethod
@@ -90,26 +96,17 @@ class InteractiveFictionPreset:
 
         if ctx.episodes:
             lines.append("\n#### Episodic Memory (Relevant Past Events):")
-            scene_char_ids = {
-                e.entity_id
-                for e in ctx.entities
-                if e.kind == "character" and not e.entity_id.startswith("masked:")
-            }
+            scene_char_ids = _scene_agent_ids(ctx)
             for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
-                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                known_str = (
-                    f" | known to: {', '.join(known_ids)}"
-                    if (self.show_witnesses and known_ids)
-                    else ""
+                awareness_str = _format_episode_awareness_tags(
+                    ctx,
+                    ep.episode_id,
+                    show_awareness=self.show_awareness,
+                    show_ignorant=self.show_ignorant,
+                    scene_char_ids=scene_char_ids,
                 )
-                ignorant = (
-                    sorted(scene_char_ids - set(known_ids))
-                    if (self.show_ignorant and known_ids)
-                    else []
-                )
-                ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
                 loc_str = f" @ {ep.location_id}" if ep.location_id else ""
-                lines.append(f"- [Step {ep.step} | {ep.predicate}{loc_str}{known_str}{ignorant_str}] {ep.summary}")
+                lines.append(f"- [Step {ep.step} | {ep.predicate}{loc_str}{awareness_str}] {ep.summary}")
 
         if ctx.voice_exemplars:
             lines.append("\n#### Voice Bank (Historical Dialogue Anchors):")

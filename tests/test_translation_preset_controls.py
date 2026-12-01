@@ -12,6 +12,7 @@ from canonarc import (
     SchemaPolicy,
     StepContext,
     StepDelta,
+    TargetAwarenessReport,
     TranslationPreset,
     VoiceExemplar,
 )
@@ -80,6 +81,16 @@ def _sample_context() -> StepContext:
                 witnesses=["char_arthur", "char_merlin"],
             )
         ],
+        episode_awareness={
+            "ep_1": TargetAwarenessReport(
+                timeline_id="main",
+                step=4,
+                target_type="episode",
+                target_key="ep_1",
+                aware=["char_arthur", "char_merlin"],
+                ignorant=["char_percival"],
+            )
+        },
         voice_exemplars=[
             VoiceExemplar(
                 exemplar_id="v1",
@@ -116,7 +127,7 @@ def _sample_context() -> StepContext:
 
 def test_translation_preset_hides_ids_and_includes_kind_and_notes_by_default() -> None:
     ctx = _sample_context()
-    preset = TranslationPreset(include_background_edges=True)
+    preset = TranslationPreset(include_background_edges=True, show_ignorant=True)
     rendered = preset.format_prompt_context(ctx)
 
     # No internal IDs leak anywhere in the translator prompt
@@ -141,7 +152,7 @@ def test_translation_preset_hides_ids_and_includes_kind_and_notes_by_default() -
 
 def test_translation_preset_show_entity_ids_true_preserves_legacy_ids() -> None:
     ctx = _sample_context()
-    preset = TranslationPreset(show_entity_ids=True, include_kind=False, extra_attributes=())
+    preset = TranslationPreset(show_entity_ids=True, include_kind=False, extra_attributes=(), show_ignorant=True)
     rendered = preset.format_prompt_context(ctx)
 
     assert "- Arthur (char_arthur): target='Artur', masculine, animate [mood: furious]" in rendered

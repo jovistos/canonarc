@@ -130,6 +130,7 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
             "background_edges": len(ctx.background_edges),
             "episodes": len(ctx.episodes),
             "voice_exemplars": len(ctx.voice_exemplars),
+            "episode_awareness": len(ctx.episode_awareness),
         }
 
         arthur_mentions = [m for m in summary.resolved_mentions if m.entity_id == "char_arthur"]
