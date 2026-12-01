@@ -14,7 +14,7 @@
       "remove_aliases": [],
       "remove": false,
       "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Fled through the iron door behind the tapestry down into the Archive Vault."
+      "reason": null
     },
     {
       "entity_id": "char_lyra",
@@ -30,24 +30,7 @@
       "remove_aliases": [],
       "remove": false,
       "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Bolted after Julian through the vault door, cloak flying."
-    },
-    {
-      "entity_id": "char_elena",
-      "canonical_name": null,
-      "kind": null,
-      "base_attributes": {},
-      "state": {
-        "location_id": "loc_council",
-        "emotional_state": "cold certainty, betrayed"
-      },
-      "private_state": {},
-      "merge_state": true,
-      "add_aliases": [],
-      "remove_aliases": [],
-      "remove": false,
-      "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Remained alone in the Council Chamber as her fury hardened into colder certainty."
+      "reason": null
     }
   ],
   "edges": [
@@ -61,19 +44,7 @@
       "merge": true,
       "remove": false,
       "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Julian forced the Obsidian Signet into her grey glove and told her to hide it in the stone vault."
-    },
-    {
-      "source_id": "char_elena",
-      "target_id": "char_julian",
-      "relation_type": "trust",
-      "state": {
-        "status": "broken"
-      },
-      "merge": true,
-      "remove": true,
-      "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "A decade of trust burned down the stairwell as Julian fled with the ring."
+      "reason": null
     }
   ],
   "episodes": [
@@ -93,8 +64,6 @@
         "char_julian",
         "char_lyra"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -105,7 +74,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": null,
   "chapter_id": null,

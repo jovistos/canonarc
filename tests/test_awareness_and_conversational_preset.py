@@ -105,6 +105,7 @@ def test_query_awareness_episode_lifecycle_and_timetravel() -> None:
                     status="active",
                     source="testimony",
                     believed_payload={"summary": "They only talked about lunch."},
+                    is_deceptive=True,
                 ),
                 EpistemicUpdate(
                     scope="chain",
@@ -380,7 +381,6 @@ def test_colocation_policy_infers_episode_witnesses_without_explicit_location_id
                     source="testimony",
                     believed_payload={
                         "summary": "Alice says the launch date is moved to Monday.",
-                        "deceptive": False,
                     },
                 )
             ],

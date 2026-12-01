@@ -25,17 +25,17 @@ Every `EpistemicUpdate` records orthogonal epistemic attributes:
 - **`source`**: `"perception"` | `"testimony"` | `"inference"` | `"memory"` | `"imagination"` | `"narration"`.
 - **`representation`**: `"explicit"` | `"implicit"`.
 - **`as_of_step`**: Temporal watermark referencing `graph_revisions` history — enables **zero-duplication stale beliefs** when ground truth mutates later while an observer is absent.
-- **`believed_payload`**: Optional JSON override for deception (`source="testimony"`), false inference (`source="inference"`), or truthful partial/relayed testimony summaries (`{"summary": "...", "deceptive": False}`). For overridden episodes (`target_type="episode"` with `believed_payload={"summary": "..."}`, or `metadata={"relayed_summary": "..."}`), `canonarc` embeds the override summary into `believed_embedding` at write time for **0% ground-truth vector leakage**.
+- **`believed_payload` & `is_deceptive`**: Optional JSON override for deception (`is_deceptive=True` with `source="testimony"`), false inference (`source="inference"`), or truthful partial/relayed testimony summaries (`believed_payload={"summary": "..."}` with default `is_deceptive=False`). For overridden episodes (`target_type="episode"` with `believed_payload={"summary": "..."}`, or `metadata={"relayed_summary": "..."}`), `canonarc` embeds the override summary into `believed_embedding` at write time for **0% ground-truth vector leakage**.
 
 When resolved via `engine.resolve_pov(observer_chain, at_step=...) -> list[ResolvedBelief]`, `truth_status` is derived deterministically against ground truth:
 
 | `truth_status` | Condition |
 | :--- | :--- |
-| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive relayed summary (`deceptive: False` / `metadata["relayed_summary"]`) against an existing ground-truth episode |
-| `"stale"` | `believed_payload is None` and the watermarked revision at `as_of_step` diverges from current ground truth |
-| `"deceived"` | Deceptive `believed_payload` diverges from ground truth and `source == "testimony"` |
-| `"false"` | Deceptive `believed_payload` diverges from ground truth and `source != "testimony"` (e.g. `source == "inference"`) |
-| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists |
+| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive episode summary override (`is_deceptive=False` / `metadata["relayed_summary"]`) against an existing ground-truth episode |
+| `"stale"` | Watermarked revision at `as_of_step` (with no payload override, or a non-deceptive graph override) diverges from current ground truth |
+| `"deceived"` | `is_deceptive=True` override diverges from ground truth and `source == "testimony"` |
+| `"false"` | Diverging override with `source != "testimony"` (e.g. `source == "inference"`), or a non-deceptive, non-watermarked graph override diverging from ground truth |
+| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists (or non-deceptive episode override with no ground-truth episode) |
 
 ---
 
@@ -152,6 +152,7 @@ engine.record_belief(
     target_key="ep_dragon_egg",
     source="testimony",
     believed_payload={"summary": "Merlin destroyed the dragon egg in the northern furnace."},
+    is_deceptive=True,
 )
 
 # Mordred's POV at Step 25 recalls the cover story, never the vault!
@@ -354,8 +355,8 @@ When a previously absent participant learns about an earlier episode later in a 
    Avoids manually constructing `EpistemicUpdate` lists in custom ingestion loops:
    - `source="testimony"` for recaps/briefings; `source="perception"` for overhearing/eavesdropping.
    - `common_knowledge=True` emits `scope="group"` (combining `listeners` and `co_present` so both 1st- and 2nd-order POVs reflect shared awareness); `common_knowledge=False` emits private `scope="chain"` updates (e.g., secret overhearing where others remain unaware the listener heard).
-   - `believed_payload={"summary": "...", "deceptive": False}` (or `metadata={"relayed_summary": "..."}`) records a **truthful partial/paraphrased recap** with zero-leak believed embeddings and `truth_status="aligned"` (the listener is marked `aware`, not `deceived`).
-   - `believed_payload={"summary": "..."}` (default `deceptive=True`) records a **deceptive/false recap** with zero-leak believed embeddings and `truth_status="deceived"`.
+   - `believed_payload={"summary": "..."}` with default `is_deceptive=False` (or `metadata={"relayed_summary": "..."}`) records a **truthful partial/paraphrased recap** with zero-leak believed embeddings and `truth_status="aligned"` (the listener is marked `aware`, not `deceived`).
+   - `believed_payload={"summary": "..."}` with `is_deceptive=True` records a **deceptive/false recap** with zero-leak believed embeddings and `truth_status="deceived"`.
 
 ```python
 # Truthful partial recap: Bob briefs Charlie on ep_vault in front of Alice (common knowledge)
@@ -368,7 +369,6 @@ engine.propagate_episode_awareness(
     common_knowledge=True,
     believed_payload={
         "summary": "Bob told Charlie the vault code is 4815.",
-        "deceptive": False,
     },
     metadata={"informed_by": "bob"},
 )

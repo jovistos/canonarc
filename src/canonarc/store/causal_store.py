@@ -12,7 +12,7 @@ from .checkpoints import _CheckpointStoreMixin
 from .episodes import _EpisodeStoreMixin
 from .epistemics import _EpistemicStoreMixin
 from .graph import _GraphStoreMixin
-from .migrations import _MigrationStoreMixin
+from .migrations import _MigrationStoreMixin, run_schema_migrations
 from .schema import SCHEMA_SQL, SCHEMA_VERSION
 from .timelines import _TimelineStoreMixin
 
@@ -62,6 +62,7 @@ class CausalStore(
             self.conn.execute("PRAGMA busy_timeout = 5000;")
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
+            run_schema_migrations(self.conn)
             self.conn.execute(
                 "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),

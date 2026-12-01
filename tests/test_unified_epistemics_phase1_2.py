@@ -184,6 +184,7 @@ def test_deception_zero_leak_vector_and_provenance_redaction() -> None:
         target_key="ep_theft",
         source="testimony",
         believed_payload={"summary": "Alice baked warm cinnamon bread in the kitchen"},
+        is_deceptive=True,
     )
     # Also test Order-2 belief: Bob thinks Alice inferred something false
     engine.record_belief(

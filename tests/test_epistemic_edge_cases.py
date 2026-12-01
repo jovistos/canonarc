@@ -37,6 +37,7 @@ def test_pure_override_as_of_step_none_does_not_leak_ground_truth() -> None:
         source="testimony",
         as_of_step=None,
         believed_payload={"status": "dead"},
+        is_deceptive=True,
     )
 
     alice_beliefs = {

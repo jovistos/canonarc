@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from canonarc import AliasRecord, CausalStore, EpistemicUpdate, StepDelta, is_deceptive_payload
+from canonarc import AliasRecord, CausalStore, EpistemicUpdate, StepDelta
 from canonarc.extractors import CachedDeltaExtractor
 
 EpistemicMode = Literal["direct", "told", "deceived", "forgotten", "suppressed"]
@@ -66,11 +66,13 @@ class EpisodeInform:
                 source="memory",
             )
         payload: dict[str, Any] | None = None
+        is_deceptive = False
         if self.believed_summary:
             if self.epistemic == "deceived":
                 payload = {"summary": self.believed_summary}
+                is_deceptive = True
             elif self.epistemic == "told":
-                payload = {"summary": self.believed_summary, "deceptive": False}
+                payload = {"summary": self.believed_summary}
         source: Literal["perception", "testimony"] = (
             "perception" if self.epistemic == "direct" else "testimony"
         )
@@ -81,6 +83,7 @@ class EpisodeInform:
             target_key=self.episode_id,
             source=source,
             believed_payload=payload,
+            is_deceptive=is_deceptive,
         )
 
 
@@ -97,7 +100,7 @@ def update_to_informs(update: EpistemicUpdate) -> list[EpisodeInform]:
     else:
         payload = update.believed_payload
         summary = payload.get("summary") if isinstance(payload, dict) else None
-        if summary and is_deceptive_payload(payload):
+        if summary and update.is_deceptive:
             mode = "deceived"
         elif update.source == "perception":
             mode = "direct"

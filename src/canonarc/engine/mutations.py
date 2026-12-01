@@ -44,7 +44,7 @@ def embed_epistemic_updates(
     for idx, upd in enumerate(updates):
         if upd.target_type != "episode":
             continue
-        summary, _ = extract_episode_override_summary(upd.believed_payload, upd.metadata)
+        summary = extract_episode_override_summary(upd.believed_payload, upd.metadata)
         if summary:
             to_embed_indices.append(idx)
             to_embed_texts.append(summary)

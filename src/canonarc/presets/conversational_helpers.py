@@ -350,12 +350,13 @@ def link_recap_or_overhearing(
         believed_summary = item.get("believed_summary")
         relayed_summary = item.get("relayed_summary")
         believed_payload: dict[str, Any] | None = None
+        is_deceptive = False
         if isinstance(believed_summary, str) and believed_summary.strip():
             believed_payload = {"summary": believed_summary.strip()}
-            if item.get("deceptive") is False:
-                believed_payload["deceptive"] = False
+            is_deceptive = True
         elif isinstance(relayed_summary, str) and relayed_summary.strip():
-            believed_payload = {"summary": relayed_summary.strip(), "deceptive": False}
+            believed_payload = {"summary": relayed_summary.strip()}
+            is_deceptive = False
 
         if source == "testimony" and believed_payload is None and require_testimony_summary:
             continue
@@ -372,6 +373,7 @@ def link_recap_or_overhearing(
                         status="active",
                         source=source,
                         believed_payload=believed_payload,
+                        is_deceptive=is_deceptive,
                     )
                 )
             else:
@@ -384,6 +386,7 @@ def link_recap_or_overhearing(
                         status="active",
                         source=source,
                         believed_payload=believed_payload,
+                        is_deceptive=is_deceptive,
                     )
                 )
         else:
@@ -397,6 +400,7 @@ def link_recap_or_overhearing(
                         status="active",
                         source=source,
                         believed_payload=believed_payload,
+                        is_deceptive=is_deceptive,
                     )
                 )
 

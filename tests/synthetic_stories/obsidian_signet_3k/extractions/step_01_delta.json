@@ -7,12 +7,11 @@
       "timeline_id": "main",
       "step": 1,
       "predicate": "briefing",
-      "summary": "Elena presented Marcus with a lacquered case of sealed confidential reports at the Council Chamber, while a hooded courier delivered sealed dispatches from the northern border and Julian faltered in the silence.",
+      "summary": "Elena presents sealed reports to Marcus while a hooded courier delivers sealed despatches from the northern border, and Julian nervously interjects.",
       "participants": {
         "char_elena": "actor",
         "char_marcus": "target",
-        "char_lyra": "messenger",
-        "char_julian": "observer"
+        "char_lyra": "messenger"
       },
       "witnesses": [
         "char_elena",
@@ -20,13 +19,6 @@
         "char_lyra",
         "char_julian"
       ],
-      "known_by": {
-        "char_elena": "direct",
-        "char_marcus": "direct",
-        "char_lyra": "direct",
-        "char_julian": "direct"
-      },
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -37,7 +29,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": null,
   "chapter_id": null,

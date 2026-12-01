@@ -318,7 +318,6 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
                     source="testimony",
                     believed_payload={
                         "summary": "Charlie left the keys under the mat.",
-                        "deceptive": False,
                     },
                 )
             ],

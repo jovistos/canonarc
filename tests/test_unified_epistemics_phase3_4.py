@@ -120,6 +120,7 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
                     target_key="ep_secret",
                     source="testimony",
                     believed_payload={"summary": "Alice was reading in the library"},
+                    is_deceptive=True,
                 ),
                 EpistemicUpdate(
                     scope="chain",
@@ -128,6 +129,7 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
                     target_key="ep_secret",
                     source="testimony",
                     believed_payload={"summary": "Alice was reading in the library"},
+                    is_deceptive=True,
                 ),
                 # Alice also knows a private entity fact that Bob doesn't know at all
                 EpistemicUpdate(

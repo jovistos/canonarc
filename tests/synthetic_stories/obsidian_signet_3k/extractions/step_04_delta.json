@@ -16,8 +16,6 @@
         "char_elena",
         "char_julian"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": "10_years_ago",
       "chapter_id": null,
@@ -28,7 +26,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": true,
   "story_time": "10_years_ago",
   "chapter_id": null,

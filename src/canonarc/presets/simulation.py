@@ -79,6 +79,6 @@ class SimulationPreset:
             "Include ONLY agents who directly acted in or physically observed the event.\n"
             "4. **Epistemic Transitions (`epistemic_updates`)**:\n"
             "   - Emit `EpistemicUpdate(scope='chain', observer_chain=['<listener_id>'], target_type='episode', target_key='<earlier_ep_id>', source='testimony')` when an agent is told secondhand about an earlier event; do NOT emit `source='perception'` (direct observers belong in `episode.witnesses`).\n"
-            "   - Add `believed_payload={'summary': '<cover story>'}` ONLY when someone actively feeds a false cover story to an agent about an earlier event.\n"
+            "   - Add `believed_payload={'summary': '<cover story>'}, is_deceptive=True` ONLY when someone actively feeds a false cover story to an agent about an earlier event.\n"
             "   - Emit `status='forgotten'` or `'suppressed'` (with `source='memory'`) when an agent loses or suppresses memory of an earlier event."
         )

@@ -6,37 +6,20 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 
-def is_deceptive_payload(payload: Mapping[str, Any] | None) -> bool:
-    """Returns True when a believed_payload represents a deceptive/false belief override.
-
-    Payloads with ``{"deceptive": False}`` (e.g., truthful partial/relayed testimony
-    summaries) are treated as non-deceptive overrides. When the flag is omitted,
-    any non-None payload defaults to deceptive for backward compatibility.
-    """
-    if payload is None:
-        return False
-    return not (isinstance(payload, Mapping) and payload.get("deceptive") is False)
-
-
 def extract_episode_override_summary(
     believed_payload: Mapping[str, Any] | None,
     metadata: Mapping[str, Any] | None = None,
-) -> tuple[str | None, bool]:
-    """Extracts an episode summary override and whether it is deceptive.
-
-    Checks ``believed_payload['summary']`` first (deceptive unless ``deceptive is False``),
-    then falls back to ``metadata['relayed_summary']`` (always non-deceptive).
-    Returns ``(summary_or_none, is_deceptive)``.
-    """
+) -> str | None:
+    """Extracts an episode summary override from ``believed_payload['summary']`` or ``metadata['relayed_summary']``."""
     if isinstance(believed_payload, Mapping):
         raw_summary = believed_payload.get("summary")
         if isinstance(raw_summary, str) and raw_summary.strip():
-            return raw_summary.strip(), is_deceptive_payload(believed_payload)
+            return raw_summary.strip()
     if isinstance(metadata, Mapping):
         relayed = metadata.get("relayed_summary")
         if isinstance(relayed, str) and relayed.strip():
-            return relayed.strip(), False
-    return None, False
+            return relayed.strip()
+    return None
 
 EpistemicScope = Literal["chain", "group", "public"]
 EpistemicStatus = Literal["active", "forgotten", "suppressed"]
@@ -266,6 +249,13 @@ class EpistemicUpdate(BaseModel):
     representation: EpistemicRepresentation = "explicit"
     as_of_step: int | None = None
     believed_payload: dict[str, Any] | None = None
+    is_deceptive: bool = Field(
+        default=False,
+        description=(
+            "True when believed_payload represents a deceptive cover story or intentionally "
+            "false belief override (False for truthful partial/relayed summaries or honest beliefs)"
+        ),
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

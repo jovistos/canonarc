@@ -131,9 +131,10 @@ class DefaultEpisodeRanker:
 
                 classified: list[tuple[Mapping[str, Any], str | None, bool, str, int]] = []
                 for b in matched_beliefs:
-                    ov_summary, ov_deceptive = extract_episode_override_summary(
+                    ov_summary = extract_episode_override_summary(
                         b.get("believed_payload"), b.get("metadata")
                     )
+                    ov_deceptive = bool(b.get("is_deceptive", False))
                     src = str(b.get("source") or "perception")
                     fstep = int(b.get("step", ep.step))
                     classified.append((b, ov_summary, ov_deceptive, src, fstep))
