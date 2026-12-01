@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..models import AliasRecord, EntityRecord, EpisodeRecord, StepContext, StepDelta
+from ..presets.policy import build_extraction_schema
 from .traces import KnownEntityScope
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ def build_extraction_messages_impl(
     *,
     prev_text: str = "",
     next_text: str = "",
-    compact_schema: bool = False,
+    compact_schema: bool | None = None,
     known_entity_scope: KnownEntityScope = "scene",
     max_roster_entities: int | None = None,
 ) -> tuple[str, str]:
@@ -100,21 +101,12 @@ def build_extraction_messages_impl(
         )
 
     policy = engine._policy
-    raw_schema = StepDelta.model_json_schema()
-    props = raw_schema.get("properties", {})
-    defs = raw_schema.get("$defs", {})
-    if not policy.has_tier(6):
-        for k in ("episodes", "epistemic_updates", "is_flashback", "story_time", "chapter_id", "scene_id"):
-            props.pop(k, None)
-        for d in ("EpisodeRecord", "EpistemicUpdate"):
-            defs.pop(d, None)
-    if not policy.has_tier(2):
-        props.pop("edges", None)
-        defs.pop("EdgeDelta", None)
+    raw_schema = build_extraction_schema(policy)
+    use_compact = policy.extraction_schema.compact if compact_schema is None else compact_schema
 
     schema_json = (
         json.dumps(raw_schema, separators=(",", ":"))
-        if compact_schema
+        if use_compact
         else json.dumps(raw_schema, indent=2)
     )
     system_prompt = f"{engine.preset.extraction_instructions()}\n\n### Target StepDelta JSON Schema:\n\n{schema_json}"

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..models import StepDelta
 from .protocols import (
@@ -14,6 +14,9 @@ from .protocols import (
     _unpack_callable_result,
 )
 from .usage import TokenUsage, _coerce_usage
+
+if TYPE_CHECKING:
+    from ..presets.policy import SchemaPolicy
 
 
 class CallableExtractor:
@@ -29,6 +32,7 @@ class CallableExtractor:
         max_retries: int = 1,
         repair_fn: Callable[[str, Exception], CallableReturn] | None = None,
         on_usage: Callable[[TokenUsage], None] | None = None,
+        policy: SchemaPolicy | None = None,
     ) -> None:
         if fn is None and messages_fn is None:
             raise ValueError("CallableExtractor requires at least one of 'fn' or 'messages_fn'.")
@@ -39,6 +43,7 @@ class CallableExtractor:
         self.max_retries = max(0, max_retries)
         self.repair_fn = repair_fn
         self.on_usage = on_usage
+        self.policy = policy
         self.last_retries: int = 0
         self.last_validation_errors: int = 0
         self.total_retries: int = 0
@@ -52,7 +57,9 @@ class CallableExtractor:
         base_user_prompt: str,
         system_prompt: str | None,
     ) -> StepDelta:
-        schema = StepDelta.model_json_schema()
+        from ..presets.policy import build_extraction_schema
+
+        schema = build_extraction_schema(self.policy)
         current_prompt = base_user_prompt
         last_exc: Exception | None = None
         last_raw_str = ""

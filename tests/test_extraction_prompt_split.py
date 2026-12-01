@@ -93,12 +93,12 @@ def test_build_extraction_messages_separates_static_prefix_from_dynamic_context(
         combined = engine.build_extraction_prompt(ctx1, "Elena entered the hall.")
         assert combined == f"{sys1}\n\n{user1}"
 
-        # compact_schema reduces static prefix length while preserving valid schema
-        sys_compact, user_compact = engine.build_extraction_messages(
-            ctx1, "Elena entered the hall.", compact_schema=True
+        # compact_schema defaults to True; explicit compact_schema=False pretty-prints
+        sys_pretty, user_pretty = engine.build_extraction_messages(
+            ctx1, "Elena entered the hall.", compact_schema=False
         )
-        assert len(sys_compact) < len(sys1)
-        assert user_compact == user1
+        assert len(sys1) < len(sys_pretty)
+        assert user_pretty == user1
 
         # TimelineSession mirrors build_extraction_messages
         session = engine.session("main")
