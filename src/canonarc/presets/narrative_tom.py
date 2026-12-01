@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from ..models import DirectedEdgeRecord, StepContext
 from .formatting import (
     EpisodeOrdering,
     _direct_common_knowledge_episode_ids,
+    _format_epistemic_beliefs,
     _format_epistemic_episode_timeline,
     _format_nested_pov_banner,
     _validate_episode_ordering,
@@ -60,10 +63,16 @@ class NarrativeToMPreset:
         self.show_ignorant: bool = show_ignorant
 
     @staticmethod
-    def _format_edge_line(edge: DirectedEdgeRecord) -> str:
+    def _format_edge_line(
+        edge: DirectedEdgeRecord,
+        *,
+        id_labels: Mapping[str, str] | None = None,
+    ) -> str:
         pairs = ", ".join(f"{k}={v}" for k, v in edge.state.items())
         detail = f": {pairs}" if pairs else ""
-        line = f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
+        src = id_labels.get(edge.source_id, edge.source_id) if id_labels else edge.source_id
+        dst = id_labels.get(edge.target_id, edge.target_id) if id_labels else edge.target_id
+        line = f"- {src} → {dst} [{edge.relation_type}]{detail}"
         if edge.reason:
             line += f" (because: {edge.reason})"
         elif edge.caused_by_episode_id:
@@ -89,8 +98,9 @@ class NarrativeToMPreset:
                 state_parts = [f"{k}={v}" for k, v in e.state.items() if v is not None]
                 detail = f" ({', '.join(state_parts)})" if state_parts else ""
                 if e.private_state:
-                    priv = ", ".join(f"{k}={v}" for k, v in e.private_state.items())
-                    detail += f" [private: {priv}]"
+                    priv_parts = [f"{k}={v}" for k, v in e.private_state.items() if v is not None]
+                    if priv_parts:
+                        detail += f" [inferred private: {', '.join(priv_parts)}]"
                 if e.reason:
                     detail += f" [reason: {e.reason}]"
                 lines.append(f"- **{e.canonical_name}** ({e.entity_id}){detail}")
@@ -98,12 +108,17 @@ class NarrativeToMPreset:
         if ctx.active_edges:
             lines.append("\n#### Interpersonal Relations & Facades:")
             for edge in ctx.active_edges:
-                lines.append(self._format_edge_line(edge))
+                lines.append(self._format_edge_line(edge, id_labels=ctx.entity_names))
 
         if self.include_background_edges and ctx.background_edges:
             lines.append("\n#### Off-Scene Relations:")
             for edge in ctx.background_edges:
-                lines.append(self._format_edge_line(edge))
+                lines.append(self._format_edge_line(edge, id_labels=ctx.entity_names))
+
+        belief_lines = _format_epistemic_beliefs(ctx, step_label="Step")
+        if belief_lines:
+            lines.append("\n#### Character Beliefs & Misconceptions:")
+            lines.extend(belief_lines)
 
         show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
         if ctx.episodes or show_gaps:
@@ -133,13 +148,18 @@ class NarrativeToMPreset:
             "   - Put observable physical or situational state in `state` (especially `location_id` "
             "for characters and moved objects/containers, plus observable actions or demeanor).\n"
             "   - Put **private / unexpressed mental states** in `private_state` (e.g., "
-            "`true_feeling`, `intent`, `desire`, `insincere`, `hidden_motive`) whenever a "
-            "character's inner thought, true reaction, or motive is not openly stated—such as "
-            "white lies, sarcasm, polite insincere praise, or secret plans.\n"
+            "`true_feeling`, `intent`, `desire`, `insincere`, `hidden_motive`) only when "
+            "supported by explicit narration or clear contextual cues (such as white lies, "
+            "sarcasm, polite insincere praise, or secret plans).\n"
+            "   - **Evidence Requirement**: Only emit `private_state` or `relation_type='facade'` "
+            "when the narrative gives concrete textual evidence of unexpressed thoughts, "
+            "contradiction, or deception. Do NOT invent hidden insincerity or motives for "
+            "sincere/neutral statements.\n"
             "2. **Edges (`edges`) — True Stance vs. Public Facade**:\n"
             "   - Record genuine interpersonal attitudes with `relation_type='stance'`.\n"
-            "   - When a character displays outward politeness, praise, or friendliness that "
-            "contradicts their true attitude, also emit `relation_type='facade'`.\n"
+            "   - When the text gives concrete evidence that a character displays outward "
+            "politeness, praise, or friendliness contradicting their true attitude, also emit "
+            "`relation_type='facade'`.\n"
             "3. **Episodes (`episodes`) — Multiple Events & Strict Co-Presence Witnessing**:\n"
             "   - Emit one `EpisodeRecord` for EACH distinct speech act, observation, object "
             "transfer/move, or social event in the passage (emit multiple episodes when a "

@@ -504,10 +504,9 @@ def test_format_prompt_context_uses_resolved_awareness_not_raw_witnesses() -> No
     assert rep.forgotten == ["bob"]
     assert rep.ignorant == []
 
-    # All 4 presets reflect resolved awareness (alice, charlie aware; dave deceived; bob forgotten).
+    # InteractiveFictionPreset & SimulationPreset reflect resolved awareness with raw IDs.
     for preset in (
         InteractiveFictionPreset(show_awareness=True, show_ignorant=True),
-        ConversationalPreset(show_awareness=True, show_ignorant=True),
         SimulationPreset(show_awareness=True, show_ignorant=True),
     ):
         rendered = preset.format_prompt_context(ctx_omni)
@@ -516,11 +515,17 @@ def test_format_prompt_context_uses_resolved_awareness_not_raw_witnesses() -> No
         assert "| forgotten: bob" in rendered
         assert "| ignorant:" not in rendered
 
-    # TranslationPreset resolves human display names even for observers added via later testimony/deception.
-    tr_rendered = TranslationPreset(show_awareness=True, show_ignorant=True).format_prompt_context(ctx_omni)
-    assert "| known to: Alice, Charlie" in tr_rendered
-    assert "| deceived: Dave" in tr_rendered
-    assert "| forgotten: Bob" in tr_rendered
+    # ConversationalPreset & TranslationPreset resolve human display names even for observers
+    # added via later testimony/deception.
+    for preset in (
+        ConversationalPreset(show_awareness=True, show_ignorant=True),
+        TranslationPreset(show_awareness=True, show_ignorant=True),
+    ):
+        rendered = preset.format_prompt_context(ctx_omni)
+        assert "| known to: Alice, Charlie" in rendered
+        assert "| deceived: Dave" in rendered
+        assert "| forgotten: Bob" in rendered
+        assert "| ignorant:" not in rendered
 
     # Step 4: Public broadcast makes ep_secret public (while Dave remains deceived and Bob forgotten).
     engine.commit_step(

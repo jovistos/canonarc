@@ -113,6 +113,8 @@ def test_narrative_tom_preset_defaults_and_instructions() -> None:
     instructions = preset.extraction_instructions()
     assert "private_state" in instructions
     assert "facade" in instructions
+    assert "concrete textual evidence of unexpressed thoughts, contradiction, or deception" in instructions
+    assert "Do NOT invent hidden insincerity or motives for sincere/neutral statements." in instructions
     assert "multiple episodes" in instructions.lower()
     assert "target_type='entity'" in instructions
     assert "target_type='episode'" in instructions
@@ -258,7 +260,8 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         omni_ctx = engine.retrieve_context(5, text="Alice and Bob in the kitchen.", top_k_episodes=10)
         omni_text = engine.format_context(omni_ctx)
         assert "### Narrative Context (Step 5)" in omni_text
-        assert "[private: true_feeling=disappointed, insincere=True]" in omni_text
+        assert "[inferred private: true_feeling=disappointed, insincere=True]" in omni_text
+        assert "[private:" not in omni_text
         assert "[facade]" in omni_text
         assert "Alice admitted to Carol that the soup was far too salty." in omni_text
         # Both episodes from step 2 are present in chronological order
@@ -274,12 +277,13 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
             top_k_episodes=10,
         )
         bob_text = engine.format_context(bob_ctx)
+        assert "[inferred private:" not in bob_text
         assert "[private:" not in bob_text
         assert "reported at Step 4 (secondhand)" in bob_text
         assert "Alice thought the soup needed less salt." in bob_text
         assert "far too salty" not in bob_text
 
-        # 3. Alice's 1st-order POV at step 5: sees her own private_state
+        # 3. Alice's 1st-order POV at step 5: sees her own private_state (hedged as inferred)
         alice_ctx = engine.retrieve_context(
             5,
             text="Alice and Bob in the kitchen.",
@@ -287,7 +291,7 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
             top_k_episodes=10,
         )
         alice_text = engine.format_context(alice_ctx)
-        assert "[private: true_feeling=disappointed, insincere=True]" in alice_text
+        assert "[inferred private: true_feeling=disappointed, insincere=True]" in alice_text
 
         # 4. 2nd-order POV (Alice's model of Bob) at step 4 (after steps 1-3 committed):
         #    nested POV banner + co-presence + gap for step 3
@@ -302,6 +306,7 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         assert "Perspective: What Alice knows about Bob's knowledge" in nested_text
         assert "Co-presence: Alice and Bob were co-present and directly witnessed" in nested_text
         assert "[Step 3: 1 event occurred while absent/unobserved]" in nested_text
+        assert "[inferred private:" not in nested_text
         assert "[private:" not in nested_text
 
 
@@ -381,3 +386,184 @@ def test_extraction_schema_options_can_be_overridden_on_any_preset() -> None:
         parsed = json.loads(schema_part)
         assert "AliasRecord" not in parsed.get("$defs", {})
         assert "is_flashback" not in parsed["properties"]
+
+
+def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
+    """Option A: omniscient StepContext populates and renders divergent 1st-order & 2nd-order beliefs
+    and resolves canonical names in awareness tags, locations, edges, and belief lines."""
+    preset = NarrativeToMPreset(show_awareness=True, show_ignorant=True)
+    with CanonArcEngine(":memory:", preset=preset) as engine:
+        # Step 1: Sally, Anne, and Bob are in the Playroom; Marble starts in Basket.
+        engine.commit_step(
+            1,
+            StepDelta(
+                entities=[
+                    EntityDelta(
+                        entity_id="char_sally",
+                        canonical_name="Sally",
+                        kind="character",
+                        state={"location_id": "loc_playroom"},
+                    ),
+                    EntityDelta(
+                        entity_id="char_anne",
+                        canonical_name="Anne",
+                        kind="character",
+                        state={"location_id": "loc_playroom"},
+                    ),
+                    EntityDelta(
+                        entity_id="char_bob",
+                        canonical_name="Bob",
+                        kind="character",
+                        state={"location_id": "loc_playroom"},
+                    ),
+                    EntityDelta(
+                        entity_id="loc_playroom",
+                        canonical_name="Playroom",
+                        kind="location",
+                    ),
+                    EntityDelta(
+                        entity_id="loc_basket",
+                        canonical_name="Basket",
+                        kind="location",
+                    ),
+                    EntityDelta(
+                        entity_id="loc_box",
+                        canonical_name="Box",
+                        kind="location",
+                    ),
+                    EntityDelta(
+                        entity_id="obj_marble",
+                        canonical_name="Marble",
+                        kind="item",
+                        state={"location_id": "loc_basket", "color": "blue"},
+                    ),
+                ],
+                edges=[
+                    EdgeDelta(
+                        source_id="char_anne",
+                        target_id="char_sally",
+                        relation_type="facade",
+                        state={"attitude": "innocent"},
+                    ),
+                ],
+                episodes=[
+                    EpisodeRecord(
+                        episode_id="ep_move",
+                        step=1,
+                        predicate="object_move",
+                        summary="Anne secretly moved the marble from the basket to the box.",
+                        participants={"char_anne": "actor", "obj_marble": "object"},
+                        witnesses=["char_anne"],
+                        location_id="loc_playroom",
+                    ),
+                ],
+            ),
+        )
+
+        # Step 2: Marble is actually in Box; Sally has a false belief it's in Basket,
+        # Anne has a 2nd-order belief about Sally's belief, Bob is deceived about ep_move,
+        # and Anne has an aligned partial belief about Marble (which should NOT clutter output).
+        engine.commit_step(
+            2,
+            StepDelta(
+                entities=[
+                    EntityDelta(
+                        entity_id="obj_marble",
+                        state={"location_id": "loc_box"},
+                    ),
+                ],
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_sally"],
+                        target_type="entity",
+                        target_key="obj_marble",
+                        status="active",
+                        source="memory",
+                        believed_payload={"location_id": "loc_basket"},
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_anne"],
+                        target_type="entity",
+                        target_key="obj_marble",
+                        status="active",
+                        source="perception",
+                        believed_payload={"location_id": "loc_box"},
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_anne", "char_sally"],
+                        target_type="entity",
+                        target_key="obj_marble",
+                        status="active",
+                        source="inference",
+                        believed_payload={"location_id": "loc_basket"},
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["char_bob"],
+                        target_type="episode",
+                        target_key="ep_move",
+                        status="active",
+                        source="testimony",
+                        believed_payload={"summary": "Anne left the marble untouched in the basket."},
+                        is_deceptive=True,
+                    ),
+                ],
+            ),
+        )
+
+        # 1. Omniscient retrieval populates epistemic_beliefs and resolves canonical names everywhere
+        ctx = engine.retrieve_context(
+            3,
+            text="Sally, Anne, and Bob looked for the marble in the playroom.",
+            top_k_episodes=10,
+        )
+        assert len(ctx.epistemic_beliefs) == 3
+        assert ctx.to_summary().counts["epistemic_beliefs"] == 3
+
+        rendered = engine.format_context(ctx)
+
+        # Edges use canonical names instead of raw slugs
+        assert "- Anne → Sally [facade]: attitude=innocent" in rendered
+        assert "char_anne → char_sally" not in rendered
+
+        # Episode location & awareness tags use canonical names instead of raw slugs
+        assert "@ Playroom" in rendered
+        assert "@ loc_playroom" not in rendered
+        assert "known to: Anne" in rendered
+        assert "deceived: Bob" in rendered
+        assert "ignorant: Sally" in rendered
+        assert "known to: char_anne" not in rendered
+        assert "deceived: char_bob" not in rendered
+        assert "ignorant: char_sally" not in rendered
+
+        # Character Beliefs & Misconceptions renders false entity belief, deceived episode belief,
+        # and 2nd-order belief with canonical names — and skips Anne's aligned partial belief.
+        assert "#### Character Beliefs & Misconceptions:" in rendered
+        assert (
+            "- Sally believes Marble: location_id=Basket (actual: location_id=Box) [false]"
+            in rendered
+        )
+        assert (
+            '- Bob believes [Step 1]: "Anne left the marble untouched in the basket." [deceived]'
+            in rendered
+        )
+        assert "- Anne believes Sally believes Marble: location_id=Basket" in rendered
+        assert "- Anne believes Marble:" not in rendered
+
+        # 2. Anti-metagaming guard: POV retrieval never populates or renders omniscient beliefs
+        pov_ctx = engine.retrieve_context(
+            3,
+            text="Sally looked for the marble.",
+            pov_entity_ids=["char_sally"],
+            top_k_episodes=10,
+        )
+        assert pov_ctx.epistemic_beliefs == []
+        pov_with_injected = pov_ctx.model_copy(
+            update={"epistemic_beliefs": ctx.epistemic_beliefs}
+        )
+        pov_rendered = engine.format_context(pov_with_injected)
+        assert "#### Character Beliefs & Misconceptions:" not in pov_rendered
+        assert "actual: location_id=Box" not in pov_rendered

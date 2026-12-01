@@ -503,3 +503,61 @@ class _EpistemicStoreMixin:
             "suppressed_observers": suppressed_observers,
             "has_divergent_belief": has_divergent,
         }
+
+    def list_epistemic_observer_chains(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+    ) -> list[list[str]]:
+        """Returns distinct observer chains that have non-trivial epistemic rows in lineage.
+
+        Filters to chains with at least one higher-order row (``belief_order >= 2``),
+        graph-target belief (``target_type != 'episode'``), deceptive flag, or payload
+        override so stories with only plain episode witnessing return ``[]`` cheaply.
+        """
+        query = (
+            LINEAGE_CTE_SQL
+            + """
+        SELECT DISTINCT es.id, es.scope, es.observer_chain
+        FROM epistemic_states es
+        JOIN lineage l
+          ON es.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR es.step <= l.max_step)
+        WHERE es.status = 'active'
+          AND (
+              es.belief_order >= 2
+              OR es.target_type != 'episode'
+              OR es.is_deceptive = 1
+              OR es.believed_payload IS NOT NULL
+          );
+        """
+        )
+        with self._lock:
+            rows = self.conn.execute(
+                query,
+                {"timeline_id": timeline_id, "cutoff_step": cutoff_step},
+            ).fetchall()
+
+            chains: set[tuple[str, ...]] = set()
+            group_ids: list[int] = []
+            for r in rows:
+                scope = str(r["scope"])
+                if scope == "chain":
+                    parsed = parse_observer_chain(r["observer_chain"])
+                    if parsed:
+                        chains.add(tuple(parsed))
+                elif scope == "group":
+                    group_ids.append(int(r["id"]))
+
+            if group_ids:
+                placeholders = ",".join("?" for _ in group_ids)
+                gm_rows = self.conn.execute(
+                    f"SELECT DISTINCT entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
+                    group_ids,
+                ).fetchall()
+                for gmr in gm_rows:
+                    eid = str(gmr["entity_id"]).strip()
+                    if eid:
+                        chains.add((eid,))
+
+        return [list(c) for c in sorted(chains, key=lambda c: (len(c), c))]

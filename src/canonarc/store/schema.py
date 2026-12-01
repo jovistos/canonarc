@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     episode_id   TEXT NOT NULL,
     timeline_id  TEXT NOT NULL REFERENCES timelines(timeline_id),
     step         INTEGER NOT NULL,
+    seq          INTEGER NOT NULL DEFAULT 0,
     predicate    TEXT NOT NULL DEFAULT 'event',
     summary      TEXT NOT NULL,
     location_id  TEXT,
@@ -80,7 +81,7 @@ CREATE TABLE IF NOT EXISTS episodes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_episodes_lookup
-    ON episodes(timeline_id, step DESC);
+    ON episodes(timeline_id, step DESC, seq DESC);
 
 CREATE TABLE IF NOT EXISTS epistemic_states (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,

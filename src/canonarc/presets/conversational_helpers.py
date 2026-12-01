@@ -114,7 +114,7 @@ def find_unobserved_episodes(
     }
 
     unobserved = [ep for ep in prior_episodes if ep.episode_id not in known_episode_ids]
-    unobserved.sort(key=lambda ep: (ep.step, ep.episode_id))
+    unobserved.sort(key=lambda ep: (ep.step, ep.seq, ep.episode_id))
     if limit > 0 and len(unobserved) > limit:
         return unobserved[-limit:]
     return unobserved
@@ -137,7 +137,7 @@ def build_recap_overhearing_prompt(
             if pid not in missed_by[ep.episode_id]:
                 missed_by[ep.episode_id].append(pid)
 
-    ordered_eps = sorted(episodes_by_id.values(), key=lambda ep: (ep.step, ep.episode_id))
+    ordered_eps = sorted(episodes_by_id.values(), key=lambda ep: (ep.step, ep.seq, ep.episode_id))
 
     lines: list[str] = [
         "Analyze whether the conversational turn below recaps, briefs, or reveals (including via overhearing/eavesdropping) any of the candidate missed episodes to the joining participant(s).",

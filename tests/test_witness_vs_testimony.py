@@ -532,7 +532,7 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
     rendered = engine.preset.format_prompt_context(ctx_c)
     assert "[Turns 2\u20134: 3 turns occurred while absent/unobserved]" in rendered
     assert "[Turn 2 | reported at Turn 6 (secondhand by Dave)] Dave told Charlie the launch is Friday." in rendered
-    assert "[Turn 5 | greeting @ loc_room] Charlie joins the room and says hello." in rendered
+    assert "[Turn 5 | greeting @ Briefing Room] Charlie joins the room and says hello." in rendered
     assert "resigning" not in rendered
     assert "budget cuts" not in rendered
 

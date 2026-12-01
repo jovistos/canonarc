@@ -22,6 +22,14 @@ def run_schema_migrations(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE epistemic_states ADD COLUMN is_deceptive INTEGER NOT NULL DEFAULT 0"
         )
+    ep_cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(episodes)").fetchall()
+    }
+    if "seq" not in ep_cols:
+        conn.execute(
+            "ALTER TABLE episodes ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _remap_target_key(target_type: str, target_key: str, dup_id: str, canon_id: str) -> str | None:
@@ -317,13 +325,14 @@ class _MigrationStoreMixin:
                     self.conn.execute(
                         """
                         INSERT OR REPLACE INTO episodes
-                        (episode_id, timeline_id, step, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             updated_ep.episode_id,
                             timeline_id,
                             updated_ep.step,
+                            updated_ep.seq,
                             updated_ep.predicate,
                             updated_ep.summary,
                             updated_ep.location_id,

@@ -185,6 +185,7 @@ class EpisodeRecord(BaseModel):
     episode_id: str = ""
     timeline_id: str = "main"
     step: int = 0
+    seq: int = 0
     predicate: str = Field(
         default="event",
         description="Category of episode, e.g. 'argument', 'betrayal', 'item_transfer', 'revelation'",
@@ -578,6 +579,10 @@ class StepContext(BaseModel):
         default_factory=dict,
         description="Optional episode_id -> resolved omniscient awareness report (populated only when no POV filter is active)",
     )
+    epistemic_beliefs: list[ResolvedBelief] = Field(
+        default_factory=list,
+        description="Omniscient divergent 1st-order beliefs (false/stale/deceived) and active higher-order (2nd+ order) beliefs (populated only when no POV filter is active)",
+    )
     entity_names: dict[str, str] = Field(
         default_factory=dict,
         description="Optional entity_id -> canonical_name lookup for entities referenced in edges, episodes, or voice exemplars",
@@ -610,6 +615,8 @@ class StepContext(BaseModel):
             counts["common_knowledge_episodes"] = len(self.common_knowledge_episode_ids)
         if self.episode_awareness:
             counts["episode_awareness"] = len(self.episode_awareness)
+        if self.epistemic_beliefs:
+            counts["epistemic_beliefs"] = len(self.epistemic_beliefs)
         return StepContextSummary(
             timeline_id=self.timeline_id,
             step=self.step,

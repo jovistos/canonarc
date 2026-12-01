@@ -154,7 +154,7 @@ def build_extraction_schema(policy: SchemaPolicy | None = None) -> dict[str, Any
     # Always strip engine-managed / retrieval-only fields
     _prune_object_props(
         defs.get("EpisodeRecord"),
-        ("timeline_id", "step", "consolidated_from", "match_score"),
+        ("timeline_id", "step", "seq", "consolidated_from", "match_score"),
     )
     _prune_object_props(
         defs.get("AliasRecord"),

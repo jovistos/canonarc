@@ -53,19 +53,42 @@ class _EpisodeStoreMixin:
         *,
         timeline_id: str = "main",
         auto_witness_epistemics: bool = True,
-    ) -> None:
+    ) -> list[EpisodeRecord]:
+        stored: list[EpisodeRecord] = []
+        max_seq_by_step: dict[int, int] = {}
         for ep, emb_bytes in episodes:
             ep_id = ep.episode_id or f"ep_{ep.step}_{uuid.uuid4().hex[:8]}"
+            if ep.seq > 0:
+                ep_seq = ep.seq
+                if ep.step in max_seq_by_step and ep_seq > max_seq_by_step[ep.step]:
+                    max_seq_by_step[ep.step] = ep_seq
+            else:
+                existing = self.conn.execute(
+                    "SELECT seq FROM episodes WHERE timeline_id = ? AND episode_id = ?",
+                    (timeline_id, ep_id),
+                ).fetchone()
+                if existing is not None and int(existing["seq"]) > 0:
+                    ep_seq = int(existing["seq"])
+                else:
+                    if ep.step not in max_seq_by_step:
+                        row = self.conn.execute(
+                            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM episodes WHERE timeline_id = ? AND step = ?",
+                            (timeline_id, ep.step),
+                        ).fetchone()
+                        max_seq_by_step[ep.step] = int(row["max_seq"]) if row is not None else 0
+                    max_seq_by_step[ep.step] += 1
+                    ep_seq = max_seq_by_step[ep.step]
             self.conn.execute(
                 """
                 INSERT OR REPLACE INTO episodes
-                (episode_id, timeline_id, step, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ep_id,
                     timeline_id,
                     ep.step,
+                    ep_seq,
                     ep.predicate,
                     ep.summary,
                     ep.location_id,
@@ -75,6 +98,11 @@ class _EpisodeStoreMixin:
                     json.dumps(_pack_episode_metadata(ep)),
                     emb_bytes,
                 ),
+            )
+            stored.append(
+                ep.model_copy(
+                    update={"episode_id": ep_id, "timeline_id": timeline_id, "seq": ep_seq}
+                )
             )
             if not auto_witness_epistemics:
                 continue
@@ -113,6 +141,7 @@ class _EpisodeStoreMixin:
                     step=ep.step,
                     timeline_id=timeline_id,
                 )
+        return stored
 
     def insert_episodes(
         self,
@@ -330,12 +359,12 @@ class _EpisodeStoreMixin:
 
         ctes.append(
             f"""deduped_episodes AS (
-            SELECT e.episode_id, e.timeline_id, e.step, e.predicate, e.summary,
+            SELECT e.episode_id, e.timeline_id, e.step, e.seq, e.predicate, e.summary,
                    e.location_id, e.salience, e.participants, e.witnesses, e.metadata, e.embedding,
                    l.depth,
                    ROW_NUMBER() OVER (
                        PARTITION BY e.episode_id
-                       ORDER BY l.depth ASC, e.step DESC
+                       ORDER BY l.depth ASC, e.step DESC, e.seq DESC
                    ) AS rn
             FROM episodes e
             JOIN lineage l
@@ -370,17 +399,17 @@ class _EpisodeStoreMixin:
             if match_terms:
                 order_terms.append(f"({' + '.join(match_terms)}) DESC")
 
-            order_terms.extend(["salience DESC", "step DESC"])
+            order_terms.extend(["salience DESC", "step DESC", "seq DESC"])
             order_limit_sql = f"ORDER BY {', '.join(order_terms)} LIMIT :ep_limit"
         else:
-            order_limit_sql = "ORDER BY depth ASC, step DESC"
+            order_limit_sql = "ORDER BY depth ASC, step DESC, seq DESC"
 
         ep_query = (
             LINEAGE_CTE_SQL
             + ",\n        "
             + ",\n        ".join(ctes)
             + f"""
-        SELECT episode_id, timeline_id, step, predicate, summary,
+        SELECT episode_id, timeline_id, step, seq, predicate, summary,
                location_id, salience, participants, witnesses, metadata, embedding
         FROM deduped_episodes
         WHERE rn = 1 {pov_filter_sql}
@@ -446,6 +475,7 @@ class _EpisodeStoreMixin:
                 episode_id=ep_id,
                 timeline_id=row["timeline_id"],
                 step=row["step"],
+                seq=row["seq"],
                 predicate=row["predicate"],
                 summary=row["summary"],
                 location_id=row["location_id"],
@@ -459,7 +489,7 @@ class _EpisodeStoreMixin:
                 metadata=meta,
             )
             items.append((rec, bytes(row["embedding"])))
-        items.sort(key=lambda item: item[0].step, reverse=True)
+        items.sort(key=lambda item: (item[0].step, item[0].seq), reverse=True)
         return items
 
     def get_episode(
@@ -518,7 +548,7 @@ class _EpisodeStoreMixin:
                         continue
             results.append(ep)
 
-        results.sort(key=lambda e: e.step)
+        results.sort(key=lambda e: (e.step, e.seq, e.episode_id))
         return results
 
     # --- Voice Exemplars Storage ---

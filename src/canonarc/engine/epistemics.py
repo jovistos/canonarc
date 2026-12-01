@@ -594,6 +594,71 @@ def query_awareness(
     )
 
 
+def _is_subset_aligned_dict(
+    believed: dict[str, Any] | str,
+    ground_truth: dict[str, Any] | str | None,
+) -> bool:
+    """Returns True when ``believed`` is a non-empty dict matching ``ground_truth`` on all its keys."""
+    if not isinstance(believed, dict) or not isinstance(ground_truth, dict) or not believed:
+        return False
+    return all(k in ground_truth and ground_truth[k] == v for k, v in believed.items())
+
+
+def collect_omniscient_beliefs(
+    store: MemoryStore,
+    timeline_id: str,
+    cutoff_step: int,
+) -> list[ResolvedBelief]:
+    """Collects divergent 1st-order beliefs and active higher-order (2nd+) beliefs for omniscient context.
+
+    Returns:
+      - All active 1st-order ``entity``/``edge``/``episode`` beliefs with
+        ``truth_status in ("false", "stale", "deceived")`` (excluding partial-dict
+        entity/edge beliefs that match ground truth on every asserted key unless deceptive).
+      - All active higher-order (``belief_order >= 2``) ``entity``/``edge``/``episode`` beliefs.
+    """
+    chains = store.list_epistemic_observer_chains(timeline_id, cutoff_step)
+    if not chains:
+        return []
+
+    collected: list[ResolvedBelief] = []
+    for chain in chains:
+        resolved = resolve_pov(
+            store,
+            timeline_id,
+            cutoff_step,
+            chain,
+            include_ground_truth=True,
+            epistemic_default="closed",
+        )
+        for b in resolved:
+            if b.target_type not in ("entity", "edge", "episode"):
+                continue
+            if b.belief_order >= 2:
+                collected.append(b)
+                continue
+            if b.truth_status not in ("false", "stale", "deceived"):
+                continue
+            if (
+                b.target_type in ("entity", "edge")
+                and b.truth_status != "deceived"
+                and _is_subset_aligned_dict(b.believed_value, b.ground_truth_value)
+            ):
+                continue
+            collected.append(b)
+
+    collected.sort(
+        key=lambda b: (
+            b.belief_order,
+            tuple(b.observer_chain),
+            b.formed_at_step,
+            b.target_type,
+            b.target_key,
+        )
+    )
+    return collected
+
+
 def resolve_epistemic_disguises(
     *,
     raw_mentions: Sequence[ResolvedMention],

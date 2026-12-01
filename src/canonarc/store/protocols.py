@@ -118,6 +118,11 @@ class MemoryStore(Protocol):
         target_type: TargetType,
         target_key: str,
     ) -> dict[str, Any]: ...
+    def list_epistemic_observer_chains(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+    ) -> list[list[str]]: ...
     def get_lineage_episodes(
         self,
         timeline_id: str,

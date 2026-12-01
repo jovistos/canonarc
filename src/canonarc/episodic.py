@@ -114,7 +114,7 @@ class DefaultEpisodeRanker:
         pinned = pinned_episode_ids or set()
         has_pov = bool(pov_chain or pov_entity_ids)
 
-        scored: list[tuple[float, int, EpisodeRecord]] = []
+        scored: list[tuple[float, int, int, EpisodeRecord]] = []
 
         for ep, emb_bytes in candidates:
             effective_summary = ep.summary
@@ -247,10 +247,10 @@ class DefaultEpisodeRanker:
             if suppress_location:
                 ep_copy.location_id = None
             ep_copy.match_score = round(total_score, 4)
-            scored.append((total_score, ep.step, ep_copy))
+            scored.append((total_score, ep.step, ep.seq, ep_copy))
 
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [item[2] for item in scored[:top_k]]
+        scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        return [item[3] for item in scored[:top_k]]
 
 
 # --- Tier 6 Episode Consolidation ---
