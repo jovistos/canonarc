@@ -13,8 +13,8 @@
       "add_aliases": [],
       "remove_aliases": [],
       "remove": false,
-      "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Julian fled through the passage into the Archive Vault."
+      "caused_by_episode_id": null,
+      "reason": null
     },
     {
       "entity_id": "char_lyra",
@@ -29,8 +29,8 @@
       "add_aliases": [],
       "remove_aliases": [],
       "remove": false,
-      "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "The hooded courier pursued Julian into the Archive Vault."
+      "caused_by_episode_id": null,
+      "reason": null
     }
   ],
   "edges": [
@@ -44,7 +44,7 @@
       "merge": true,
       "remove": false,
       "caused_by_episode_id": "ep_step3_artifact_handoff",
-      "reason": "Lyra closed her gloved fingers around the signet and carried it away."
+      "reason": null
     }
   ],
   "episodes": [
@@ -64,8 +64,6 @@
         "char_julian",
         "char_lyra"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -76,7 +74,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": null,
   "chapter_id": null,

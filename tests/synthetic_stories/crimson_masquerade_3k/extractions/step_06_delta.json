@@ -50,18 +50,38 @@
     }
   ],
   "episodes": [],
-  "inform": [
+  "epistemic_updates": [
     {
-      "episode_id": "ep_step2_secret_confrontation",
-      "entity_id": "char_marcus",
-      "epistemic": "told",
-      "believed_summary": null
+      "scope": "chain",
+      "observer_chain": [
+        "char_marcus"
+      ],
+      "group_members": [],
+      "target_type": "episode",
+      "target_key": "ep_step2_secret_confrontation",
+      "status": "active",
+      "source": "testimony",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": null,
+      "is_deceptive": false,
+      "metadata": {}
     },
     {
-      "episode_id": "ep_step4_past_flashback",
-      "entity_id": "char_julian",
-      "epistemic": "forgotten",
-      "believed_summary": null
+      "scope": "chain",
+      "observer_chain": [
+        "char_julian"
+      ],
+      "group_members": [],
+      "target_type": "episode",
+      "target_key": "ep_step4_past_flashback",
+      "status": "forgotten",
+      "source": "memory",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": null,
+      "is_deceptive": false,
+      "metadata": {}
     }
   ],
   "is_flashback": false,

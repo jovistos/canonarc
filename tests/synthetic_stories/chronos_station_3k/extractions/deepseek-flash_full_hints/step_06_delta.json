@@ -49,49 +49,39 @@
       "reason": null
     }
   ],
-  "episodes": [
+  "episodes": [],
+  "epistemic_updates": [
     {
-      "episode_id": "ep_step6_memory_draught",
-      "timeline_id": "main",
-      "step": 6,
-      "predicate": "revelation",
-      "summary": "Lyra exposed Julian's theft and deception in the Council Chamber; Julian drank a memory-erasing draught, forgetting the past treaty trust.",
-      "participants": {
-        "char_lyra": "actor",
-        "char_marcus": "reactor",
-        "char_julian": "target",
-        "char_elena": "observer",
-        "item_signet": "instrument"
-      },
-      "witnesses": [
-        "char_elena",
-        "char_marcus",
-        "char_lyra"
+      "scope": "chain",
+      "observer_chain": [
+        "char_marcus"
       ],
-      "known_by": {},
-      "believed_summaries": {},
-      "location_id": "loc_council",
-      "story_time": null,
-      "chapter_id": null,
-      "scene_id": null,
-      "consolidated_from": [],
-      "salience": 8.0,
-      "metadata": {},
-      "match_score": 0.0
-    }
-  ],
-  "inform": [
-    {
-      "episode_id": "ep_step2_secret_confrontation",
-      "entity_id": "char_marcus",
-      "epistemic": "told",
-      "believed_summary": null
+      "group_members": [],
+      "target_type": "episode",
+      "target_key": "ep_step2_secret_confrontation",
+      "status": "active",
+      "source": "testimony",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": null,
+      "is_deceptive": false,
+      "metadata": {}
     },
     {
-      "episode_id": "ep_step4_past_flashback",
-      "entity_id": "char_julian",
-      "epistemic": "forgotten",
-      "believed_summary": null
+      "scope": "chain",
+      "observer_chain": [
+        "char_julian"
+      ],
+      "group_members": [],
+      "target_type": "episode",
+      "target_key": "ep_step4_past_flashback",
+      "status": "forgotten",
+      "source": "memory",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": null,
+      "is_deceptive": false,
+      "metadata": {}
     }
   ],
   "is_flashback": false,

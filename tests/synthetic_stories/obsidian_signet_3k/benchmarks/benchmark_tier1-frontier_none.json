@@ -4,7 +4,7 @@
   "story_model": "deepseek-flash",
   "extraction_model": "tier1-frontier",
   "guidance_mode": "none",
-  "run_cache_key": "f66ed2653f0105299572ad619a4a2704bc5f7889fae164e2ad8379c228c31fff",
+  "run_cache_key": "36a703fc6d2ce7442efc4187cabc441a802ec523b879c6d122253a5d1c87d029",
   "checks_passed": 50,
   "checks_total": 50,
   "step_delta_checks_passed": 8,
@@ -46,6 +46,7 @@
       "location_delta_f1": 1.0,
       "room_occupancy_jaccard": 1.0,
       "room_occupancy_exact_rate": 1.0,
+      "character_location_accuracy": 1.0,
       "mood_exact_accuracy": 1.0,
       "mood_soft_accuracy": 1.0,
       "mood_delta_f1": 1.0,
@@ -56,6 +57,7 @@
       "edge_delta_recall": 1.0,
       "edge_delta_f1": 1.0,
       "edge_register_accuracy": 1.0,
+      "voice_register_accuracy": 1.0,
       "causal_link_accuracy": 1.0
     },
     "schema_and_id_hygiene": {
@@ -82,6 +84,7 @@
         "step": 1,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -98,6 +101,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 2,
+          "total": 2
         },
         "witness": {
           "tp": 4,
@@ -136,6 +143,7 @@
         "step": 2,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -152,6 +160,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -190,6 +202,7 @@
         "step": 3,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -206,6 +219,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -244,6 +261,7 @@
         "step": 4,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -260,6 +278,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 0,
+          "total": 0
         },
         "witness": {
           "tp": 2,
@@ -298,6 +320,7 @@
         "step": 5,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -314,6 +337,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 2,
@@ -352,6 +379,7 @@
         "step": 6,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -368,6 +396,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 0,
@@ -456,8 +488,8 @@
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
     "api_calls": 6,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
     "latency_ms": 5700.0,
@@ -474,17 +506,17 @@
     }
   },
   "llm_extraction_current_run_billable_usage": {
-    "prompt_tokens": 0,
-    "completion_tokens": 0,
-    "total_tokens": 0,
+    "prompt_tokens": 22800,
+    "completion_tokens": 2520,
+    "total_tokens": 25320,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
-    "api_calls": 0,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "api_calls": 6,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 0.0,
+    "latency_ms": 5700.0,
     "cost_estimate": {
       "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
@@ -504,8 +536,8 @@
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 1070,
     "api_calls": 7,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
     "latency_ms": 5700.0,

@@ -51,7 +51,7 @@
     {
       "episode_id": "ep_step3_artifact_handoff",
       "timeline_id": "main",
-      "step": 0,
+      "step": 3,
       "predicate": "item_transfer",
       "summary": "Julian handed the Obsidian Signet to the hooded courier and fled into Archive Vault.",
       "participants": {
@@ -64,8 +64,6 @@
         "char_julian",
         "char_lyra"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -76,7 +74,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": "day_1_dusk",
   "chapter_id": "ch_1",

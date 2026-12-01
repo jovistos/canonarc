@@ -5,7 +5,7 @@
     {
       "episode_id": "ep_step1_opening_briefing",
       "timeline_id": "main",
-      "step": 0,
+      "step": 1,
       "predicate": "briefing",
       "summary": "Elena and the hooded courier briefed Marcus in Council Chamber.",
       "participants": {
@@ -19,8 +19,6 @@
         "char_lyra",
         "char_julian"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -31,7 +29,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": "day_1_dusk",
   "chapter_id": "ch_1",

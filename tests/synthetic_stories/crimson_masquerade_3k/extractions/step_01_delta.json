@@ -7,7 +7,7 @@
       "timeline_id": "main",
       "step": 1,
       "predicate": "briefing",
-      "summary": "Elena directed Marcus to review confidential reports before the royal guard closed the gates, while a hooded courier delivered sealed despatches from the northern frontier bearing the wolf seal and requested urgent military assessment. Julian watched uneasily from the table's edge.",
+      "summary": "Elena directs Marcus to review confidential reports before the royal guard closes the gates; the hooded courier delivers sealed dispatches from the northern border requiring urgent military assessment.",
       "participants": {
         "char_elena": "actor",
         "char_marcus": "target",
@@ -19,8 +19,6 @@
         "char_lyra",
         "char_julian"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": null,
       "chapter_id": null,
@@ -31,7 +29,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": false,
   "story_time": null,
   "chapter_id": null,

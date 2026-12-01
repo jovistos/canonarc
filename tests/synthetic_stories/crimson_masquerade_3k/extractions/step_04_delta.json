@@ -7,7 +7,7 @@
       "base_attributes": {},
       "state": {
         "mood": "naive_trusting",
-        "trust_in_julian": "implicit"
+        "trusted_julian": true
       },
       "private_state": {},
       "merge_state": true,
@@ -15,7 +15,7 @@
       "remove_aliases": [],
       "remove": false,
       "caused_by_episode_id": "ep_step4_past_flashback",
-      "reason": "Flashback: during the winter treaty signing, Elena was young and naive, trusting Julian implicitly."
+      "reason": null
     }
   ],
   "edges": [
@@ -24,13 +24,13 @@
       "target_id": "char_julian",
       "relation_type": "trust",
       "state": {
-        "level": "implicit",
+        "level": "high",
         "context": "winter siege treaty signing"
       },
       "merge": true,
       "remove": false,
       "caused_by_episode_id": "ep_step4_past_flashback",
-      "reason": "Elena trusted Julian implicitly during the treaty signing."
+      "reason": null
     }
   ],
   "episodes": [
@@ -48,8 +48,6 @@
         "char_elena",
         "char_julian"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_council",
       "story_time": "10_years_ago",
       "chapter_id": null,
@@ -60,7 +58,7 @@
       "match_score": 0.0
     }
   ],
-  "inform": [],
+  "epistemic_updates": [],
   "is_flashback": true,
   "story_time": "10_years_ago",
   "chapter_id": null,

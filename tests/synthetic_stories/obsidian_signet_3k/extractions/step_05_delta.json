@@ -15,10 +15,7 @@
           "alias": "the hooded courier",
           "entity_id": "char_lyra",
           "kind": "disguise",
-          "known_to": [
-            "char_elena",
-            "char_julian"
-          ],
+          "lang": null,
           "persona_name": "Courier",
           "valid_from_step": 0,
           "valid_to_step": null
@@ -83,7 +80,7 @@
     {
       "episode_id": "ep_step5_disguise_unmasked",
       "timeline_id": "main",
-      "step": 0,
+      "step": 5,
       "predicate": "revelation",
       "summary": "Lyra unmasked her the hooded courier disguise to Julian in Archive Vault.",
       "participants": {
@@ -94,8 +91,6 @@
         "char_lyra",
         "char_julian"
       ],
-      "known_by": {},
-      "believed_summaries": {},
       "location_id": "loc_vault",
       "story_time": null,
       "chapter_id": null,
@@ -106,12 +101,45 @@
       "match_score": 0.0
     }
   ],
-  "inform": [
+  "epistemic_updates": [
     {
-      "episode_id": "ep_step2_secret_confrontation",
-      "entity_id": "char_marcus",
-      "epistemic": "deceived",
-      "believed_summary": "Northern raiders broke into the annex and stole the Obsidian Signet while Julian defended the ledger."
+      "scope": "chain",
+      "observer_chain": [
+        "char_elena",
+        "char_julian"
+      ],
+      "group_members": [],
+      "target_type": "alias",
+      "target_key": "the hooded courier",
+      "status": "active",
+      "source": "perception",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": {
+        "alias": "the hooded courier",
+        "entity_id": "char_lyra",
+        "disguise_pierced": true
+      },
+      "is_deceptive": false,
+      "metadata": {}
+    },
+    {
+      "scope": "chain",
+      "observer_chain": [
+        "char_marcus"
+      ],
+      "group_members": [],
+      "target_type": "episode",
+      "target_key": "ep_step2_secret_confrontation",
+      "status": "active",
+      "source": "testimony",
+      "representation": "explicit",
+      "as_of_step": null,
+      "believed_payload": {
+        "summary": "Northern raiders broke into the annex and stole the Obsidian Signet while Julian defended the ledger."
+      },
+      "is_deceptive": true,
+      "metadata": {}
     }
   ],
   "is_flashback": false,
