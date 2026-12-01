@@ -1,40 +1,14 @@
 from __future__ import annotations
 
-from ..models import EpisodeGap, EpisodeRecord, StepContext
+from ..models import StepContext
 from .formatting import (
     EpisodeOrdering,
-    _format_episode_awareness_tags,
-    _order_episodes,
-    _scene_agent_ids,
+    _direct_common_knowledge_episode_ids,
+    _format_epistemic_episode_timeline,
+    _format_nested_pov_banner,
     _validate_episode_ordering,
 )
 from .policy import SchemaPolicy
-
-
-def _format_name_list(names: list[str]) -> str:
-    if len(names) <= 1:
-        return names[0] if names else ""
-    if len(names) == 2:
-        return f"{names[0]} and {names[1]}"
-    return f"{', '.join(names[:-1])}, and {names[-1]}"
-
-
-def _format_pov_chain_header(pov_chain: list[str], entity_names: dict[str, str]) -> str:
-    names = [entity_names.get(eid, eid) for eid in pov_chain]
-    inner = f"{names[-1]}'s knowledge"
-    for name in reversed(names[1:-1]):
-        inner = f"what {name} knows about {inner}"
-    return f"Perspective: What {names[0]} knows about {inner}"
-
-
-def _format_episode_gap(gap: EpisodeGap) -> str:
-    turn_word = "turn" if gap.count == 1 else "turns"
-    if gap.start_step == gap.end_step:
-        return f"- [Turn {gap.start_step}: {gap.count} {turn_word} occurred while absent/unobserved]"
-    return (
-        f"- [Turns {gap.start_step}\u2013{gap.end_step}: "
-        f"{gap.count} {turn_word} occurred while absent/unobserved]"
-    )
 
 
 class ConversationalPreset:
@@ -80,35 +54,15 @@ class ConversationalPreset:
     def format_prompt_context(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Conversation Context (Turn {ctx.step})"]
 
-        has_nested_pov = len(ctx.pov_chain) >= 2
-        ck_set = set(ctx.common_knowledge_episode_ids)
-        prov_map = ctx.episode_provenance
-        direct_ck_ids = {
-            ep.episode_id
-            for ep in ctx.episodes
-            if ep.episode_id in ck_set
-            and (
-                ep.episode_id not in prov_map
-                or prov_map[ep.episode_id].is_direct_witness
+        direct_ck_ids = _direct_common_knowledge_episode_ids(ctx)
+        lines.extend(
+            _format_nested_pov_banner(
+                ctx,
+                direct_ck_ids=direct_ck_ids,
+                item_plural="turns",
+                witness_verb="heard",
             )
-        }
-        returned_ck_count = len(direct_ck_ids)
-
-        if has_nested_pov:
-            lines.append(_format_pov_chain_header(ctx.pov_chain, ctx.entity_names))
-            if returned_ck_count > 0:
-                names = [ctx.entity_names.get(eid, eid) for eid in ctx.pov_chain]
-                joined_names = _format_name_list(names)
-                if returned_ck_count == len(ctx.episodes):
-                    lines.append(
-                        f"Co-presence: {joined_names} were co-present and directly heard "
-                        "the turns below together."
-                    )
-                else:
-                    lines.append(
-                        f"Co-presence: {joined_names} were co-present and directly heard "
-                        "the turns marked `co-present` together."
-                    )
+        )
 
         if ctx.entities:
             lines.append("\n#### Participants:")
@@ -141,60 +95,19 @@ class ConversationalPreset:
         show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
         if ctx.episodes or show_gaps:
             lines.append("\n#### Conversation History:")
-            scene_char_ids = _scene_agent_ids(ctx)
-
-            def _format_episode_line(ep: EpisodeRecord) -> str:
-                prov = prov_map.get(ep.episode_id)
-                if prov is not None and not prov.is_direct_witness:
-                    by_str = (
-                        f" by {ctx.entity_names.get(prov.informed_by, prov.informed_by)}"
-                        if prov.informed_by
-                        else ""
-                    )
-                    shared_str = (
-                        " | shared briefing"
-                        if (has_nested_pov and ep.episode_id in ck_set)
-                        else ""
-                    )
-                    source_label = (
-                        "secondhand" if prov.source == "testimony" else prov.source
-                    )
-                    return (
-                        f"- [Turn {ep.step} | reported at Turn {prov.formed_at_step} "
-                        f"({source_label}{by_str}){shared_str}] {ep.summary}"
-                    )
-
-                awareness_str = _format_episode_awareness_tags(
+            lines.extend(
+                _format_epistemic_episode_timeline(
                     ctx,
-                    ep.episode_id,
+                    order_by=self.order_episodes_by,
                     show_awareness=self.show_awareness,
                     show_ignorant=self.show_ignorant,
-                    scene_char_ids=scene_char_ids,
+                    direct_ck_ids=direct_ck_ids,
+                    step_label="Turn",
+                    step_label_plural="Turns",
+                    gap_unit_singular="turn",
+                    gap_unit_plural="turns",
                 )
-                co_present_str = (
-                    " | co-present"
-                    if (has_nested_pov and ep.episode_id in direct_ck_ids)
-                    else ""
-                )
-                loc_str = f" @ {ep.location_id}" if ep.location_id else ""
-                return (
-                    f"- [Turn {ep.step} | {ep.predicate}{loc_str}"
-                    f"{awareness_str}{co_present_str}] {ep.summary}"
-                )
-
-            ordered_episodes = _order_episodes(ctx.episodes, self.order_episodes_by)
-            if show_gaps:
-                timeline_items: list[tuple[int, int, str]] = []
-                for gap in ctx.episode_gaps:
-                    timeline_items.append((gap.start_step, 0, _format_episode_gap(gap)))
-                for idx, ep in enumerate(ordered_episodes):
-                    timeline_items.append((ep.step, 1 + idx, _format_episode_line(ep)))
-                timeline_items.sort(key=lambda item: (item[0], item[1]))
-                for _, _, line in timeline_items:
-                    lines.append(line)
-            else:
-                for ep in ordered_episodes:
-                    lines.append(_format_episode_line(ep))
+            )
 
         if ctx.voice_exemplars:
             lines.append("\n#### Prior Utterances:")

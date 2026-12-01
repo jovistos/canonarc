@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from ..models import EpisodeRecord, StepContext, VoiceExemplar
+from ..models import EpisodeGap, EpisodeRecord, StepContext, VoiceExemplar
 
 EpisodeOrdering = Literal["score", "step"]
 
@@ -82,6 +82,165 @@ def _validate_episode_ordering(order_by: str) -> EpisodeOrdering:
             f"Invalid order_episodes_by: {order_by!r}. Expected 'score' or 'step'."
         )
     return order_by  # type: ignore[return-value]
+
+
+def _format_name_list(names: Sequence[str]) -> str:
+    if len(names) <= 1:
+        return names[0] if names else ""
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def _format_pov_chain_header(pov_chain: Sequence[str], entity_names: Mapping[str, str]) -> str:
+    names = [entity_names.get(eid, eid) for eid in pov_chain]
+    inner = f"{names[-1]}'s knowledge"
+    for name in reversed(names[1:-1]):
+        inner = f"what {name} knows about {inner}"
+    return f"Perspective: What {names[0]} knows about {inner}"
+
+
+def _format_episode_gap(
+    gap: EpisodeGap,
+    *,
+    step_label: str = "Step",
+    step_label_plural: str | None = None,
+    unit_singular: str = "event",
+    unit_plural: str | None = None,
+) -> str:
+    plural_step = step_label_plural or f"{step_label}s"
+    plural_unit = unit_plural or f"{unit_singular}s"
+    unit_word = unit_singular if gap.count == 1 else plural_unit
+    if gap.start_step == gap.end_step:
+        return (
+            f"- [{step_label} {gap.start_step}: {gap.count} {unit_word} "
+            "occurred while absent/unobserved]"
+        )
+    return (
+        f"- [{plural_step} {gap.start_step}\u2013{gap.end_step}: "
+        f"{gap.count} {unit_word} occurred while absent/unobserved]"
+    )
+
+
+def _direct_common_knowledge_episode_ids(ctx: StepContext) -> set[str]:
+    ck_set = set(ctx.common_knowledge_episode_ids)
+    prov_map = ctx.episode_provenance
+    return {
+        ep.episode_id
+        for ep in ctx.episodes
+        if ep.episode_id in ck_set
+        and (ep.episode_id not in prov_map or prov_map[ep.episode_id].is_direct_witness)
+    }
+
+
+def _format_nested_pov_banner(
+    ctx: StepContext,
+    *,
+    direct_ck_ids: set[str],
+    item_plural: str = "events",
+    witness_verb: str = "witnessed",
+) -> list[str]:
+    if len(ctx.pov_chain) < 2:
+        return []
+    lines = [_format_pov_chain_header(ctx.pov_chain, ctx.entity_names)]
+    returned_ck_count = len(direct_ck_ids)
+    if returned_ck_count > 0:
+        names = [ctx.entity_names.get(eid, eid) for eid in ctx.pov_chain]
+        joined_names = _format_name_list(names)
+        if returned_ck_count == len(ctx.episodes):
+            lines.append(
+                f"Co-presence: {joined_names} were co-present and directly {witness_verb} "
+                f"the {item_plural} below together."
+            )
+        else:
+            lines.append(
+                f"Co-presence: {joined_names} were co-present and directly {witness_verb} "
+                f"the {item_plural} marked `co-present` together."
+            )
+    return lines
+
+
+def _format_epistemic_episode_timeline(
+    ctx: StepContext,
+    *,
+    order_by: EpisodeOrdering,
+    show_awareness: bool,
+    show_ignorant: bool,
+    direct_ck_ids: set[str] | None = None,
+    step_label: str = "Step",
+    step_label_plural: str | None = None,
+    gap_unit_singular: str = "event",
+    gap_unit_plural: str | None = None,
+) -> list[str]:
+    """Formats episodes with provenance, co-presence tags, and optional interleaved EpisodeGaps."""
+    has_nested_pov = len(ctx.pov_chain) >= 2
+    ck_set = set(ctx.common_knowledge_episode_ids)
+    prov_map = ctx.episode_provenance
+    eff_direct_ck_ids = (
+        direct_ck_ids if direct_ck_ids is not None else _direct_common_knowledge_episode_ids(ctx)
+    )
+    scene_char_ids = _scene_agent_ids(ctx)
+
+    def _format_episode_line(ep: EpisodeRecord) -> str:
+        prov = prov_map.get(ep.episode_id)
+        if prov is not None and not prov.is_direct_witness:
+            by_str = (
+                f" by {ctx.entity_names.get(prov.informed_by, prov.informed_by)}"
+                if prov.informed_by
+                else ""
+            )
+            shared_str = (
+                " | shared briefing"
+                if (has_nested_pov and ep.episode_id in ck_set)
+                else ""
+            )
+            source_label = "secondhand" if prov.source == "testimony" else prov.source
+            return (
+                f"- [{step_label} {ep.step} | reported at {step_label} {prov.formed_at_step} "
+                f"({source_label}{by_str}){shared_str}] {ep.summary}"
+            )
+
+        awareness_str = _format_episode_awareness_tags(
+            ctx,
+            ep.episode_id,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+            scene_char_ids=scene_char_ids,
+        )
+        co_present_str = (
+            " | co-present"
+            if (has_nested_pov and ep.episode_id in eff_direct_ck_ids)
+            else ""
+        )
+        loc_str = f" @ {ep.location_id}" if ep.location_id else ""
+        return (
+            f"- [{step_label} {ep.step} | {ep.predicate}{loc_str}"
+            f"{awareness_str}{co_present_str}] {ep.summary}"
+        )
+
+    ordered_episodes = _order_episodes(ctx.episodes, order_by)
+    show_gaps = order_by == "step" and bool(ctx.episode_gaps)
+    if show_gaps:
+        timeline_items: list[tuple[int, int, str]] = []
+        for gap in ctx.episode_gaps:
+            timeline_items.append(
+                (
+                    gap.start_step,
+                    0,
+                    _format_episode_gap(
+                        gap,
+                        step_label=step_label,
+                        step_label_plural=step_label_plural,
+                        unit_singular=gap_unit_singular,
+                        unit_plural=gap_unit_plural,
+                    ),
+                )
+            )
+        for idx, ep in enumerate(ordered_episodes):
+            timeline_items.append((ep.step, 1 + idx, _format_episode_line(ep)))
+        timeline_items.sort(key=lambda item: (item[0], item[1]))
+        return [line for _, _, line in timeline_items]
+    return [_format_episode_line(ep) for ep in ordered_episodes]
 
 
 def _cap_voice_exemplars_per_speaker(
