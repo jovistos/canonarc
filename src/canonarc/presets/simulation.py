@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 from ..models import StepContext
-from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
+from .formatting import (
+    EpisodeOrdering,
+    _format_episode_awareness_tags,
+    _order_episodes,
+    _scene_agent_ids,
+    _validate_episode_ordering,
+)
 from .policy import SchemaPolicy
 
 
@@ -14,7 +20,8 @@ class SimulationPreset:
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "score",
-        show_witnesses: bool = True,
+        show_awareness: bool = True,
+        show_ignorant: bool = False,
     ) -> None:
         self.policy: SchemaPolicy = policy or SchemaPolicy(
             hard_filter_keys=(),
@@ -22,7 +29,8 @@ class SimulationPreset:
         )
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_witnesses: bool = show_witnesses
+        self.show_awareness: bool = show_awareness
+        self.show_ignorant: bool = show_ignorant
 
     def format_prompt_context(self, ctx: StepContext) -> str:
         lines: list[str] = [f"=== Agent Simulation State (Tick {ctx.step}) ==="]
@@ -39,14 +47,18 @@ class SimulationPreset:
                 )
         if ctx.episodes:
             lines.append("Episodic Memory:")
+            scene_char_ids = _scene_agent_ids(ctx)
             for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
-                if self.show_witnesses:
-                    observers = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                    lines.append(
-                        f"  [Tick {ep.step} | {ep.predicate}] {ep.summary} (witnesses={observers})"
-                    )
-                else:
-                    lines.append(f"  [Tick {ep.step} | {ep.predicate}] {ep.summary}")
+                awareness_str = _format_episode_awareness_tags(
+                    ctx,
+                    ep.episode_id,
+                    show_awareness=self.show_awareness,
+                    show_ignorant=self.show_ignorant,
+                    scene_char_ids=scene_char_ids,
+                )
+                lines.append(
+                    f"  [Tick {ep.step} | {ep.predicate}{awareness_str}] {ep.summary}"
+                )
         if ctx.voice_exemplars:
             lines.append("Past Utterance Anchors:")
             for ex in ctx.voice_exemplars:

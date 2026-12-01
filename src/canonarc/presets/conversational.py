@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 from ..models import EpisodeGap, EpisodeRecord, StepContext
-from .formatting import EpisodeOrdering, _order_episodes, _validate_episode_ordering
+from .formatting import (
+    EpisodeOrdering,
+    _format_episode_awareness_tags,
+    _order_episodes,
+    _scene_agent_ids,
+    _validate_episode_ordering,
+)
 from .policy import SchemaPolicy
 
 
@@ -35,8 +41,8 @@ class ConversationalPreset:
     """Preset for multi-party dialogues, meetings, and Theory-of-Mind transcripts (e.g., FANToM).
 
     Defaults to chronological episode ordering (``order_episodes_by="step"``) and epistemic-safe
-    rendering (``show_witnesses=False``, ``show_ignorant=False``) so QA and POV-scoped prompts
-    are not polluted by witness/ignorant metadata tags.
+    rendering (``show_awareness=False``, ``show_ignorant=False``) so QA and POV-scoped prompts
+    are not polluted by omniscient awareness/ignorant metadata tags.
 
     Its ``extraction_instructions()`` guide ``OpenAICompatibleExtractor`` / ``CachedDeltaExtractor``
     to track:
@@ -55,7 +61,7 @@ class ConversationalPreset:
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "step",
-        show_witnesses: bool = False,
+        show_awareness: bool = False,
         show_ignorant: bool = False,
         default_location_id: str = "room",
         away_location_id: str = "away",
@@ -66,7 +72,7 @@ class ConversationalPreset:
         )
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_witnesses: bool = show_witnesses
+        self.show_awareness: bool = show_awareness
         self.show_ignorant: bool = show_ignorant
         self.default_location_id: str = default_location_id
         self.away_location_id: str = away_location_id
@@ -135,11 +141,7 @@ class ConversationalPreset:
         show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
         if ctx.episodes or show_gaps:
             lines.append("\n#### Conversation History:")
-            scene_char_ids = {
-                e.entity_id
-                for e in ctx.entities
-                if e.kind in ("character", "agent") and not e.entity_id.startswith("masked:")
-            }
+            scene_char_ids = _scene_agent_ids(ctx)
 
             def _format_episode_line(ep: EpisodeRecord) -> str:
                 prov = prov_map.get(ep.episode_id)
@@ -162,18 +164,13 @@ class ConversationalPreset:
                         f"({source_label}{by_str}){shared_str}] {ep.summary}"
                     )
 
-                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                known_str = (
-                    f" | known to: {', '.join(known_ids)}"
-                    if (self.show_witnesses and known_ids)
-                    else ""
+                awareness_str = _format_episode_awareness_tags(
+                    ctx,
+                    ep.episode_id,
+                    show_awareness=self.show_awareness,
+                    show_ignorant=self.show_ignorant,
+                    scene_char_ids=scene_char_ids,
                 )
-                ignorant = (
-                    sorted(scene_char_ids - set(known_ids))
-                    if (self.show_ignorant and known_ids)
-                    else []
-                )
-                ignorant_str = f" | ignorant: {', '.join(ignorant)}" if ignorant else ""
                 co_present_str = (
                     " | co-present"
                     if (has_nested_pov and ep.episode_id in direct_ck_ids)
@@ -182,7 +179,7 @@ class ConversationalPreset:
                 loc_str = f" @ {ep.location_id}" if ep.location_id else ""
                 return (
                     f"- [Turn {ep.step} | {ep.predicate}{loc_str}"
-                    f"{known_str}{ignorant_str}{co_present_str}] {ep.summary}"
+                    f"{awareness_str}{co_present_str}] {ep.summary}"
                 )
 
             ordered_episodes = _order_episodes(ctx.episodes, self.order_episodes_by)

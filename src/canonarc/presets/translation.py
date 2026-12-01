@@ -9,8 +9,10 @@ from ..models import ENTITY_KIND_HEADINGS, DirectedEdgeRecord, EntityRecord, Ste
 from .formatting import (
     EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
+    _format_episode_awareness_tags,
     _order_episodes,
     _render_budgeted_blocks,
+    _scene_agent_ids,
     _truncate_attr_value,
     _validate_episode_ordering,
 )
@@ -47,8 +49,8 @@ class TranslationPreset:
         entity_grouping: EntityGrouping = "flat",
         section_headers: Mapping[str, str] | None = None,
         order_episodes_by: EpisodeOrdering = "score",
-        show_witnesses: bool = True,
-        show_ignorant: bool = True,
+        show_awareness: bool = True,
+        show_ignorant: bool = False,
     ) -> None:
         if include_kind not in (True, False, "non_character"):
             raise ValueError(
@@ -85,7 +87,7 @@ class TranslationPreset:
         self.show_entity_ids: bool = show_entity_ids
         self.include_kind: bool | Literal["non_character"] = include_kind
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_witnesses: bool = show_witnesses
+        self.show_awareness: bool = show_awareness
         self.show_ignorant: bool = show_ignorant
         self.extra_attributes: tuple[str, ...] = tuple(extra_attributes)
         self.max_attr_chars: int | None = max_attr_chars
@@ -326,39 +328,17 @@ class TranslationPreset:
         ep_header = self.section_headers["episodes"]
         ep_lines: list[str] = []
         if ctx.episodes:
-            scene_char_ids = {
-                e.entity_id
-                for e in ctx.entities
-                if e.kind == "character" and not e.entity_id.startswith("masked:")
-            }
+            scene_char_ids = _scene_agent_ids(ctx)
             for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
-                known_ids = sorted(set(ep.participants.keys()) | set(ep.witnesses))
-                if known_ids:
-                    if self.show_witnesses:
-                        known_labels = (
-                            known_ids
-                            if id_labels is None
-                            else [id_labels.get(eid, eid) for eid in known_ids]
-                        )
-                        known_str = f" | known to: {', '.join(known_labels)}"
-                    else:
-                        known_str = ""
-                    if self.show_ignorant:
-                        ignorant_ids = sorted(scene_char_ids - set(known_ids))
-                        ignorant_labels = (
-                            ignorant_ids
-                            if id_labels is None
-                            else [id_labels.get(eid, eid) for eid in ignorant_ids]
-                        )
-                        ignorant_str = (
-                            f" | ignorant: {', '.join(ignorant_labels)}" if ignorant_labels else ""
-                        )
-                    else:
-                        ignorant_str = ""
-                else:
-                    known_str = ""
-                    ignorant_str = ""
-                ep_lines.append(f"- [Step {ep.step}{known_str}{ignorant_str}] {ep.summary}")
+                awareness_str = _format_episode_awareness_tags(
+                    ctx,
+                    ep.episode_id,
+                    show_awareness=self.show_awareness,
+                    show_ignorant=self.show_ignorant,
+                    scene_char_ids=scene_char_ids,
+                    id_labels=id_labels,
+                )
+                ep_lines.append(f"- [Step {ep.step}{awareness_str}] {ep.summary}")
 
         # Tier 5 Voice Bank anchor block
         voice_header = self.section_headers["voice"]
