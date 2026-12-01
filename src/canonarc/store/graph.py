@@ -36,7 +36,7 @@ class _GraphStoreMixin:
             *,
             timeline_id: str = "main",
             auto_witness_epistemics: bool = True,
-        ) -> None: ...
+        ) -> list[EpisodeRecord]: ...
         def _insert_epistemic_updates_in_tx(
             self,
             updates: Sequence[EpistemicUpdate],
@@ -562,8 +562,7 @@ class _GraphStoreMixin:
                         ep.episode_id, b""
                     )
                     to_insert.append((item, emb))
-                    committed_episodes.append(item)
-                self._insert_episodes_in_tx(
+                committed_episodes = self._insert_episodes_in_tx(
                     to_insert,
                     timeline_id=timeline_id,
                     auto_witness_epistemics=auto_witness_epistemics,

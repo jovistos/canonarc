@@ -241,7 +241,7 @@ def test_detect_joining_and_find_unobserved_episodes() -> None:
     assert detect_joining_participants(engine, 3, location_id="room") == ["charlie"]
 
     unobserved = find_unobserved_episodes(engine, "charlie", before_step=3)
-    assert [ep.episode_id for ep in unobserved] == ["ep_distrust", "ep_vault"]
+    assert [ep.episode_id for ep in unobserved] == ["ep_vault", "ep_distrust"]
 
     # Alice already observed both episodes at step 2
     assert find_unobserved_episodes(engine, "alice", before_step=3) == []

@@ -185,6 +185,7 @@ class EpisodeRecord(BaseModel):
     episode_id: str = ""
     timeline_id: str = "main"
     step: int = 0
+    seq: int = 0
     predicate: str = Field(
         default="event",
         description="Category of episode, e.g. 'argument', 'betrayal', 'item_transfer', 'revelation'",

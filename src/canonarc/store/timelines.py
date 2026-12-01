@@ -909,12 +909,13 @@ class _TimelineStoreMixin:
                 export_store.conn.execute(
                     """
                     INSERT OR REPLACE INTO episodes
-                    (episode_id, timeline_id, step, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-                    VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+                    VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ep.episode_id,
                         ep.step,
+                        ep.seq,
                         ep.predicate,
                         ep.summary,
                         ep.location_id,

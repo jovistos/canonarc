@@ -65,7 +65,7 @@ def _select_consolidation_targets(
         and (not preserve_provenance or ep.episode_id not in pinned_ids)
         and (not preserve_deceived or not _has_deceived_belief(ep.episode_id))
     ]
-    targets.sort(key=lambda ep: (ep.step, ep.episode_id))
+    targets.sort(key=lambda ep: (ep.step, ep.seq, ep.episode_id))
     return targets
 
 

@@ -70,9 +70,9 @@ def _order_episodes(
     episodes: Sequence[EpisodeRecord],
     order_by: EpisodeOrdering,
 ) -> list[EpisodeRecord]:
-    """Returns episodes in retrieval-score order or chronological (step) order."""
+    """Returns episodes in retrieval-score order or chronological (step, seq) order."""
     if order_by == "step":
-        return sorted(episodes, key=lambda ep: (ep.step, ep.episode_id))
+        return sorted(episodes, key=lambda ep: (ep.step, ep.seq, ep.episode_id))
     return list(episodes)
 
 
