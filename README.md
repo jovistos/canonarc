@@ -261,6 +261,7 @@ engine.record_belief(
     target_key="ep_step82_prophecy_dispute",
     source="testimony",
     believed_payload={"summary": "Arthur reprimanded Merlin over a missing supply ledger."},
+    is_deceptive=True,
 )
 
 # Mordred recalls the cover story — scored directly against believed_embedding, never the secret!

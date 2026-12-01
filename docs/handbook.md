@@ -328,6 +328,7 @@ CREATE TABLE IF NOT EXISTS epistemic_states (
     representation     TEXT NOT NULL DEFAULT 'explicit',     -- 'explicit' | 'implicit'
     as_of_step         INTEGER,
     believed_payload   TEXT,
+    is_deceptive       INTEGER NOT NULL DEFAULT 0,
     believed_embedding BLOB NOT NULL DEFAULT X'',
     metadata           TEXT NOT NULL DEFAULT '{}'
 );
@@ -1173,6 +1174,7 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
         target_key="ep_arg_82",
         source="testimony",
         believed_payload={"summary": "Arthur reprimanded Merlin over a missing grain ledger."},
+        is_deceptive=True,
     )
 
     # --- RETRIEVAL COMPARISON AT STEP 95 ---
