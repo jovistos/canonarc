@@ -274,6 +274,7 @@ def test_provenance_and_deceived_epistemic_protection():
             target_key="ep_deceived",
             source="testimony",
             believed_payload={"summary": "Julian filed the ledger properly."},
+            is_deceptive=True,
         )
         # Steps 3, 4: ordinary low-salience episodes with different POVs
         engine.index_episodes(

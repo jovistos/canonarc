@@ -9,7 +9,7 @@ from canonarc import (
     EpistemicUpdate,
     SchemaPolicy,
     StepDelta,
-    is_deceptive_payload,
+    extract_episode_override_summary,
 )
 
 
@@ -65,11 +65,23 @@ def _seed_engine(*, policy: SchemaPolicy | None = None) -> CanonArcEngine:
     return engine
 
 
-def test_is_deceptive_payload_helper() -> None:
-    assert is_deceptive_payload(None) is False
-    assert is_deceptive_payload({"summary": "False cover story"}) is True
-    assert is_deceptive_payload({"summary": "False cover story", "deceptive": True}) is True
-    assert is_deceptive_payload({"summary": "Truthful partial recap", "deceptive": False}) is False
+def test_epistemic_update_is_deceptive_defaults_false_and_in_schema() -> None:
+    upd = EpistemicUpdate(
+        scope="chain",
+        observer_chain=["charlie"],
+        target_type="episode",
+        target_key="ep_launch",
+        source="testimony",
+        believed_payload={"summary": "Truthful partial recap"},
+    )
+    assert upd.is_deceptive is False
+    schema = StepDelta.model_json_schema()
+    ep_props = schema["$defs"]["EpistemicUpdate"]["properties"]
+    assert "is_deceptive" in ep_props
+    assert ep_props["is_deceptive"]["default"] is False
+    assert extract_episode_override_summary(None) is None
+    assert extract_episode_override_summary({"summary": "  Recap  "}) == "Recap"
+    assert extract_episode_override_summary(None, {"relayed_summary": "Relayed"}) == "Relayed"
 
 
 def test_truthful_relayed_testimony_separates_from_direct_witnessing_and_deception() -> None:
@@ -90,7 +102,6 @@ def test_truthful_relayed_testimony_separates_from_direct_witnessing_and_decepti
                     source="testimony",
                     believed_payload={
                         "summary": "Bob told Charlie that the launch is Friday.",
-                        "deceptive": False,
                     },
                     metadata={"informed_by": "bob"},
                 )
@@ -202,6 +213,7 @@ def test_deceptive_testimony_preserves_deceived_semantics_without_prompt_leak() 
                     status="active",
                     source="testimony",
                     believed_payload={"summary": "Bob claimed the launch was cancelled."},
+                    is_deceptive=True,
                 )
             ]
         ),
@@ -322,7 +334,6 @@ def test_multi_pov_any_vs_all_common_ground_with_relayed_testimony() -> None:
                     source="testimony",
                     believed_payload={
                         "summary": "The launch is Friday.",
-                        "deceptive": False,
                     },
                 )
             ]
@@ -363,7 +374,6 @@ def test_group_testimony_does_not_claim_direct_copresence_in_nested_pov() -> Non
                     source="testimony",
                     believed_payload={
                         "summary": "Bob briefed Charlie in front of Alice that the launch is Friday.",
-                        "deceptive": False,
                     },
                 )
             ]
@@ -396,7 +406,6 @@ def test_testimony_upgrades_to_direct_perception() -> None:
                     source="testimony",
                     believed_payload={
                         "summary": "The launch is Friday.",
-                        "deceptive": False,
                     },
                 )
             ]
@@ -504,7 +513,6 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
                     source="testimony",
                     believed_payload={
                         "summary": "Dave told Charlie the launch is Friday.",
-                        "deceptive": False,
                     },
                     metadata={"informed_by": "dave"},
                 )
@@ -551,3 +559,188 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
         include_epistemic_gaps=True,
     )
     assert ctx_c_after.episode_gaps == [EpisodeGap(start_step=3, end_step=4, count=2)]
+
+
+def test_graph_belief_truth_status_distinguishes_honest_error_stale_and_deception(tmp_path) -> None:
+    """Explicit is_deceptive cleanly separates honest graph mistakes, stale watermarks, and deception."""
+    from canonarc import EntityRecord
+
+    db_path = tmp_path / "graph_truth.db"
+    snap_path = tmp_path / "graph_truth_snap.db"
+    engine = CanonArcEngine(db_path, epistemic_default="closed")
+    engine.register_entity(
+        EntityRecord(entity_id="char_target", canonical_name="Target", state={"status": "alive", "loc": "hall"}),
+        step=0,
+    )
+    engine.register_entity(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
+    engine.register_entity(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
+    engine.register_entity(EntityRecord(entity_id="char_carol", canonical_name="Carol"), step=0)
+    engine.register_entity(EntityRecord(entity_id="char_dave", canonical_name="Dave"), step=0)
+    engine.register_entity(EntityRecord(entity_id="char_eve", canonical_name="Eve"), step=0)
+
+    # 1. Honest mistake (is_deceptive=False, no watermark, wrong payload) -> "false" (NOT "aligned")
+    engine.record_belief(
+        1,
+        observer_chain=["char_alice"],
+        target_type="entity",
+        target_key="char_target",
+        source="inference",
+        believed_payload={"status": "dead"},
+        is_deceptive=False,
+    )
+    # 2. Watermarked partial override (is_deceptive=False, as_of_step=0, diverges from GT) -> "stale"
+    engine.record_belief(
+        1,
+        observer_chain=["char_bob"],
+        target_type="entity",
+        target_key="char_target",
+        source="perception",
+        as_of_step=0,
+        believed_payload={"loc": None},
+        is_deceptive=False,
+    )
+    # 3. Matching override (is_deceptive=False, matches GT) -> "aligned"
+    engine.record_belief(
+        1,
+        observer_chain=["char_carol"],
+        target_type="entity",
+        target_key="char_target",
+        source="testimony",
+        believed_payload={"status": "alive", "loc": "hall"},
+        is_deceptive=False,
+    )
+    # 4. Deceptive testimony (is_deceptive=True, source="testimony") -> "deceived"
+    engine.record_belief(
+        1,
+        observer_chain=["char_dave"],
+        target_type="entity",
+        target_key="char_target",
+        source="testimony",
+        believed_payload={"status": "dead"},
+        is_deceptive=True,
+    )
+    # 5. Deceptive non-testimony (is_deceptive=True, source="inference") -> "false"
+    engine.record_belief(
+        1,
+        observer_chain=["char_eve"],
+        target_type="entity",
+        target_key="char_target",
+        source="inference",
+        believed_payload={"status": "dead"},
+        is_deceptive=True,
+    )
+
+    def _status(obs: str) -> str:
+        beliefs = {b.target_key: b for b in engine.resolve_pov([obs], at_step=1, epistemic_default="closed")}
+        return beliefs["char_target"].truth_status
+
+    assert _status("char_alice") == "false"
+    assert _status("char_bob") == "stale"
+    assert _status("char_carol") == "aligned"
+    assert _status("char_dave") == "deceived"
+    assert _status("char_eve") == "false"
+
+    # Snapshot export preserves is_deceptive for both True and False rows
+    engine.export_snapshot(snap_path, at_step=1)
+    engine.close()
+
+    snap_engine = CanonArcEngine(snap_path, epistemic_default="closed")
+    try:
+        assert {
+            b.target_key: b for b in snap_engine.resolve_pov(["char_alice"], at_step=1, epistemic_default="closed")
+        }["char_target"].truth_status == "false"
+        assert {
+            b.target_key: b for b in snap_engine.resolve_pov(["char_dave"], at_step=1, epistemic_default="closed")
+        }["char_target"].truth_status == "deceived"
+    finally:
+        snap_engine.close()
+
+
+def test_legacy_schema_v2_migrates_is_deceptive_column(tmp_path) -> None:
+    """Opening a legacy v2 SQLite DB without epistemic_states.is_deceptive migrates it idempotently."""
+    import sqlite3
+
+    from canonarc.store import CausalStore
+
+    db_path = tmp_path / "legacy_v2.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE timelines (
+            timeline_id TEXT PRIMARY KEY,
+            parent_id TEXT,
+            fork_step INTEGER,
+            metadata TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO timelines VALUES ('main', NULL, NULL, '{}');
+        CREATE TABLE epistemic_states (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timeline_id TEXT NOT NULL,
+            step INTEGER NOT NULL,
+            scope TEXT NOT NULL DEFAULT 'chain',
+            observer_chain TEXT NOT NULL DEFAULT '',
+            belief_order INTEGER NOT NULL DEFAULT 1,
+            target_type TEXT NOT NULL,
+            target_key TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            source TEXT NOT NULL DEFAULT 'perception',
+            representation TEXT NOT NULL DEFAULT 'explicit',
+            as_of_step INTEGER,
+            believed_payload TEXT,
+            believed_embedding BLOB NOT NULL DEFAULT X'',
+            metadata TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO epistemic_states
+            (timeline_id, step, scope, observer_chain, belief_order, target_type, target_key, status, source, believed_payload)
+        VALUES
+            ('main', 1, 'chain', 'alice', 1, 'episode', 'ep_1', 'active', 'testimony', '{"summary": "Legacy recap"}');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = CausalStore(db_path)
+    try:
+        cols = {
+            str(r[1]) for r in store.conn.execute("PRAGMA table_info(epistemic_states)").fetchall()
+        }
+        assert "is_deceptive" in cols
+        ver = store.conn.execute(
+            "SELECT value FROM store_metadata WHERE key = 'schema_version'"
+        ).fetchone()
+        assert ver is not None and ver[0] == "3"
+
+        beliefs = store.get_active_beliefs("main", 5, ["alice"], target_types=("episode",))
+        assert len(beliefs) == 1
+        assert beliefs[0]["is_deceptive"] is False
+    finally:
+        store.close()
+
+
+def test_entity_merge_migration_preserves_is_deceptive() -> None:
+    """migrate_entity_episodes preserves is_deceptive=True and is_deceptive=False across entity merges."""
+    engine = _seed_engine()
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[
+                EntityDelta(entity_id="charlie_dup", canonical_name="Charles", kind="character"),
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["charlie_dup"],
+                    target_type="episode",
+                    target_key="ep_launch",
+                    source="testimony",
+                    believed_payload={"summary": "Launch was cancelled."},
+                    is_deceptive=True,
+                ),
+            ],
+        ),
+    )
+    engine.merge_entities("charlie_dup", "charlie", step=4)
+    beliefs = engine.resolve_pov(["charlie"], at_step=4, epistemic_default="closed")
+    ep_belief = next(b for b in beliefs if b.target_type == "episode" and b.target_key == "ep_launch")
+    assert ep_belief.truth_status == "deceived"
+    assert ep_belief.believed_value == "Launch was cancelled."

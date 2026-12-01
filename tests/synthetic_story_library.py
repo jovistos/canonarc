@@ -1227,7 +1227,7 @@ def _build_six_chunk_family_blueprint(
                 f"summary='{spy.canonical_name} unmasked her {disguise_alias} disguise to {culprit.canonical_name} in {loc_secret.canonical_name}.', "
                 f"participants={{'{c_spy}': 'actor', '{c_culp}': 'target'}}, witnesses=['{c_spy}', '{c_culp}'], location_id='{l_sec}', salience=9.0\n"
                 f"6) EpistemicUpdate: target_type='episode', target_key='{ep_confront}', observer_chain=['{c_cmd}'], "
-                f"source='testimony', believed_payload={{'summary': '{deception_believed_summary}'}}"
+                f"source='testimony', believed_payload={{'summary': '{deception_believed_summary}'}}, is_deceptive=True"
             ),
             expected_room_occupants={
                 l_main: {c_prot, c_cmd, c_culp},

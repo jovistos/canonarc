@@ -256,7 +256,6 @@ def test_pitfall_4_asymmetric_epistemic_memory_and_secondhand_inform():
         source="testimony",
         believed_payload={
             "summary": "Arthur locked Lancelot in the secret dungeon.",
-            "deceptive": False,
         },
     )
 

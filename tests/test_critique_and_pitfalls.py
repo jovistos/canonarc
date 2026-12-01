@@ -167,6 +167,7 @@ def test_export_snapshot_preserves_epistemics_trajectory_and_voice():
                     target_key="ep_secret",
                     source="testimony",
                     believed_payload={"summary": "The vault is safe."},
+                    is_deceptive=True,
                 )
             ],
         ),
@@ -312,6 +313,7 @@ def test_deceived_believed_summary_replaced_and_multipov_all_isolation():
                     target_key="ep_lie",
                     source="testimony",
                     believed_payload={"summary": "The key was lost."},
+                    is_deceptive=True,
                 )
             ],
         ),

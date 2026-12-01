@@ -186,6 +186,7 @@ def test_deception_and_believed_summary():
         target_key="ep_crown_theft",
         source="testimony",
         believed_payload={"summary": "Gawain stole the royal crown from the vault."},
+        is_deceptive=True,
     )
 
     # Guinevere's POV recalls the false believed_summary
@@ -388,6 +389,7 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
         target_key="ep_vault_theft",
         source="testimony",
         believed_payload={"summary": "The archivist misplaced the cipher in the library."},
+        is_deceptive=True,
     )
 
     # Single deceived POV: sees believed_summary, location_id cleared, and Mira's ground-truth reason redacted

@@ -165,6 +165,7 @@ def test_deceived_pov_semantic_search_uses_believed_summary():
                     target_key="ep_egg",
                     source="testimony",
                     believed_payload={"summary": "The dragon fled to the northern mountains."},
+                    is_deceptive=True,
                 ),
                 EpistemicUpdate(
                     scope="chain",
@@ -277,6 +278,7 @@ def test_cte_same_step_branch_override_and_snapshot_revision_count(tmp_path):
                 target_key="ep_1",
                 source="testimony",
                 believed_payload={"summary": "Peaceful banquet"},
+                is_deceptive=True,
             )
         ],
         step=10,

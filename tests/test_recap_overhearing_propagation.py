@@ -203,6 +203,7 @@ def test_propagate_episode_awareness_deceived_payload_empty_and_session() -> Non
         source="testimony",
         common_knowledge=False,
         believed_payload={"summary": "The vault code is 0000."},
+        is_deceptive=True,
     )
     assert len(row_ids) == 1
 
@@ -328,8 +329,8 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
     assert set(upd.group_members) == {"alice", "bob", "charlie"}
     assert upd.believed_payload == {
         "summary": "The vault code is 4815.",
-        "deceptive": False,
     }
+    assert upd.is_deceptive is False
 
     # Verify committed state
     vault_aw = engine.query_awareness("episode", "ep_vault", at_step=3)
@@ -661,8 +662,8 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
     assert len(updates) == 1
     assert updates[0].believed_payload == {
         "summary": "Marvin's personal goal was to run a 10K.",
-        "deceptive": False,
     }
+    assert updates[0].is_deceptive is False
 
     # Natasha's first-order POV sees Marvin's goal, NOT Kira's improvement
     ctx_natasha = engine.retrieve_context(13, pov_entity_ids=["natasha"], top_k_episodes=10)
