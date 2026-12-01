@@ -54,3 +54,6 @@ Thumbs.db
 .tox/
 .nox/
 pip-wheel-metadata/
+
+# Generated synthetic-story extraction caches (kept on disk, not versioned)
+tests/synthetic_stories/**/extractions/
