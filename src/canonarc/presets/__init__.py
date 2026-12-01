@@ -22,8 +22,10 @@ from .policy import (
     DEFAULT_SCHEMA_POLICY,
     PROFILE_TIERS,
     DomainPreset,
+    ExtractionSchemaOptions,
     SchemaPolicy,
     TierProfile,
+    build_extraction_schema,
 )
 from .simulation import SimulationPreset
 from .translation import (
@@ -41,6 +43,7 @@ __all__ = [
     "DomainPreset",
     "EntityGrouping",
     "EpisodeOrdering",
+    "ExtractionSchemaOptions",
     "InteractiveFictionPreset",
     "RecapLinkerClient",
     "SchemaPolicy",
@@ -52,6 +55,7 @@ __all__ = [
     "_render_budgeted_blocks",
     "_truncate_attr_value",
     "_validate_episode_ordering",
+    "build_extraction_schema",
     "build_recap_overhearing_prompt",
     "detect_joining_participants",
     "find_unobserved_episodes",

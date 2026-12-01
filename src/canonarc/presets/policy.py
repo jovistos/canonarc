@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
 
 from ..episodic import EpisodicScoringPolicy
-from ..models import StepContext
+from ..models import StepContext, StepDelta
 
 
 class TierProfile(str, Enum):
@@ -24,6 +24,26 @@ PROFILE_TIERS: dict[TierProfile, frozenset[int]] = {
     TierProfile.STATE_ONLY: frozenset({1, 2, 3, 4}),
     TierProfile.FULL: ALL_TIERS,
 }
+
+
+@dataclass(frozen=True)
+class ExtractionSchemaOptions:
+    """Declarative controls for pruning the StepDelta JSON schema sent to LLM extractors.
+
+    Engine-managed / retrieval-only fields (``timeline_id``, ``step``, ``match_score``,
+    ``consolidated_from``, ``valid_from_step``, ``valid_to_step``) are always stripped
+    from extraction schemas regardless of these flags.
+    """
+
+    include_aliases: bool = True
+    include_base_attributes: bool = True
+    include_entity_removal: bool = True
+    include_flashbacks: bool = True
+    include_hierarchy: bool = True
+    include_salience: bool = True
+    include_metadata: bool = False
+    include_epistemic_advanced: bool = False
+    compact: bool = True
 
 
 @dataclass(frozen=True)
@@ -51,6 +71,7 @@ class SchemaPolicy:
     hard_filter_mismatch_penalty: float = 0.25
     hard_filter_fallback_note: str = "[Note: different {keys}]"
     episodic_policy: EpisodicScoringPolicy = field(default_factory=EpisodicScoringPolicy)
+    extraction_schema: ExtractionSchemaOptions = field(default_factory=ExtractionSchemaOptions)
 
     def __post_init__(self) -> None:
         if not isinstance(self.profile, TierProfile):
@@ -97,6 +118,85 @@ class SchemaPolicy:
 
 
 DEFAULT_SCHEMA_POLICY = SchemaPolicy()
+
+
+def _prune_object_props(schema_obj: dict[str, Any] | None, keys: Sequence[str]) -> None:
+    if not isinstance(schema_obj, dict):
+        return
+    props = schema_obj.get("properties")
+    if isinstance(props, dict):
+        for k in keys:
+            props.pop(k, None)
+    req = schema_obj.get("required")
+    if isinstance(req, list):
+        removed = set(keys)
+        new_req = [r for r in req if r not in removed]
+        if new_req:
+            schema_obj["required"] = new_req
+        else:
+            schema_obj.pop("required", None)
+
+
+def build_extraction_schema(policy: SchemaPolicy | None = None) -> dict[str, Any]:
+    """Builds a pruned StepDelta JSON schema for LLM extraction according to ``policy``.
+
+    Always strips engine-managed / retrieval-only fields (``timeline_id``, ``step``,
+    ``consolidated_from``, ``match_score`` on ``EpisodeRecord``; ``valid_from_step``,
+    ``valid_to_step`` on ``AliasRecord``), then prunes disabled tiers and optional
+    fields configured in ``policy.extraction_schema``.
+    """
+    eff_policy = policy or DEFAULT_SCHEMA_POLICY
+    opts = eff_policy.extraction_schema
+
+    raw_schema = StepDelta.model_json_schema()
+    defs = raw_schema.get("$defs", {})
+
+    # Always strip engine-managed / retrieval-only fields
+    _prune_object_props(
+        defs.get("EpisodeRecord"),
+        ("timeline_id", "step", "consolidated_from", "match_score"),
+    )
+    _prune_object_props(
+        defs.get("AliasRecord"),
+        ("valid_from_step", "valid_to_step"),
+    )
+
+    # Tier-based pruning
+    if not eff_policy.has_tier(6):
+        _prune_object_props(
+            raw_schema,
+            ("episodes", "epistemic_updates", "is_flashback", "story_time", "chapter_id", "scene_id"),
+        )
+        defs.pop("EpisodeRecord", None)
+        defs.pop("EpistemicUpdate", None)
+    if not eff_policy.has_tier(2):
+        _prune_object_props(raw_schema, ("edges",))
+        defs.pop("EdgeDelta", None)
+
+    # Declarative ExtractionSchemaOptions pruning
+    if not opts.include_aliases:
+        _prune_object_props(defs.get("EntityDelta"), ("add_aliases", "remove_aliases"))
+        defs.pop("AliasRecord", None)
+    if not opts.include_base_attributes:
+        _prune_object_props(defs.get("EntityDelta"), ("base_attributes",))
+    if not opts.include_entity_removal:
+        _prune_object_props(defs.get("EntityDelta"), ("remove", "merge_state"))
+        _prune_object_props(defs.get("EdgeDelta"), ("remove", "merge"))
+    if not opts.include_flashbacks:
+        _prune_object_props(raw_schema, ("is_flashback", "story_time"))
+        _prune_object_props(defs.get("EpisodeRecord"), ("story_time",))
+    if not opts.include_hierarchy:
+        _prune_object_props(raw_schema, ("chapter_id", "scene_id"))
+        _prune_object_props(defs.get("EpisodeRecord"), ("chapter_id", "scene_id"))
+    if not opts.include_salience:
+        _prune_object_props(defs.get("EpisodeRecord"), ("salience",))
+    if not opts.include_metadata:
+        _prune_object_props(defs.get("EpisodeRecord"), ("metadata",))
+        _prune_object_props(defs.get("EpistemicUpdate"), ("metadata",))
+    if not opts.include_epistemic_advanced:
+        _prune_object_props(defs.get("EpistemicUpdate"), ("representation", "as_of_step"))
+
+    return raw_schema
 
 
 class DomainPreset(Protocol):
