@@ -17,6 +17,7 @@ from .formatting import (
     _validate_episode_ordering,
 )
 from .interactive_fiction import InteractiveFictionPreset
+from .narrative_tom import DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS, NarrativeToMPreset
 from .policy import (
     ALL_TIERS,
     DEFAULT_SCHEMA_POLICY,
@@ -36,6 +37,7 @@ from .translation import (
 
 __all__ = [
     "ALL_TIERS",
+    "DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS",
     "DEFAULT_SCHEMA_POLICY",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "PROFILE_TIERS",
@@ -45,6 +47,7 @@ __all__ = [
     "EpisodeOrdering",
     "ExtractionSchemaOptions",
     "InteractiveFictionPreset",
+    "NarrativeToMPreset",
     "RecapLinkerClient",
     "SchemaPolicy",
     "SimulationPreset",

@@ -141,6 +141,7 @@ from .observability import (
 )
 from .presets import (
     ALL_TIERS,
+    DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS,
     DEFAULT_SCHEMA_POLICY,
     DEFAULT_TRANSLATION_SECTION_HEADERS,
     PROFILE_TIERS,
@@ -150,6 +151,7 @@ from .presets import (
     EpisodeOrdering,
     ExtractionSchemaOptions,
     InteractiveFictionPreset,
+    NarrativeToMPreset,
     RecapLinkerClient,
     SchemaPolicy,
     SimulationPreset,
@@ -193,6 +195,7 @@ __all__ = [
     "COMMON_MARKUP_PATTERNS",
     "COMMON_PLACEHOLDER_PATTERNS",
     "DEFAULT_EPISODIC_POLICY",
+    "DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS",
     "DEFAULT_SCHEMA_POLICY",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "MARKUP_BRACE_PLACEHOLDERS",
@@ -282,6 +285,7 @@ __all__ = [
     "MemoryStore",
     "MentionResolver",
     "MetadataStore",
+    "NarrativeToMPreset",
     "NearDuplicateEntityRule",
     "ObservabilityPolicy",
     "OfflineNgramEmbedder",
