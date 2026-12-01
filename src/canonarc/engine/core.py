@@ -1455,7 +1455,7 @@ class CanonArcEngine:
         *,
         prev_text: str = "",
         next_text: str = "",
-        compact_schema: bool = False,
+        compact_schema: bool | None = None,
         known_entity_scope: KnownEntityScope = "scene",
         max_roster_entities: int | None = None,
     ) -> tuple[str, str]:
@@ -1477,7 +1477,7 @@ class CanonArcEngine:
         *,
         prev_text: str = "",
         next_text: str = "",
-        compact_schema: bool = False,
+        compact_schema: bool | None = None,
         known_entity_scope: KnownEntityScope = "scene",
         max_roster_entities: int | None = None,
     ) -> str:

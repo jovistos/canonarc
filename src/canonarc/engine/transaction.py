@@ -222,7 +222,7 @@ class StepTransaction:
         bypass_gate: bool = False,
         prev_text: str | None = None,
         next_text: str | None = None,
-        compact_schema: bool = False,
+        compact_schema: bool | None = None,
         known_entity_scope: KnownEntityScope = "scene",
         max_roster_entities: int | None = None,
         content_hash: str | None = None,

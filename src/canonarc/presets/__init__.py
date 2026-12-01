@@ -17,13 +17,16 @@ from .formatting import (
     _validate_episode_ordering,
 )
 from .interactive_fiction import InteractiveFictionPreset
+from .narrative_tom import DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS, NarrativeToMPreset
 from .policy import (
     ALL_TIERS,
     DEFAULT_SCHEMA_POLICY,
     PROFILE_TIERS,
     DomainPreset,
+    ExtractionSchemaOptions,
     SchemaPolicy,
     TierProfile,
+    build_extraction_schema,
 )
 from .simulation import SimulationPreset
 from .translation import (
@@ -34,6 +37,7 @@ from .translation import (
 
 __all__ = [
     "ALL_TIERS",
+    "DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS",
     "DEFAULT_SCHEMA_POLICY",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "PROFILE_TIERS",
@@ -41,7 +45,9 @@ __all__ = [
     "DomainPreset",
     "EntityGrouping",
     "EpisodeOrdering",
+    "ExtractionSchemaOptions",
     "InteractiveFictionPreset",
+    "NarrativeToMPreset",
     "RecapLinkerClient",
     "SchemaPolicy",
     "SimulationPreset",
@@ -52,6 +58,7 @@ __all__ = [
     "_render_budgeted_blocks",
     "_truncate_attr_value",
     "_validate_episode_ordering",
+    "build_extraction_schema",
     "build_recap_overhearing_prompt",
     "detect_joining_participants",
     "find_unobserved_episodes",
