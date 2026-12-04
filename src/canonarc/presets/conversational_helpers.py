@@ -77,14 +77,17 @@ class SegmentCohort:
 
 _LINKER_SYSTEM_PROMPT = (
     "You are a precise epistemic episode linker for multi-party conversations. "
-    "Given a conversational turn and a list of earlier episodes missed by one or more "
-    "joining/returning participants, identify ONLY the specific missed episode_ids whose "
-    "concrete substantive claim, fact, decision, or answer is explicitly restated, briefed, "
-    "or overheard in the turn. Never link an episode based solely on a bare topic mention, "
-    "keyword overlap, vague acknowledgment/agreement, or meta-reference that a discussion occurred. "
+    "Given a conversational turn (and optional recent prior turn context) and a list of earlier "
+    "episodes missed by one or more joining/returning participants, identify ONLY the specific "
+    "missed episode_ids whose concrete substantive claim, fact, decision, or answer is explicitly "
+    "restated, briefed, or overheard in the turn. Never link an episode based solely on a bare "
+    "topic mention, keyword overlap, vague acknowledgment/agreement, or meta-reference that a "
+    "discussion occurred. "
     "For every source=\"testimony\" link, you MUST provide relayed_summary (or believed_summary "
     "for deceptive/false recaps) containing ONLY the concrete claim actually stated in the current "
-    "turn—never copy unrecapped details from the missed episode. "
+    "turn—never copy unrecapped details from the missed episode—and label recap_completeness as "
+    "\"full\" (the complete substantive claim/decision was conveyed) or \"partial\" (only a subset "
+    "or fragment of the episode's details was conveyed). "
     "Return strict JSON only."
 )
 
@@ -581,6 +584,12 @@ def build_recap_overhearing_prompt(
             f"- {ep.episode_id} (Turn {ep.step}, missed by: {miss_list}): {ep.summary}"
         )
 
+    clean_prior = [t.strip() for t in prior_turns if isinstance(t, str) and t.strip()]
+    if clean_prior:
+        lines.extend(["", "Recent Prior Turns (context for anaphora/questions only):"])
+        for prior in clean_prior:
+            lines.append(f"- {prior}")
+
     lines.extend(
         [
             "",
@@ -589,17 +598,18 @@ def build_recap_overhearing_prompt(
             "",
             "Instructions:",
             "- Return ONLY valid JSON with key \"links\" (a list of objects).",
-            "- Include an entry ONLY for candidate episode_ids whose specific substantive claim, fact, decision, or answer is actually stated or revealed in the turn — enough that the listener could learn that missed fact/answer from THIS turn alone.",
+            "- Include an entry ONLY for candidate episode_ids whose specific substantive claim, fact, decision, or answer is actually stated or revealed in Current Turn Text (using Recent Prior Turns only to resolve references/questions) — enough that the listener could learn that missed fact/answer from this exchange.",
             "- On partial recaps or partial overhearing, include ONLY the specific episode_id(s) whose concrete content is revealed; omit other missed episodes even if they share the same topic.",
             "- Do NOT link an episode on greetings, small talk, unrelated topics, bare topic callbacks/mentions (e.g., 'We were just talking about X', 'Speaking of Y...'), meta-references to the prior discussion (e.g., 'Last I recall you were discussing Z', 'Did you finish talking about X?'), or vague agreements/opaque continuations (e.g., 'Sounds like a great plan!', 'That makes sense', 'I agree with Alice' without restating what Alice said). In all such cases, return {\"links\": []}.",
             "- Use source=\"testimony\" when someone tells/briefs/recaps the specific claim or content of the episode to the listener(s).",
             "- Use source=\"perception\" when the listener(s) overheard/eavesdropped on the specific claim or content of the episode.",
             "- Set common_knowledge=true if the present participants mutually know the listener(s) learned/overheard it (e.g., an open recap or acknowledged overhearing); set common_knowledge=false for secret/unacknowledged overhearing or private whispering.",
+            "- Set recap_completeness to \"full\" ONLY if the turn conveys the complete substantive claim, fact, decision, or answer of the candidate episode with no material detail omitted; set recap_completeness to \"partial\" if only a subset or fragment of the episode's content was conveyed.",
             "- For every truthful source=\"testimony\" link, you MUST set relayed_summary to a concise summary of ONLY the concrete claim, fact, or answer explicitly stated in Current Turn Text (never include unrecapped details from the candidate episode). Links with source=\"testimony\" and neither relayed_summary nor believed_summary are discarded.",
             "- Set believed_summary to a string ONLY if the listener was fed a false/deceptive claim about the episode (and leave relayed_summary null); otherwise set believed_summary to null.",
             "",
             "JSON Schema:",
-            '{"links": [{"episode_id": "<candidate_id>", "listeners": ["<participant_id>"], "source": "testimony" | "perception", "common_knowledge": true | false, "relayed_summary": "<concise summary of ONLY what this turn actually relayed, or null>", "believed_summary": null}]}',
+            '{"links": [{"episode_id": "<candidate_id>", "listeners": ["<participant_id>"], "source": "testimony" | "perception", "common_knowledge": true | false, "recap_completeness": "full" | "partial", "relayed_summary": "<concise summary of ONLY what this turn actually relayed, or null>", "believed_summary": null}]}',
         ]
     )
     return "\n".join(lines)
@@ -669,6 +679,8 @@ def link_recap_or_overhearing(
     speakers: Sequence[str] = (),
     agent_kinds: Collection[str] = ("character", "agent"),
     max_candidate_episodes: int = 20,
+    recap_window_steps: int = 2,
+    prior_turns: Sequence[str] = (),
     apply: bool = False,
     timeline_id: str | None = None,
     max_tokens: int | None = 512,
@@ -677,13 +689,18 @@ def link_recap_or_overhearing(
 ) -> list[EpistemicUpdate]:
     """Targeted join/re-entry helper that links recaps or overhearings to specific missed episodes.
 
-    Designed to run only on turns where a previously absent participant joins or speaks:
-    - Makes **zero LLM calls** if no participant joined/re-entered or none have unobserved episodes.
+    Designed to run on turns where a previously absent participant joins/speaks or is still within
+    the configurable post-join ``recap_window_steps`` window:
+    - Makes **zero LLM calls** if no participant recently joined/re-entered or none have unobserved
+      episodes.
     - Strictly validates returned ``episode_id``s and listener IDs against the candidate unobserved
       set to prevent hallucinated IDs or false-positive leakage.
+    - Records ``recap_completeness`` (``"full"`` or ``"partial"``) in ``EpistemicUpdate.metadata``.
     - Returns ``list[EpistemicUpdate]`` (and optionally commits them via ``record_epistemics``
       when ``apply=True``).
     """
+    if recap_window_steps < 1:
+        raise ValueError(f"recap_window_steps must be >= 1; got {recap_window_steps!r}")
     if not isinstance(turn_text, str) or not turn_text.strip():
         return []
 
@@ -691,9 +708,10 @@ def link_recap_or_overhearing(
     joining = (
         _dedup_ids(joining_participants)
         if joining_participants is not None
-        else detect_joining_participants(
+        else detect_recently_joined_participants(
             engine,
             step,
+            window_steps=recap_window_steps,
             location_id=location_id,
             speakers=speakers,
             agent_kinds=agent_kinds,
@@ -739,6 +757,7 @@ def link_recap_or_overhearing(
         joining_participants=active_joining,
         present_participants=present,
         candidate_episodes_by_participant=candidates_by_participant,
+        prior_turns=prior_turns,
     )
     raw = _invoke_linker_client(
         client,
@@ -789,6 +808,20 @@ def link_recap_or_overhearing(
         if source == "testimony" and believed_payload is None and require_testimony_summary:
             continue
 
+        raw_completeness = item.get("recap_completeness")
+        completeness: RecapCompleteness | None = None
+        if isinstance(raw_completeness, str):
+            norm_comp = raw_completeness.strip().lower()
+            if norm_comp == "full":
+                completeness = "full"
+            elif norm_comp == "partial":
+                completeness = "partial"
+        if completeness is None and source == "testimony":
+            completeness = "partial"
+        update_metadata: dict[str, Any] = (
+            {"recap_completeness": completeness} if completeness is not None else {}
+        )
+
         if common_knowledge:
             group = _dedup_ids([*valid_listeners, *present])
             if len(group) >= 2:
@@ -802,6 +835,7 @@ def link_recap_or_overhearing(
                         source=source,
                         believed_payload=believed_payload,
                         is_deceptive=is_deceptive,
+                        metadata=dict(update_metadata),
                     )
                 )
             else:
@@ -815,6 +849,7 @@ def link_recap_or_overhearing(
                         source=source,
                         believed_payload=believed_payload,
                         is_deceptive=is_deceptive,
+                        metadata=dict(update_metadata),
                     )
                 )
         else:
@@ -829,6 +864,7 @@ def link_recap_or_overhearing(
                         source=source,
                         believed_payload=believed_payload,
                         is_deceptive=is_deceptive,
+                        metadata=dict(update_metadata),
                     )
                 )
 

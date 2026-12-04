@@ -534,11 +534,23 @@ class TransactionUsageSummary(BaseModel):
     estimated_cost_usd: float = 0.0
 
 
+class GapRecapRef(BaseModel):
+    """Cross-reference to an episode inside an absence gap that was later reported via testimony/perception."""
+
+    episode_id: str
+    episode_step: int
+    reported_at_step: int
+    source: EpistemicSource
+    completeness: RecapCompleteness | None = None
+
+
 class EpisodeGap(BaseModel):
     """Non-leaking marker for a contiguous range of steps with episodes unobserved by the active POV."""
+
     start_step: int
     end_step: int
     count: int
+    reported_episodes: list[GapRecapRef] = Field(default_factory=list)
 
 
 class EpisodeEpistemicMeta(BaseModel):
@@ -551,6 +563,7 @@ class EpisodeEpistemicMeta(BaseModel):
     is_deceived: bool = False
     is_common_knowledge: bool = False
     informed_by: str | None = None
+    recap_completeness: RecapCompleteness | None = None
 
 
 class StepContext(BaseModel):

@@ -437,7 +437,7 @@ def test_testimony_upgrades_to_direct_perception() -> None:
 
 
 def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering() -> None:
-    from canonarc import EpisodeGap
+    from canonarc import EpisodeGap, GapRecapRef
 
     engine = _seed_engine()
     # Add a third-party character (Dave) who wasn't present at Turn 2.
@@ -526,11 +526,30 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
         top_k_episodes=10,
         include_epistemic_gaps=True,
     )
-    # Charlie was absent for Turns 2-4; secondhand recap of Turn 2 must NOT erase Turn 2 from gaps.
-    assert ctx_c.episode_gaps == [EpisodeGap(start_step=2, end_step=4, count=3)]
+    # Charlie was absent for Turns 2-4; secondhand recap of Turn 2 must NOT erase Turn 2 from gaps,
+    # and the gap cross-references that Turn 2 was later reported at Turn 6.
+    assert ctx_c.episode_gaps == [
+        EpisodeGap(
+            start_step=2,
+            end_step=4,
+            count=3,
+            reported_episodes=[
+                GapRecapRef(
+                    episode_id="ep_launch",
+                    episode_step=2,
+                    reported_at_step=6,
+                    source="testimony",
+                    completeness=None,
+                )
+            ],
+        )
+    ]
 
     rendered = engine.preset.format_prompt_context(ctx_c)
-    assert "[Turns 2\u20134: 3 turns occurred while absent/unobserved]" in rendered
+    assert (
+        "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 1 of 3 reported at Turn 6]"
+        in rendered
+    )
     assert "[Turn 2 | reported at Turn 6 (secondhand by Dave)] Dave told Charlie the launch is Friday." in rendered
     assert "[Turn 5 | greeting @ Briefing Room] Charlie joins the room and says hello." in rendered
     assert "resigning" not in rendered

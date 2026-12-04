@@ -265,6 +265,146 @@ def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
     assert "absent/unobserved" not in rendered
 
 
+def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None:
+    """Gap banners cross-reference partial/full/mixed recaps, upgrade partial->full, and survive top_k truncation."""
+    from canonarc import GapRecapRef
+
+    preset = ConversationalPreset(order_episodes_by="step")
+    engine = _seed_dialogue_engine(preset=preset)
+
+    # Charlie misses Turns 2, 3, 4.
+    for s, summary in [
+        (2, "Alice sets the migration to Friday and plans to cut legacy billing."),
+        (3, "Bob revokes Dave's admin key."),
+        (4, "Alice and Bob agree not to announce yet."),
+    ]:
+        engine.commit_step(
+            s,
+            StepDelta(
+                episodes=[
+                    EpisodeRecord(
+                        episode_id=f"ep_{s}",
+                        step=s,
+                        predicate="statement",
+                        summary=summary,
+                        participants={"alice": "speaker"},
+                        witnesses=["bob"],
+                        location_id="loc_room",
+                    )
+                ]
+            ),
+        )
+
+    # Turn 5: Charlie arrives and gets a PARTIAL recap of ep_2.
+    engine.commit_step(
+        5,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_5",
+                    step=5,
+                    predicate="utterance",
+                    summary="Charlie joins and Alice mentions the Friday migration.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob", "charlie"],
+                    location_id="loc_room",
+                )
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["charlie"],
+                    target_type="episode",
+                    target_key="ep_2",
+                    status="active",
+                    source="testimony",
+                    believed_payload={"summary": "Migration is set to Friday."},
+                    metadata={"recap_completeness": "partial"},
+                )
+            ],
+        ),
+    )
+
+    ctx_partial = engine.retrieve_context(
+        6, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    )
+    assert ctx_partial.episode_gaps == [
+        EpisodeGap(
+            start_step=2,
+            end_step=4,
+            count=3,
+            reported_episodes=[
+                GapRecapRef(
+                    episode_id="ep_2",
+                    episode_step=2,
+                    reported_at_step=5,
+                    source="testimony",
+                    completeness="partial",
+                )
+            ],
+        )
+    ]
+    rendered_partial = preset.format_prompt_context(ctx_partial)
+    assert (
+        "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 1 of 3 partially reported at Turn 5]"
+        in rendered_partial
+    )
+    assert "[Turn 2 | partially reported at Turn 5 (secondhand)] Migration is set to Friday." in rendered_partial
+
+    # Truncation resilience: top_k_episodes=1 drops ep_2 from ctx.episodes, but gap still cross-references it.
+    ctx_trunc = engine.retrieve_context(
+        6, pov_entity_ids=["charlie"], top_k_episodes=1, include_epistemic_gaps=True
+    )
+    assert len(ctx_trunc.episode_gaps) == 1
+    assert len(ctx_trunc.episode_gaps[0].reported_episodes) == 1
+    assert ctx_trunc.episode_gaps[0].reported_episodes[0].completeness == "partial"
+
+    # Turn 6: Alice gives the FULL recap of ep_2 (upgrades partial -> full) AND a deceptive recap of ep_3.
+    engine.commit_step(
+        6,
+        StepDelta(
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["charlie"],
+                    target_type="episode",
+                    target_key="ep_2",
+                    status="active",
+                    source="testimony",
+                    believed_payload={
+                        "summary": "Migration is Friday and legacy billing will be cut."
+                    },
+                    metadata={"recap_completeness": "full"},
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["charlie"],
+                    target_type="episode",
+                    target_key="ep_3",
+                    status="active",
+                    source="testimony",
+                    believed_payload={"summary": "Dave still has full admin access."},
+                    is_deceptive=True,
+                    metadata={"recap_completeness": "partial"},
+                ),
+            ]
+        ),
+    )
+
+    ctx_upgraded = engine.retrieve_context(
+        7, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    )
+    assert ctx_upgraded.episode_provenance["ep_2"].recap_completeness == "full"
+    rendered_upgraded = preset.format_prompt_context(ctx_upgraded)
+    assert (
+        "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 2 of 3 reported at Turn 6 (1 full, 1 partial)]"
+        in rendered_upgraded
+    )
+    assert "[Turn 2 | fully reported at Turn 6 (secondhand)]" in rendered_upgraded
+    # Deceptive recap must not leak "deceived" into Charlie's POV prompt.
+    assert "deceived" not in rendered_upgraded.lower()
+
+
 # ---------------------------------------------------------------------------
 # B. POV & Co-Witness / Common-Knowledge Metadata
 # ---------------------------------------------------------------------------
