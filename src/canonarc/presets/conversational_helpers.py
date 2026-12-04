@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..extractors.protocols import (
     JsonCompletionClient,
@@ -10,13 +11,69 @@ from ..extractors.protocols import (
     _strip_json_fences,
     _unpack_callable_result,
 )
-from ..models import EpisodeRecord, EpistemicSource, EpistemicUpdate
-from ..store.protocols import fetch_active_graph_state
+from ..models import EpisodeRecord, EpistemicSource, EpistemicUpdate, RecapCompleteness
+from ..store.protocols import CheckpointStore, fetch_active_graph_state
 
 if TYPE_CHECKING:
     from ..engine.core import CanonArcEngine
 
 RecapLinkerClient = JsonCompletionClient | Callable[..., Any]
+PresenceSource = Literal["combined", "location", "witnesses"]
+
+
+@dataclass(frozen=True)
+class PresenceSegment:
+    """Contiguous range of steps during which an entity was physically present at ``location_id``."""
+
+    entity_id: str
+    start_step: int
+    end_step: int
+    location_id: str = "room"
+
+    @property
+    def steps(self) -> tuple[int, ...]:
+        return tuple(range(self.start_step, self.end_step + 1))
+
+    @property
+    def length(self) -> int:
+        return self.end_step - self.start_step + 1
+
+
+@dataclass(frozen=True)
+class AbsenceInterval:
+    """Contiguous range of steps during which an entity was absent from ``location_id``."""
+
+    entity_id: str
+    start_step: int
+    end_step: int
+    location_id: str = "room"
+    prior_present_step: int | None = None
+    return_step: int | None = None
+
+    @property
+    def steps(self) -> tuple[int, ...]:
+        return tuple(range(self.start_step, self.end_step + 1))
+
+    @property
+    def length(self) -> int:
+        return self.end_step - self.start_step + 1
+
+
+@dataclass(frozen=True)
+class SegmentCohort:
+    """Physical presence/witness cohort breakdown across a sequence of steps.
+
+    Note: Reflects physical presence and direct episode witnesses, not downstream epistemic
+    propagation (e.g., later recaps or testimony). Use ``engine.resolve_pov()`` or
+    ``find_unobserved_episodes()`` for epistemic knowledge queries.
+    """
+
+    steps: tuple[int, ...]
+    location_id: str
+    always_present: tuple[str, ...]
+    partially_present: tuple[str, ...]
+    always_absent: tuple[str, ...]
+    per_step_present: dict[int, tuple[str, ...]]
 
 _LINKER_SYSTEM_PROMPT = (
     "You are a precise epistemic episode linker for multi-party conversations. "
@@ -82,6 +139,63 @@ def detect_joining_participants(
     return sorted(joining)
 
 
+def detect_recently_joined_participants(
+    engine: CanonArcEngine,
+    step: int,
+    *,
+    window_steps: int = 2,
+    location_id: str = "room",
+    speakers: Sequence[str] = (),
+    agent_kinds: Collection[str] = ("character", "agent"),
+    timeline_id: str | None = None,
+) -> list[str]:
+    """Detects participants who joined ``location_id`` within ``window_steps`` ending at ``step``
+    and are still physically present at ``step``.
+
+    When ``window_steps == 1``, equivalent to ``detect_joining_participants``.
+    """
+    if window_steps < 1:
+        raise ValueError(f"window_steps must be >= 1; got {window_steps!r}")
+    if step <= 0:
+        return []
+    if window_steps == 1:
+        return detect_joining_participants(
+            engine,
+            step,
+            location_id=location_id,
+            speakers=speakers,
+            agent_kinds=agent_kinds,
+            timeline_id=timeline_id,
+        )
+
+    tl = timeline_id or engine.active_timeline
+    kind_set = set(agent_kinds)
+    curr_entities, _, _ = fetch_active_graph_state(engine.store, tl, step)
+    curr_present: set[str] = {
+        e.entity_id
+        for e in curr_entities
+        if e.kind in kind_set and e.state.get("location_id") == location_id
+    }
+    curr_present.update(_dedup_ids(speakers))
+    if not curr_present:
+        return []
+
+    start_s = max(1, step - window_steps + 1)
+    recently_joined: set[str] = set()
+    for s in range(start_s, step + 1):
+        step_joined = detect_joining_participants(
+            engine,
+            s,
+            location_id=location_id,
+            speakers=speakers if s == step else (),
+            agent_kinds=agent_kinds,
+            timeline_id=tl,
+        )
+        recently_joined.update(step_joined)
+
+    return sorted(recently_joined & curr_present)
+
+
 def find_unobserved_episodes(
     engine: CanonArcEngine,
     participant_id: str,
@@ -120,12 +234,326 @@ def find_unobserved_episodes(
     return unobserved
 
 
+def _validate_presence_source(source: str) -> PresenceSource:
+    if source not in ("combined", "location", "witnesses"):
+        raise ValueError(
+            f"source must be one of 'combined', 'location', 'witnesses'; got {source!r}"
+        )
+    return source  # type: ignore[return-value]
+
+
+def _discover_timeline_step_bounds(
+    engine: CanonArcEngine,
+    timeline_id: str,
+    *,
+    start_step: int | None,
+    end_step: int | None,
+) -> tuple[int, int] | None:
+    if start_step is not None and end_step is not None:
+        return (start_step, end_step) if start_step <= end_step else None
+
+    discovered: set[int] = set()
+    if isinstance(engine.store, CheckpointStore):
+        for cp in engine.store.list_step_checkpoints(
+            timeline_id=timeline_id,
+            cutoff_step=end_step,
+        ):
+            discovered.add(cp.step)
+
+    for ep, _ in engine.store.get_lineage_episodes(timeline_id, end_step):
+        discovered.add(ep.step)
+
+    if not discovered:
+        return None
+
+    lo = start_step if start_step is not None else min(discovered)
+    hi = end_step if end_step is not None else max(discovered)
+    if lo > hi:
+        return None
+    return (lo, hi)
+
+
+def _resolve_step_presence(
+    engine: CanonArcEngine,
+    steps: Sequence[int],
+    *,
+    location_id: str,
+    agent_kinds: Collection[str],
+    source: PresenceSource,
+    timeline_id: str,
+) -> tuple[dict[int, set[str]], set[str]]:
+    ordered_steps = sorted(set(steps))
+    per_step_present: dict[int, set[str]] = {s: set() for s in ordered_steps}
+    universe: set[str] = set()
+    if not ordered_steps:
+        return per_step_present, universe
+
+    kind_set = set(agent_kinds)
+    entity_kinds: dict[str, str] = {}
+    max_step = ordered_steps[-1]
+
+    if source in ("location", "combined"):
+        for s in ordered_steps:
+            entities = engine.store.get_all_active_entities(timeline_id, s)
+            for e in entities:
+                entity_kinds[e.entity_id] = e.kind
+                if e.kind in kind_set:
+                    universe.add(e.entity_id)
+                    if e.state.get("location_id") == location_id:
+                        per_step_present[s].add(e.entity_id)
+    else:
+        for e in engine.store.get_all_active_entities(timeline_id, max_step):
+            entity_kinds[e.entity_id] = e.kind
+            if e.kind in kind_set:
+                universe.add(e.entity_id)
+
+    if source in ("witnesses", "combined"):
+        for ep, _ in engine.store.get_lineage_episodes(timeline_id, max_step):
+            if ep.step not in per_step_present:
+                continue
+            if ep.location_id is not None and ep.location_id != location_id:
+                continue
+            for raw_id in (*ep.participants.keys(), *ep.witnesses):
+                eid = raw_id.strip() if isinstance(raw_id, str) else ""
+                if not eid:
+                    continue
+                if eid in entity_kinds and entity_kinds[eid] not in kind_set:
+                    continue
+                per_step_present[ep.step].add(eid)
+                universe.add(eid)
+
+    return per_step_present, universe
+
+
+def get_presence_segments(
+    engine: CanonArcEngine,
+    entity_id: str,
+    *,
+    start_step: int | None = None,
+    end_step: int | None = None,
+    location_id: str = "room",
+    agent_kinds: Collection[str] = ("character", "agent"),
+    source: PresenceSource = "combined",
+    timeline_id: str | None = None,
+) -> list[PresenceSegment]:
+    """Returns contiguous step intervals where ``entity_id`` was physically present at ``location_id``.
+
+    Computed purely from committed graph ``location_id`` state and/or episode witnesses on
+    ``timeline_id`` (no external metadata or LLM calls).
+    """
+    clean_id = entity_id.strip() if isinstance(entity_id, str) else ""
+    if not clean_id:
+        return []
+
+    eff_source = _validate_presence_source(source)
+    tl = timeline_id or engine.active_timeline
+    bounds = _discover_timeline_step_bounds(
+        engine, tl, start_step=start_step, end_step=end_step
+    )
+    if bounds is None:
+        return []
+
+    lo, hi = bounds
+    steps = list(range(lo, hi + 1))
+    per_step_present, _ = _resolve_step_presence(
+        engine,
+        steps,
+        location_id=location_id,
+        agent_kinds=agent_kinds,
+        source=eff_source,
+        timeline_id=tl,
+    )
+
+    segments: list[PresenceSegment] = []
+    seg_start: int | None = None
+    for s in steps:
+        is_present = clean_id in per_step_present[s]
+        if is_present and seg_start is None:
+            seg_start = s
+        elif not is_present and seg_start is not None:
+            segments.append(
+                PresenceSegment(
+                    entity_id=clean_id,
+                    start_step=seg_start,
+                    end_step=s - 1,
+                    location_id=location_id,
+                )
+            )
+            seg_start = None
+
+    if seg_start is not None:
+        segments.append(
+            PresenceSegment(
+                entity_id=clean_id,
+                start_step=seg_start,
+                end_step=steps[-1],
+                location_id=location_id,
+            )
+        )
+
+    return segments
+
+
+def get_absence_intervals(
+    engine: CanonArcEngine,
+    entity_id: str,
+    *,
+    start_step: int | None = None,
+    end_step: int | None = None,
+    location_id: str = "room",
+    agent_kinds: Collection[str] = ("character", "agent"),
+    source: PresenceSource = "combined",
+    include_leading: bool = False,
+    include_trailing: bool = True,
+    timeline_id: str | None = None,
+) -> list[AbsenceInterval]:
+    """Returns contiguous step intervals where ``entity_id`` was physically absent from ``location_id``.
+
+    Computed purely from committed graph ``location_id`` state and/or episode witnesses.
+    Physical absence intervals are unaffected by later epistemic propagation (e.g., recaps or
+    testimony); use ``find_unobserved_episodes()`` or ``engine.resolve_pov()`` for epistemic state.
+
+    Args:
+        include_leading: Include an initial absence span before ``entity_id`` was ever present
+            (``prior_present_step=None``). Defaults to ``False``.
+        include_trailing: Include an open-ended absence span after ``entity_id`` last left without
+            returning (``return_step=None``). Defaults to ``True``.
+    """
+    clean_id = entity_id.strip() if isinstance(entity_id, str) else ""
+    if not clean_id:
+        return []
+
+    eff_source = _validate_presence_source(source)
+    tl = timeline_id or engine.active_timeline
+    bounds = _discover_timeline_step_bounds(
+        engine, tl, start_step=start_step, end_step=end_step
+    )
+    if bounds is None:
+        return []
+
+    lo, hi = bounds
+    steps = list(range(lo, hi + 1))
+    per_step_present, _ = _resolve_step_presence(
+        engine,
+        steps,
+        location_id=location_id,
+        agent_kinds=agent_kinds,
+        source=eff_source,
+        timeline_id=tl,
+    )
+
+    intervals: list[AbsenceInterval] = []
+    gap_start: int | None = None
+    last_present: int | None = None
+
+    for s in steps:
+        is_present = clean_id in per_step_present[s]
+        if is_present:
+            if gap_start is not None:
+                prior = last_present
+                if prior is not None or include_leading:
+                    intervals.append(
+                        AbsenceInterval(
+                            entity_id=clean_id,
+                            start_step=gap_start,
+                            end_step=s - 1,
+                            location_id=location_id,
+                            prior_present_step=prior,
+                            return_step=s,
+                        )
+                    )
+                gap_start = None
+            last_present = s
+        else:
+            if gap_start is None:
+                gap_start = s
+
+    if (
+        gap_start is not None
+        and include_trailing
+        and (last_present is not None or include_leading)
+    ):
+        intervals.append(
+            AbsenceInterval(
+                entity_id=clean_id,
+                start_step=gap_start,
+                end_step=steps[-1],
+                location_id=location_id,
+                prior_present_step=last_present,
+                return_step=None,
+            )
+        )
+
+    return intervals
+
+
+def get_segment_cohort(
+    engine: CanonArcEngine,
+    steps: Sequence[int] | AbsenceInterval | PresenceSegment,
+    *,
+    location_id: str | None = None,
+    agent_kinds: Collection[str] = ("character", "agent"),
+    source: PresenceSource = "combined",
+    timeline_id: str | None = None,
+) -> SegmentCohort:
+    """Computes physical presence/witness cohorts across ``steps`` (or a segment/interval).
+
+    Partitions known participants into ``always_present``, ``partially_present``, and
+    ``always_absent`` purely from committed graph ``location_id`` state and/or episode witnesses.
+    """
+    eff_source = _validate_presence_source(source)
+    if isinstance(steps, (AbsenceInterval, PresenceSegment)):
+        raw_steps: Sequence[int] = steps.steps
+        eff_location = location_id if location_id is not None else steps.location_id
+    else:
+        raw_steps = steps
+        eff_location = location_id if location_id is not None else "room"
+
+    ordered_steps = tuple(sorted({int(s) for s in raw_steps}))
+    if not ordered_steps:
+        return SegmentCohort(
+            steps=(),
+            location_id=eff_location,
+            always_present=(),
+            partially_present=(),
+            always_absent=(),
+            per_step_present={},
+        )
+
+    tl = timeline_id or engine.active_timeline
+    per_step_sets, universe = _resolve_step_presence(
+        engine,
+        ordered_steps,
+        location_id=eff_location,
+        agent_kinds=agent_kinds,
+        source=eff_source,
+        timeline_id=tl,
+    )
+
+    always_present_set = {
+        pid for pid in universe if all(pid in per_step_sets[s] for s in ordered_steps)
+    }
+    any_present_set = {pid for s in ordered_steps for pid in per_step_sets[s]}
+    partially_present_set = any_present_set - always_present_set
+    always_absent_set = universe - any_present_set
+
+    return SegmentCohort(
+        steps=ordered_steps,
+        location_id=eff_location,
+        always_present=tuple(sorted(always_present_set)),
+        partially_present=tuple(sorted(partially_present_set)),
+        always_absent=tuple(sorted(always_absent_set)),
+        per_step_present={s: tuple(sorted(per_step_sets[s])) for s in ordered_steps},
+    )
+
+
 def build_recap_overhearing_prompt(
     *,
     turn_text: str,
     joining_participants: Sequence[str],
     present_participants: Sequence[str],
     candidate_episodes_by_participant: Mapping[str, Sequence[EpisodeRecord]],
+    prior_turns: Sequence[str] = (),
 ) -> str:
     """Builds a compact, structured JSON prompt for linking recaps and overhearings to missed episodes."""
     episodes_by_id: dict[str, EpisodeRecord] = {}

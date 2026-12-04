@@ -27,6 +27,7 @@ EpistemicSource = Literal["perception", "testimony", "inference", "memory", "ima
 EpistemicRepresentation = Literal["explicit", "implicit"]
 TruthStatus = Literal["aligned", "stale", "deceived", "false", "unknown"]
 TargetType = Literal["entity", "edge", "alias", "episode"]
+RecapCompleteness = Literal["full", "partial"]
 
 ENTITY_KIND_PREFIXES: dict[str, str] = {
     "character": "char",
