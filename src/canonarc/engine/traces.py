@@ -12,6 +12,7 @@ from ..audit import AuditReport
 from ..extractors import TokenUsage, resolve_client_model
 from ..models import (
     EpisodeRecord,
+    FuzzyEntityMatch,
     StageUsageSummary,
     StepContextSummary,
     StepDelta,
@@ -76,6 +77,7 @@ class StepTransactionTrace(BaseModel):
     extraction_skipped_by_policy: bool = False
     raw_delta: StepDelta | None = None
     staged_delta: StepDelta | None = None
+    fuzzy_entity_matches: list[FuzzyEntityMatch] = Field(default_factory=list)
     delta_counts: dict[str, int] = Field(default_factory=dict)
     staged_extra_episodes: int = 0
     staged_extra_exemplars: int = 0

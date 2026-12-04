@@ -464,6 +464,24 @@ class VoiceExemplar(BaseModel):
     match_score: float = 0.0
 
 
+class ContinuityWarning(UserWarning):
+    """Warning emitted when a continuity guard detects a near-duplicate or ambiguous entity."""
+
+
+class FuzzyEntityMatch(BaseModel):
+    """Structured record of a near-duplicate entity guard hit during normalization or registration."""
+
+    raw_entity_id: str
+    raw_name: str | None = None
+    matched_entity_id: str
+    matched_name: str
+    matched_on: str
+    edit_distance: int
+    action: Literal["canonicalized", "warned", "ambiguous"]
+    alias_recorded: str | None = None
+    ambiguous_candidates: list[str] = Field(default_factory=list)
+
+
 class ResolvedMention(BaseModel):
     """Entity mention matched in text."""
     surface_text: str

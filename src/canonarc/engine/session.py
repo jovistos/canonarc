@@ -34,6 +34,7 @@ from ..models import (
     EpistemicSource,
     EpistemicStatus,
     EpistemicUpdate,
+    FuzzyEntityMatch,
     ResolvedBelief,
     ResumePlan,
     StepCheckpoint,
@@ -83,6 +84,7 @@ class TimelineSession:
         target_lang: str | None = None,
         auto_inflect: bool = True,
         batch_size: int = 25,
+        apply_fuzzy_guard: bool = True,
     ) -> None:
         self.engine.seed_entities(
             entities,
@@ -91,6 +93,7 @@ class TimelineSession:
             target_lang=target_lang,
             auto_inflect=auto_inflect,
             batch_size=batch_size,
+            apply_fuzzy_guard=apply_fuzzy_guard,
         )
 
     def expand_entity_inflections(
@@ -765,8 +768,25 @@ class TimelineSession:
             same_kind_only=same_kind_only,
         )
 
-    def normalize_delta(self, delta: StepDelta, *, step: int | None = None) -> StepDelta:
-        return self.engine.normalize_delta(delta, step=step, timeline_id=self.timeline_id)
+    def normalize_delta(
+        self,
+        delta: StepDelta,
+        *,
+        step: int | None = None,
+        fuzzy_match_max_edit_distance: int | None = None,
+        fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
+        fuzzy_match_record_alias: bool | None = None,
+        matches_out: list[FuzzyEntityMatch] | None = None,
+    ) -> StepDelta:
+        return self.engine.normalize_delta(
+            delta,
+            step=step,
+            timeline_id=self.timeline_id,
+            fuzzy_match_max_edit_distance=fuzzy_match_max_edit_distance,
+            fuzzy_match_mode=fuzzy_match_mode,
+            fuzzy_match_record_alias=fuzzy_match_record_alias,
+            matches_out=matches_out,
+        )
 
     def format_context(self, ctx: StepContext) -> str:
         return self.engine.format_context(ctx)

@@ -10,6 +10,7 @@ from ..extractors import DeltaExtractor, TokenUsage
 from ..models import (
     DialogueCandidate,
     EpisodeRecord,
+    FuzzyEntityMatch,
     StageUsageSummary,
     StepContext,
     StepDelta,
@@ -88,6 +89,7 @@ class StepTransaction:
             dict(checkpoint_metadata) if checkpoint_metadata is not None else None
         )
         self._audit_traces: list[DraftAuditTrace] = []
+        self._fuzzy_entity_matches: list[FuzzyEntityMatch] = []
         self._extraction_skipped_by_policy: bool = False
         self._voice_candidates_extracted: int = 0
         self._voice_gate1_rejected: int = 0
@@ -269,7 +271,12 @@ class StepTransaction:
         finally:
             self._record_stage_usage("extraction", active_extractor, before_usage)
         self.last_raw_delta = raw_delta
-        normalized = self.engine.normalize_delta(raw_delta, step=self.step, timeline_id=self.timeline_id)
+        normalized = self.engine.normalize_delta(
+            raw_delta,
+            step=self.step,
+            timeline_id=self.timeline_id,
+            matches_out=self._fuzzy_entity_matches,
+        )
         self.commit(
             normalized,
             exemplars=exemplars,
@@ -464,6 +471,7 @@ class StepTransaction:
             extraction_skipped_by_policy=self._extraction_skipped_by_policy,
             raw_delta=self.last_raw_delta.model_copy(deep=True) if (include_raw_delta and self.last_raw_delta is not None) else None,
             staged_delta=self._staged_delta.model_copy(deep=True) if self._staged_delta is not None else None,
+            fuzzy_entity_matches=[m.model_copy(deep=True) for m in self._fuzzy_entity_matches],
             delta_counts=delta_counts,
             staged_extra_episodes=self._staged_extra_episodes,
             staged_extra_exemplars=self._staged_extra_exemplars,
