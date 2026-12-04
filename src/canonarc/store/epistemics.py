@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import EpistemicUpdate, TargetType
+from ..models import EpistemicSource, EpistemicUpdate, TargetType
 from .schema import LINEAGE_CTE_SQL, _bind_in_clause
 
 
@@ -423,7 +423,7 @@ class _EpistemicStoreMixin:
             LINEAGE_CTE_SQL
             + """
         SELECT es.id, es.step, es.scope, es.observer_chain, es.belief_order,
-               es.status, es.is_deceptive, l.depth
+               es.status, es.source, es.is_deceptive, l.depth
         FROM epistemic_states es
         JOIN lineage l
           ON es.timeline_id = l.timeline_id
@@ -459,20 +459,51 @@ class _EpistemicStoreMixin:
 
         is_public = False
         public_divergent = False
-        entity_state: dict[str, tuple[str, bool]] = {}
+        public_source: EpistemicSource | None = None
+        entity_state: dict[str, tuple[str, bool, EpistemicSource]] = {}
         chain_state: dict[str, tuple[str, bool]] = {}
+
+        def _merge_state(
+            prev: tuple[str, bool, EpistemicSource] | None,
+            st: str,
+            deceptive: bool,
+            src: EpistemicSource,
+        ) -> tuple[str, bool, EpistemicSource]:
+            if (
+                prev is not None
+                and prev[0] == "active"
+                and not prev[1]
+                and prev[2] == "perception"
+                and st == "active"
+                and not deceptive
+            ):
+                return (st, deceptive, "perception")
+            return (st, deceptive, src)
 
         for r in rows:
             status = str(r["status"])
             has_deceptive_payload = bool(r["is_deceptive"])
+            source: EpistemicSource = r["source"] or "perception"
             scope = str(r["scope"])
             if scope == "public":
+                if (
+                    is_public
+                    and not public_divergent
+                    and public_source == "perception"
+                    and status == "active"
+                    and not has_deceptive_payload
+                ):
+                    public_source = "perception"
+                else:
+                    public_source = source if status == "active" else None
                 is_public = status == "active"
                 public_divergent = status == "active" and has_deceptive_payload
             elif scope == "group":
                 members = group_members_map.get(int(r["id"]), [])
                 for eid in members:
-                    entity_state[eid] = (status, has_deceptive_payload)
+                    entity_state[eid] = _merge_state(
+                        entity_state.get(eid), status, has_deceptive_payload, source
+                    )
                 if members:
                     group_key = "group:" + ",".join(sorted(members))
                     chain_state[group_key] = (status, has_deceptive_payload)
@@ -480,24 +511,33 @@ class _EpistemicStoreMixin:
                 chain_str = str(r["observer_chain"])
                 chain_state[chain_str] = (status, has_deceptive_payload)
                 if int(r["belief_order"]) == 1 and chain_str:
-                    entity_state[chain_str] = (status, has_deceptive_payload)
+                    entity_state[chain_str] = _merge_state(
+                        entity_state.get(chain_str), status, has_deceptive_payload, source
+                    )
 
-        observers = {eid for eid, (st, _) in entity_state.items() if st == "active"}
+        observers = {eid for eid, (st, _, _) in entity_state.items() if st == "active"}
         deceived_observers = {
-            eid for eid, (st, has_p) in entity_state.items() if st == "active" and has_p
+            eid for eid, (st, has_p, _) in entity_state.items() if st == "active" and has_p
+        }
+        observer_sources: dict[str, EpistemicSource] = {
+            eid: src
+            for eid, (st, has_p, src) in entity_state.items()
+            if st == "active" and not has_p
         }
         forgotten_observers = {
-            eid for eid, (st, _) in entity_state.items() if st == "forgotten"
+            eid for eid, (st, _, _) in entity_state.items() if st == "forgotten"
         }
         suppressed_observers = {
-            eid for eid, (st, _) in entity_state.items() if st == "suppressed"
+            eid for eid, (st, _, _) in entity_state.items() if st == "suppressed"
         }
         has_divergent = public_divergent or any(
             st == "active" and has_p for st, has_p in chain_state.values()
         )
         return {
             "is_public": is_public,
+            "public_source": public_source,
             "observers": observers,
+            "observer_sources": observer_sources,
             "deceived_observers": deceived_observers,
             "forgotten_observers": forgotten_observers,
             "suppressed_observers": suppressed_observers,

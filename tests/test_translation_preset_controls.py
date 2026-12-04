@@ -87,7 +87,8 @@ def _sample_context() -> StepContext:
                 step=4,
                 target_type="episode",
                 target_key="ep_1",
-                aware=["char_arthur", "char_merlin"],
+                direct_aware=["char_arthur", "char_merlin"],
+                aware_by_source={"perception": ["char_arthur", "char_merlin"]},
                 ignorant=["char_percival"],
             )
         },
@@ -146,7 +147,7 @@ def test_translation_preset_hides_ids_and_includes_kind_and_notes_by_default() -
     assert "- Iron Citadel [location]: target='Gvozdena citadela', feminine" in rendered
     assert "- Arthur → Merlin: register=ti, tone=angry" in rendered
     assert "- Arthur → Morgana: register=Vi, tone=cold" in rendered
-    assert "known to: Arthur, Merlin | ignorant: Percival" in rendered
+    assert "witnessed by: Arthur, Merlin | ignorant: Percival" in rendered
     assert '- Arthur (ti): "You dare lie to me in my own hall?"' in rendered
 
 
@@ -159,7 +160,7 @@ def test_translation_preset_show_entity_ids_true_preserves_legacy_ids() -> None:
     assert "notes:" not in rendered
     assert "[location]" not in rendered
     assert "- char_arthur → char_merlin: register=ti, tone=angry" in rendered
-    assert "known to: char_arthur, char_merlin | ignorant: char_percival" in rendered
+    assert "witnessed by: char_arthur, char_merlin | ignorant: char_percival" in rendered
     assert '- char_arthur (ti): "You dare lie to me in my own hall?"' in rendered
 
 

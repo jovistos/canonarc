@@ -76,6 +76,9 @@ def test_query_awareness_episode_lifecycle_and_timetravel() -> None:
     rep_s2 = engine.query_awareness("episode", "ep_secret", at_step=2)
     assert isinstance(rep_s2, TargetAwarenessReport)
     assert rep_s2.aware == ["alice", "bob"]
+    assert rep_s2.direct_aware == ["alice", "bob"]
+    assert rep_s2.indirect_aware == []
+    assert rep_s2.aware_by_source == {"perception": ["alice", "bob"]}
     assert rep_s2.deceived == []
     assert rep_s2.forgotten == []
     assert rep_s2.suppressed == []
@@ -122,11 +125,30 @@ def test_query_awareness_episode_lifecycle_and_timetravel() -> None:
     rep_s3 = engine.query_awareness("episode", "ep_secret")
     assert rep_s3.step == 3
     assert rep_s3.aware == ["alice", "charlie"]
+    assert rep_s3.direct_aware == ["alice"]
+    assert rep_s3.indirect_aware == ["charlie"]
+    assert rep_s3.aware_by_source == {"perception": ["alice"], "testimony": ["charlie"]}
     assert rep_s3.deceived == ["dave"]
     assert rep_s3.forgotten == ["bob"]
     assert rep_s3.ignorant == []
     assert rep_s3.unaware == ["bob"]
     assert rep_s3.has_divergent_belief
+
+    # Source filtering narrows direct_aware/indirect_aware/aware_by_source without misclassifying
+    # filtered-out aware observers as ignorant.
+    rep_direct = engine.query_awareness("episode", "ep_secret", sources=("perception",))
+    assert rep_direct.direct_aware == ["alice"]
+    assert rep_direct.indirect_aware == []
+    assert rep_direct.aware == ["alice"]
+    assert rep_direct.aware_by_source == {"perception": ["alice"]}
+    assert rep_direct.ignorant == []
+
+    rep_testimony = engine.query_awareness("episode", "ep_secret", sources=("testimony",))
+    assert rep_testimony.direct_aware == []
+    assert rep_testimony.indirect_aware == ["charlie"]
+    assert rep_testimony.aware == ["charlie"]
+    assert rep_testimony.aware_by_source == {"testimony": ["charlie"]}
+    assert rep_testimony.ignorant == []
 
     # Time-travel back to step 2 still reflects pre-recap state.
     rep_back = engine.query_awareness("episode", "ep_secret", at_step=2)
@@ -274,7 +296,8 @@ def _sample_step_context() -> StepContext:
                 step=4,
                 target_type="episode",
                 target_key="ep_4",
-                aware=["alice", "bob"],
+                direct_aware=["alice", "bob"],
+                aware_by_source={"perception": ["alice", "bob"]},
                 ignorant=["charlie"],
             ),
             "ep_2": TargetAwarenessReport(
@@ -282,7 +305,8 @@ def _sample_step_context() -> StepContext:
                 step=4,
                 target_type="episode",
                 target_key="ep_2",
-                aware=["alice", "bob"],
+                direct_aware=["alice", "bob"],
+                aware_by_source={"perception": ["alice", "bob"]},
                 ignorant=["charlie"],
             ),
         },
@@ -295,7 +319,7 @@ def test_interactive_fiction_preset_formatting_knobs() -> None:
     # Default uses score ordering, shows resolved awareness, and keeps ignorant opt-in (False).
     default_out = InteractiveFictionPreset().format_prompt_context(ctx)
     assert default_out.index("Fourth turn event.") < default_out.index("Second turn event.")
-    assert "| known to: alice, bob" in default_out
+    assert "| witnessed by: alice, bob" in default_out
     assert "| ignorant:" not in default_out
 
     # Opt-in show_ignorant=True emits ignorant tag scoped to scene characters.
@@ -310,7 +334,8 @@ def test_interactive_fiction_preset_formatting_knobs() -> None:
     ).format_prompt_context(ctx)
     assert safe_out.index("Second turn event.") < safe_out.index("Fourth turn event.")
     assert "| ignorant:" not in safe_out
-    assert "| known to:" not in safe_out
+    assert "| witnessed by:" not in safe_out
+    assert "| indirectly aware:" not in safe_out
 
     with pytest.raises(ValueError, match="order_episodes_by"):
         InteractiveFictionPreset(order_episodes_by="invalid")  # type: ignore[arg-type]
@@ -321,11 +346,12 @@ def test_simulation_and_translation_preset_formatting_knobs() -> None:
 
     sim_default = SimulationPreset(order_episodes_by="step").format_prompt_context(ctx)
     assert sim_default.index("Second turn event.") < sim_default.index("Fourth turn event.")
-    assert "| known to: alice, bob" in sim_default
+    assert "| witnessed by: alice, bob" in sim_default
     assert "| ignorant:" not in sim_default
 
     sim_out = SimulationPreset(order_episodes_by="step", show_awareness=False).format_prompt_context(ctx)
-    assert "| known to:" not in sim_out
+    assert "| witnessed by:" not in sim_out
+    assert "| indirectly aware:" not in sim_out
 
     tr_out = TranslationPreset(
         order_episodes_by="step",
@@ -333,7 +359,8 @@ def test_simulation_and_translation_preset_formatting_knobs() -> None:
         show_ignorant=False,
     ).format_prompt_context(ctx)
     assert tr_out.index("Second turn event.") < tr_out.index("Fourth turn event.")
-    assert "| known to:" not in tr_out
+    assert "| witnessed by:" not in tr_out
+    assert "| indirectly aware:" not in tr_out
     assert "| ignorant:" not in tr_out
 
 
@@ -344,12 +371,13 @@ def test_conversational_preset_defaults_and_instructions() -> None:
     # Defaults: chronological & epistemic-safe (no awareness/ignorant tags).
     out = preset.format_prompt_context(ctx)
     assert out.index("Second turn event.") < out.index("Fourth turn event.")
-    assert "| known to:" not in out
+    assert "| witnessed by:" not in out
+    assert "| indirectly aware:" not in out
     assert "| ignorant:" not in out
 
     # Opt-in awareness/ignorant display works when requested.
     verbose_out = ConversationalPreset(show_awareness=True, show_ignorant=True).format_prompt_context(ctx)
-    assert "| known to: alice, bob" in verbose_out
+    assert "| witnessed by: alice, bob" in verbose_out
     assert "| ignorant: charlie" in verbose_out
 
     # Extraction instructions cover presence transitions and testimony/recap propagation.
@@ -510,7 +538,7 @@ def test_format_prompt_context_uses_resolved_awareness_not_raw_witnesses() -> No
         SimulationPreset(show_awareness=True, show_ignorant=True),
     ):
         rendered = preset.format_prompt_context(ctx_omni)
-        assert "| known to: alice, charlie" in rendered
+        assert "| witnessed by: alice | indirectly aware: charlie" in rendered
         assert "| deceived: dave" in rendered
         assert "| forgotten: bob" in rendered
         assert "| ignorant:" not in rendered
@@ -522,7 +550,7 @@ def test_format_prompt_context_uses_resolved_awareness_not_raw_witnesses() -> No
         TranslationPreset(show_awareness=True, show_ignorant=True),
     ):
         rendered = preset.format_prompt_context(ctx_omni)
-        assert "| known to: Alice, Charlie" in rendered
+        assert "| witnessed by: Alice | indirectly aware: Charlie" in rendered
         assert "| deceived: Dave" in rendered
         assert "| forgotten: Bob" in rendered
         assert "| ignorant:" not in rendered
@@ -598,7 +626,8 @@ def test_pov_anti_metagaming_guard_blocks_omniscient_awareness() -> None:
                     step=2,
                     target_type="episode",
                     target_key="ep_secret",
-                    aware=["alice", "bob"],
+                    direct_aware=["alice", "bob"],
+                    aware_by_source={"perception": ["alice", "bob"]},
                     deceived=["dave"],
                     ignorant=["charlie"],
                 )
@@ -612,5 +641,144 @@ def test_pov_anti_metagaming_guard_blocks_omniscient_awareness() -> None:
         SimulationPreset(show_awareness=True, show_ignorant=True),
     ):
         rendered = preset.format_prompt_context(polluted_ctx)
-        for forbidden in ("known to:", "deceived:", "forgotten:", "suppressed:", "ignorant:", "| public"):
+        for forbidden in (
+            "witnessed by:",
+            "indirectly aware:",
+            "deceived:",
+            "forgotten:",
+            "suppressed:",
+            "ignorant:",
+            "| public",
+        ):
             assert forbidden not in rendered
+
+
+def test_query_awareness_sticky_perception_and_relearning_and_public_source() -> None:
+    engine = _seed_three_party_engine()
+
+    # Step 2: Alice and Bob directly witness ep_vault.
+    engine.commit_step(
+        2,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_vault",
+                    step=2,
+                    predicate="discovery",
+                    summary="Alice and Bob find the hidden vault.",
+                    participants={"alice": "actor"},
+                    witnesses=["bob"],
+                    location_id="room",
+                )
+            ]
+        ),
+    )
+
+    # Step 3: Alice is included in a group testimony recap with Charlie; Bob forgets.
+    engine.commit_step(
+        3,
+        StepDelta(
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="group",
+                    group_members=["alice", "charlie"],
+                    target_type="episode",
+                    target_key="ep_vault",
+                    status="active",
+                    source="testimony",
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["bob"],
+                    target_type="episode",
+                    target_key="ep_vault",
+                    status="forgotten",
+                    source="memory",
+                ),
+            ]
+        ),
+    )
+
+    # Alice retains direct perception despite later testimony recap; Charlie is indirect.
+    rep_s3 = engine.query_awareness("episode", "ep_vault", at_step=3)
+    assert rep_s3.direct_aware == ["alice"]
+    assert rep_s3.indirect_aware == ["charlie"]
+    assert rep_s3.aware_by_source == {"perception": ["alice"], "testimony": ["charlie"]}
+    assert rep_s3.forgotten == ["bob"]
+    assert rep_s3.ignorant == ["dave"]
+
+    # Step 4: Bob re-learns via testimony after forgetting, and Dave infers it.
+    engine.commit_step(
+        4,
+        StepDelta(
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["bob"],
+                    target_type="episode",
+                    target_key="ep_vault",
+                    status="active",
+                    source="testimony",
+                ),
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=["dave"],
+                    target_type="episode",
+                    target_key="ep_vault",
+                    status="active",
+                    source="inference",
+                ),
+            ]
+        ),
+    )
+
+    rep_s4 = engine.query_awareness("episode", "ep_vault", at_step=4)
+    assert rep_s4.direct_aware == ["alice"]
+    assert rep_s4.indirect_aware == ["bob", "charlie", "dave"]
+    assert rep_s4.aware_by_source == {
+        "perception": ["alice"],
+        "testimony": ["bob", "charlie"],
+        "inference": ["dave"],
+    }
+
+    # Session wrapper forwards sources filter cleanly.
+    session = engine.session("main")
+    rep_inf = session.query_awareness("episode", "ep_vault", at_step=4, sources=("inference",))
+    assert rep_inf.direct_aware == []
+    assert rep_inf.indirect_aware == ["dave"]
+    assert rep_inf.aware == ["dave"]
+    assert rep_inf.ignorant == []
+
+    # Public broadcast with source="narration" assigns "narration" to candidates without explicit rows.
+    engine.commit_step(
+        5,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="ep_rumor",
+                    step=5,
+                    predicate="rumor",
+                    summary="A rumor spreads through the town.",
+                    participants={"alice": "speaker"},
+                    location_id="room",
+                )
+            ],
+            epistemic_updates=[
+                EpistemicUpdate(
+                    scope="public",
+                    target_type="episode",
+                    target_key="ep_rumor",
+                    status="active",
+                    source="narration",
+                )
+            ],
+        ),
+    )
+    rep_pub = engine.query_awareness("episode", "ep_rumor", at_step=5)
+    assert rep_pub.is_public is True
+    assert rep_pub.direct_aware == ["alice"]
+    assert rep_pub.indirect_aware == ["bob", "charlie", "dave"]
+    assert rep_pub.aware_by_source == {
+        "perception": ["alice"],
+        "narration": ["bob", "charlie", "dave"],
+    }

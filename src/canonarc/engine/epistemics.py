@@ -520,21 +520,36 @@ def query_awareness(
     candidate_observers: Sequence[str] | None = None,
     agent_kinds: Collection[str] = ("character", "agent"),
     epistemic_default: Literal["closed", "open"] = "open",
+    sources: Collection[EpistemicSource] | None = None,
 ) -> TargetAwarenessReport:
-    """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target.
+    """Inverse epistemic query: resolves who is directly/indirectly aware, deceived, forgotten, suppressed, or ignorant of a target.
 
     Consistent with ``resolve_pov``:
     - ``target_type="episode"`` is always closed-world (unless explicitly marked ``scope="public"``).
     - ``target_type`` in ``("entity", "edge", "alias")`` honors ``epistemic_default="open"`` for
       active ground-truth targets (excluding ``kind="disguise"`` aliases).
+    - When ``sources`` is provided, ``direct_aware``, ``indirect_aware``, and ``aware_by_source``
+      are filtered to those epistemic sources without misclassifying filtered-out aware observers
+      as ``ignorant``.
     """
     raw = store.get_target_observers(timeline_id, cutoff_step, target_type, target_key)
     is_public = bool(raw.get("is_public", False))
-    observers: set[str] = set(raw.get("observers", ()))
+    public_source: EpistemicSource = raw.get("public_source") or "perception"
     deceived: set[str] = set(raw.get("deceived_observers", ()))
     forgotten: set[str] = set(raw.get("forgotten_observers", ()))
     suppressed: set[str] = set(raw.get("suppressed_observers", ()))
     has_divergent = bool(raw.get("has_divergent_belief", False))
+
+    raw_observer_sources = raw.get("observer_sources")
+    if isinstance(raw_observer_sources, Mapping):
+        resolved_sources: dict[str, EpistemicSource] = {
+            str(eid): (src or "perception")
+            for eid, src in raw_observer_sources.items()
+            if str(eid) not in deceived
+        }
+    else:
+        observers: set[str] = set(raw.get("observers", ()))
+        resolved_sources = {eid: "perception" for eid in (observers - deceived)}
 
     need_graph = candidate_observers is None or (
         epistemic_default == "open" and target_type != "episode"
@@ -572,12 +587,32 @@ def query_awareness(
                 for a in gt_aliases
             )
 
-    aware_set = set(observers) - deceived
-    if is_public or open_world_visible:
-        excluded = deceived | forgotten | suppressed
-        aware_set.update(candidates - excluded)
+    excluded = deceived | forgotten | suppressed
+    if is_public:
+        for eid in candidates - excluded:
+            if eid not in resolved_sources:
+                resolved_sources[eid] = public_source
+    elif open_world_visible:
+        for eid in candidates - excluded:
+            if eid not in resolved_sources:
+                resolved_sources[eid] = "perception"
 
-    ignorant_set = candidates - aware_set - deceived - forgotten - suppressed
+    ignorant_set = candidates - set(resolved_sources) - excluded
+
+    source_filter = set(sources) if sources is not None else None
+    aware_by_source: dict[EpistemicSource, list[str]] = {}
+    direct_aware: list[str] = []
+    indirect_aware: list[str] = []
+
+    for eid in sorted(resolved_sources):
+        src = resolved_sources[eid]
+        if source_filter is not None and src not in source_filter:
+            continue
+        aware_by_source.setdefault(src, []).append(eid)
+        if src == "perception":
+            direct_aware.append(eid)
+        else:
+            indirect_aware.append(eid)
 
     return TargetAwarenessReport(
         timeline_id=timeline_id,
@@ -585,7 +620,9 @@ def query_awareness(
         target_type=target_type,
         target_key=target_key,
         is_public=is_public,
-        aware=sorted(aware_set),
+        direct_aware=direct_aware,
+        indirect_aware=indirect_aware,
+        aware_by_source=aware_by_source,
         deceived=sorted(deceived),
         forgotten=sorted(forgotten),
         suppressed=sorted(suppressed),

@@ -485,7 +485,8 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
     rendered = preset.format_prompt_context(ctx)
     assert "Perspective: What Alice knows about Bob's knowledge" in rendered
     assert "Co-presence: Alice and Bob were co-present and directly heard the turns marked `co-present` together." in rendered
-    assert "known to:" not in rendered  # show_awareness=False still respected
+    assert "witnessed by:" not in rendered  # show_awareness=False still respected
+    assert "indirectly aware:" not in rendered
 
     # ep_shared has | co-present, ep_private does not.
     shared_line = next(line for line in rendered.splitlines() if "dinner is at 8pm" in line)

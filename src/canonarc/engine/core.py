@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -949,9 +949,10 @@ class CanonArcEngine:
         candidate_observers: Sequence[str] | None = None,
         agent_kinds: Sequence[str] = ("character", "agent"),
         epistemic_default: Literal["closed", "open"] | None = None,
+        sources: Collection[EpistemicSource] | None = None,
         timeline_id: str | None = None,
     ) -> TargetAwarenessReport:
-        """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target."""
+        """Inverse epistemic query: resolves who is directly/indirectly aware, deceived, forgotten, suppressed, or ignorant of a target."""
         tl = timeline_id or self.active_timeline
         if at_step is None:
             tl_info = self.store.get_timeline(tl)
@@ -970,6 +971,7 @@ class CanonArcEngine:
             candidate_observers=candidate_observers,
             agent_kinds=agent_kinds,
             epistemic_default=eff_default,
+            sources=sources,
         )
 
     def query_episodes(

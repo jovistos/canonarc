@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -379,6 +379,7 @@ class TimelineSession:
         candidate_observers: Sequence[str] | None = None,
         agent_kinds: Sequence[str] = ("character", "agent"),
         epistemic_default: Literal["closed", "open"] | None = None,
+        sources: Collection[EpistemicSource] | None = None,
     ) -> TargetAwarenessReport:
         return self.engine.query_awareness(
             target_type,
@@ -387,6 +388,7 @@ class TimelineSession:
             candidate_observers=candidate_observers,
             agent_kinds=agent_kinds,
             epistemic_default=epistemic_default,
+            sources=sources,
             timeline_id=self.timeline_id,
         )
 

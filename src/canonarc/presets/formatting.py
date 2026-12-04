@@ -49,8 +49,11 @@ def _format_episode_awareness_tags(
     if show_awareness:
         if report.is_public:
             parts.append("public")
-        elif report.aware:
-            parts.append(f"known to: {_fmt(report.aware)}")
+        else:
+            if report.direct_aware:
+                parts.append(f"witnessed by: {_fmt(report.direct_aware)}")
+            if report.indirect_aware:
+                parts.append(f"indirectly aware: {_fmt(report.indirect_aware)}")
         if report.deceived:
             parts.append(f"deceived: {_fmt(report.deceived)}")
         if report.forgotten:
