@@ -2,11 +2,26 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+import warnings
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
-from ..models import AliasRecord, EntityRecord, EpisodeRecord, StepContext, StepDelta
+from ..models import (
+    AliasRecord,
+    ContinuityWarning,
+    EntityRecord,
+    EpisodeRecord,
+    FuzzyEntityMatch,
+    StepContext,
+    StepDelta,
+)
 from ..presets.policy import build_extraction_schema
+from ..resolver import (
+    FuzzyEntityGuardConfig,
+    _ignored_duplicate_targets,
+    find_fuzzy_entity_match,
+    infer_entity_kind_from_id,
+)
 from .traces import KnownEntityScope
 
 if TYPE_CHECKING:
@@ -167,10 +182,9 @@ def build_extraction_messages_impl(
     return system_prompt, "\n\n".join(user_parts)
 
 
-def _build_entity_lookup(
+def _build_store_entity_lookup(
     entities: Sequence[Any],
     aliases: Sequence[Any],
-    delta: StepDelta,
 ) -> dict[str, str]:
     lookup: dict[str, str] = {}
     for e in entities:
@@ -188,35 +202,185 @@ def _build_entity_lookup(
     for a in aliases:
         if a.alias and a.kind != "disguise":
             lookup.setdefault(a.alias.lower(), a.entity_id)
+    return lookup
 
+
+def _register_entity_delta_in_lookup(lookup: dict[str, str], ed: Any, target_id: str) -> None:
+    lookup.setdefault(ed.entity_id.strip().lower(), target_id)
+    if ed.canonical_name and ed.canonical_name.strip():
+        lookup.setdefault(ed.canonical_name.strip().lower(), target_id)
+    ed_target = ed.base_attributes.get("target_name")
+    if isinstance(ed_target, str) and ed_target.strip():
+        lookup.setdefault(ed_target.strip().lower(), target_id)
+    for alias_item in ed.add_aliases:
+        if isinstance(alias_item, AliasRecord):
+            if alias_item.alias and alias_item.kind != "disguise":
+                lookup.setdefault(alias_item.alias.strip().lower(), target_id)
+        elif isinstance(alias_item, str) and alias_item.strip():
+            lookup.setdefault(alias_item.strip().lower(), target_id)
+
+
+def _build_entity_lookup(
+    entities: Sequence[Any],
+    aliases: Sequence[Any],
+    delta: StepDelta,
+) -> dict[str, str]:
+    lookup = _build_store_entity_lookup(entities, aliases)
     for ed in delta.entities:
         if ed.remove:
             continue
-        lookup.setdefault(ed.entity_id.lower(), ed.entity_id)
-        if ed.canonical_name:
-            lookup.setdefault(ed.canonical_name.lower(), ed.entity_id)
-        ed_target = ed.base_attributes.get("target_name")
-        if isinstance(ed_target, str) and ed_target.strip():
-            lookup.setdefault(ed_target.strip().lower(), ed.entity_id)
-        for alias_item in ed.add_aliases:
-            if isinstance(alias_item, AliasRecord):
-                if alias_item.alias and alias_item.kind != "disguise":
-                    lookup.setdefault(alias_item.alias.lower(), ed.entity_id)
-            elif isinstance(alias_item, str) and alias_item.strip():
-                lookup.setdefault(alias_item.strip().lower(), ed.entity_id)
+        _register_entity_delta_in_lookup(lookup, ed, ed.entity_id)
     return lookup
+
+
+def _emit_continuity_warning(match: FuzzyEntityMatch) -> None:
+    if match.action == "ambiguous":
+        cands = ", ".join(match.ambiguous_candidates)
+        msg = (
+            f"Ambiguous near-duplicate entity '{match.raw_entity_id}'"
+            + (f" ({match.raw_name!r})" if match.raw_name else "")
+            + f" matches multiple existing entities at edit distance {match.edit_distance}: [{cands}]. "
+            "Skipping automatic canonicalization."
+        )
+    else:
+        msg = (
+            f"Near-duplicate entity '{match.raw_entity_id}'"
+            + (f" ({match.raw_name!r})" if match.raw_name else "")
+            + f" closely matches existing entity '{match.matched_entity_id}' "
+            f"({match.matched_name!r}, matched_on={match.matched_on}, edit_distance={match.edit_distance})."
+        )
+    warnings.warn(msg, ContinuityWarning, stacklevel=4)
+
+
+def _apply_fuzzy_guard_to_entity_deltas(
+    entity_deltas: Sequence[Any],
+    entities: Sequence[EntityRecord],
+    aliases: Sequence[AliasRecord],
+    lookup: dict[str, str],
+    config: FuzzyEntityGuardConfig,
+    matches_out: list[FuzzyEntityMatch] | None,
+) -> tuple[list[Any], list[EntityRecord], list[AliasRecord]]:
+    active_pool: list[EntityRecord] = list(entities)
+    alias_pool: list[AliasRecord] = list(aliases)
+    existing_alias_names: dict[str, set[str]] = {}
+    for al in aliases:
+        if al.alias:
+            existing_alias_names.setdefault(al.entity_id, set()).add(al.alias.strip().lower())
+
+    guarded_deltas: list[Any] = []
+    for ed in entity_deltas:
+        if ed.remove:
+            guarded_deltas.append(ed)
+            continue
+
+        raw_id_low = ed.entity_id.strip().lower()
+        if raw_id_low in lookup:
+            resolved_id = lookup[raw_id_low]
+            _register_entity_delta_in_lookup(lookup, ed, resolved_id)
+            guarded_deltas.append(ed)
+            continue
+
+        match = find_fuzzy_entity_match(
+            ed.entity_id,
+            ed.canonical_name,
+            ed.kind,
+            active_pool,
+            alias_pool,
+            config,
+            ignored_targets=_ignored_duplicate_targets(ed.base_attributes),
+        )
+        if match is None:
+            _register_entity_delta_in_lookup(lookup, ed, ed.entity_id)
+            inferred_kind = ed.kind or infer_entity_kind_from_id(ed.entity_id) or "character"
+            active_pool.append(
+                EntityRecord(
+                    entity_id=ed.entity_id,
+                    kind=inferred_kind,
+                    canonical_name=ed.canonical_name or ed.entity_id,
+                    base_attributes=dict(ed.base_attributes),
+                )
+            )
+            for alias_item in ed.add_aliases:
+                if isinstance(alias_item, AliasRecord):
+                    if alias_item.alias:
+                        alias_pool.append(alias_item)
+                        existing_alias_names.setdefault(ed.entity_id, set()).add(
+                            alias_item.alias.strip().lower()
+                        )
+                elif isinstance(alias_item, str) and alias_item.strip():
+                    alias_pool.append(
+                        AliasRecord(alias=alias_item.strip(), entity_id=ed.entity_id, kind="epithet")
+                    )
+                    existing_alias_names.setdefault(ed.entity_id, set()).add(
+                        alias_item.strip().lower()
+                    )
+            guarded_deltas.append(ed)
+            continue
+
+        if match.action == "canonicalized":
+            target_id = match.matched_entity_id
+            lookup[raw_id_low] = target_id
+            if ed.canonical_name and ed.canonical_name.strip():
+                lookup[ed.canonical_name.strip().lower()] = target_id
+            _register_entity_delta_in_lookup(lookup, ed, target_id)
+
+            new_add_aliases = list(ed.add_aliases)
+            alias_recorded: str | None = None
+            typo_name = ed.canonical_name.strip() if isinstance(ed.canonical_name, str) else ""
+            if config.record_alias and typo_name:
+                typo_low = typo_name.lower()
+                known_for_target = existing_alias_names.setdefault(target_id, set())
+                delta_alias_lows = {
+                    (a.alias.strip().lower() if isinstance(a, AliasRecord) else a.strip().lower())
+                    for a in new_add_aliases
+                    if (a.alias.strip() if isinstance(a, AliasRecord) else a.strip())
+                }
+                if (
+                    typo_low != match.matched_name.strip().lower()
+                    and typo_low not in known_for_target
+                    and typo_low not in delta_alias_lows
+                ):
+                    typo_rec = AliasRecord(
+                        alias=typo_name,
+                        entity_id=target_id,
+                        kind="permanent",
+                    )
+                    new_add_aliases.append(typo_rec)
+                    alias_pool.append(typo_rec)
+                    known_for_target.add(typo_low)
+                    alias_recorded = typo_name
+
+            if alias_recorded is not None:
+                match = match.model_copy(update={"alias_recorded": alias_recorded})
+            if matches_out is not None:
+                matches_out.append(match)
+
+            # Rewrite entity_id to canonical target and clear canonical_name so the typo never overwrites it.
+            rewritten_ed = ed.model_copy(
+                update={
+                    "entity_id": target_id,
+                    "canonical_name": None,
+                    "add_aliases": new_add_aliases,
+                }
+            )
+            guarded_deltas.append(rewritten_ed)
+        else:
+            _emit_continuity_warning(match)
+            if matches_out is not None:
+                matches_out.append(match)
+            _register_entity_delta_in_lookup(lookup, ed, ed.entity_id)
+            guarded_deltas.append(ed)
+
+    return guarded_deltas, active_pool, alias_pool
 
 
 def _normalize_episodes(
     episodes: Sequence[EpisodeRecord],
-    lookup: dict[str, str],
+    norm_id: Callable[[str], str],
     *,
     timeline_id: str,
     step: int | None,
 ) -> tuple[list[EpisodeRecord], dict[str, str]]:
-    def _norm_id(raw: str) -> str:
-        return lookup.get(raw.strip().lower(), raw)
-
     ep_id_map: dict[str, str] = {}
     norm_episodes: list[EpisodeRecord] = []
     for idx, ep in enumerate(episodes):
@@ -231,9 +395,9 @@ def _normalize_episodes(
             new_id = f"ep_{step if step is not None else 0}_{digest}"
         ep_updates: dict[str, Any] = {
             "episode_id": new_id,
-            "participants": {_norm_id(k): v for k, v in ep.participants.items()},
-            "witnesses": [_norm_id(w) for w in ep.witnesses],
-            "location_id": _norm_id(ep.location_id) if ep.location_id else None,
+            "participants": {norm_id(k): v for k, v in ep.participants.items()},
+            "witnesses": [norm_id(w) for w in ep.witnesses],
+            "location_id": norm_id(ep.location_id) if ep.location_id else None,
         }
         if step is not None:
             ep_updates["step"] = step
@@ -243,22 +407,19 @@ def _normalize_episodes(
 
 def _normalize_entity_state(
     state_dict: dict[str, Any],
-    lookup: dict[str, str],
+    norm_id: Callable[[str], str],
     location_ids: set[str],
 ) -> dict[str, Any]:
     if not state_dict:
         return state_dict
 
-    def _norm_id(raw: str) -> str:
-        return lookup.get(raw.strip().lower(), raw)
-
     out = dict(state_dict)
     if "location_id" in out and isinstance(out["location_id"], str):
-        out["location_id"] = _norm_id(out["location_id"])
+        out["location_id"] = norm_id(out["location_id"])
     else:
         for alt_loc_key in ("location", "current_location"):
             if alt_loc_key in out and isinstance(out[alt_loc_key], str):
-                resolved_loc = _norm_id(out[alt_loc_key])
+                resolved_loc = norm_id(out[alt_loc_key])
                 if resolved_loc.startswith("loc_") or resolved_loc in location_ids:
                     out.pop(alt_loc_key, None)
                     out["location_id"] = resolved_loc
@@ -277,16 +438,18 @@ def _normalize_entity_state(
 
 def _normalize_and_merge_entity_deltas(
     entity_deltas: Sequence[Any],
-    lookup: dict[str, str],
+    norm_id: Callable[[str], str],
+    exact_lookup: dict[str, str],
     location_ids: set[str],
     ep_id_map: dict[str, str],
 ) -> list[Any]:
     merged_by_id: dict[str, Any] = {}
     for ed in entity_deltas:
+        resolved_ed_id = exact_lookup.get(ed.entity_id.strip().lower(), ed.entity_id)
         norm_ed = ed.model_copy(
             update={
-                "entity_id": lookup.get(ed.entity_id.strip().lower(), ed.entity_id),
-                "state": _normalize_entity_state(ed.state, lookup, location_ids),
+                "entity_id": resolved_ed_id,
+                "state": _normalize_entity_state(ed.state, norm_id, location_ids),
                 "caused_by_episode_id": ep_id_map.get(
                     ed.caused_by_episode_id, ed.caused_by_episode_id
                 )
@@ -321,23 +484,75 @@ def normalize_delta_impl(
     *,
     step: int | None = None,
     timeline_id: str | None = None,
+    fuzzy_match_max_edit_distance: int | None = None,
+    fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
+    fuzzy_match_record_alias: bool | None = None,
+    matches_out: list[FuzzyEntityMatch] | None = None,
 ) -> StepDelta:
     """Normalizes canonical names/aliases into entity_ids and resolves intra-step episode IDs."""
     tl = timeline_id or engine.active_timeline
     entities = engine.store.get_all_active_entities(tl, step)
     aliases = engine.store.get_all_active_aliases(tl, step)
 
-    lookup = _build_entity_lookup(entities, aliases, delta)
+    base_cfg = engine.fuzzy_entity_guard
+    eff_cfg = base_cfg.model_copy(
+        update={
+            "max_edit_distance": (
+                base_cfg.max_edit_distance
+                if fuzzy_match_max_edit_distance is None
+                else fuzzy_match_max_edit_distance
+            ),
+            "mode": base_cfg.mode if fuzzy_match_mode is None else fuzzy_match_mode,
+            "record_alias": (
+                base_cfg.record_alias
+                if fuzzy_match_record_alias is None
+                else fuzzy_match_record_alias
+            ),
+        }
+    )
+
+    if eff_cfg.enabled:
+        lookup = _build_store_entity_lookup(entities, aliases)
+        source_entities, active_pool, alias_pool = _apply_fuzzy_guard_to_entity_deltas(
+            delta.entities, entities, aliases, lookup, eff_cfg, matches_out
+        )
+    else:
+        lookup = _build_entity_lookup(entities, aliases, delta)
+        source_entities = list(delta.entities)
+        active_pool = list(entities)
+        alias_pool = list(aliases)
+
+    warned_keys: set[tuple[str, str]] = set()
+
+    def _norm_id(raw: str) -> str:
+        key = raw.strip().lower()
+        if key in lookup:
+            return lookup[key]
+        if not eff_cfg.enabled or not key:
+            return raw
+        match = find_fuzzy_entity_match(raw, raw, None, active_pool, alias_pool, eff_cfg)
+        if match is None:
+            return raw
+        if match.action == "canonicalized":
+            lookup[key] = match.matched_entity_id
+            if matches_out is not None:
+                matches_out.append(match)
+            return match.matched_entity_id
+        warn_key = (key, match.action)
+        if warn_key not in warned_keys:
+            warned_keys.add(warn_key)
+            _emit_continuity_warning(match)
+            if matches_out is not None:
+                matches_out.append(match)
+        return raw
+
     norm_episodes, ep_id_map = _normalize_episodes(
-        delta.episodes, lookup, timeline_id=tl, step=step
+        delta.episodes, _norm_id, timeline_id=tl, step=step
     )
     location_ids = {e.entity_id for e in entities if e.kind == "location"}
     norm_entities = _normalize_and_merge_entity_deltas(
-        delta.entities, lookup, location_ids, ep_id_map
+        source_entities, _norm_id, lookup, location_ids, ep_id_map
     )
-
-    def _norm_id(raw: str) -> str:
-        return lookup.get(raw.strip().lower(), raw)
 
     norm_edges = [
         rd.model_copy(

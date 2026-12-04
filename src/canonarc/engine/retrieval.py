@@ -12,6 +12,8 @@ from ..models import (
     EpisodeGap,
     EpisodeRecord,
     EpistemicSource,
+    GapRecapRef,
+    RecapCompleteness,
     ResolvedBelief,
     ResolvedMention,
     StepContext,
@@ -352,6 +354,28 @@ def _extract_common_knowledge_episode_ids(
     return common_ids
 
 
+def _extract_recap_completeness(metadata: Any) -> RecapCompleteness | None:
+    if isinstance(metadata, Mapping):
+        raw = metadata.get("recap_completeness")
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm == "full":
+                return "full"
+            if norm == "partial":
+                return "partial"
+    return None
+
+
+def _merge_recap_completeness(
+    values: Sequence[RecapCompleteness | None],
+) -> RecapCompleteness | None:
+    if "full" in values:
+        return "full"
+    if "partial" in values:
+        return "partial"
+    return None
+
+
 def _extract_episode_provenance(
     episodes: Sequence[EpisodeRecord],
     episode_beliefs: dict[str, list[dict[str, Any]]] | None,
@@ -392,6 +416,9 @@ def _extract_episode_provenance(
                 and (meta.get("informed_by") or meta.get("speaker_id"))
                 else None
             )
+            completeness = _merge_recap_completeness(
+                [_extract_recap_completeness(c[0].get("metadata")) for c in deceptive_items]
+            )
             provenance[ep.episode_id] = EpisodeEpistemicMeta(
                 source=chosen_src,
                 formed_at_step=chosen_step,
@@ -400,6 +427,7 @@ def _extract_episode_provenance(
                 is_deceived=True,
                 is_common_knowledge=ep.episode_id in ck_set,
                 informed_by=informed_by,
+                recap_completeness=completeness,
             )
             continue
 
@@ -428,6 +456,9 @@ def _extract_episode_provenance(
                 and (meta.get("informed_by") or meta.get("speaker_id"))
                 else None
             )
+            completeness = _merge_recap_completeness(
+                [_extract_recap_completeness(c[0].get("metadata")) for c in secondhand_items]
+            )
             provenance[ep.episode_id] = EpisodeEpistemicMeta(
                 source=chosen_src,
                 formed_at_step=formed_step,
@@ -436,6 +467,7 @@ def _extract_episode_provenance(
                 is_deceived=False,
                 is_common_knowledge=ep.episode_id in ck_set,
                 informed_by=informed_by,
+                recap_completeness=completeness,
             )
         else:
             formed_step = (
@@ -478,9 +510,10 @@ def _compute_episode_gaps(
     if not all_steps:
         return []
 
+    all_episodes = [ep for ep, _ in all_lineage]
+    provenance_by_ep: dict[str, EpisodeEpistemicMeta] = {}
     get_ep_beliefs_fn = getattr(engine.store, "get_known_episode_beliefs", None)
     if callable(get_ep_beliefs_fn):
-        all_episodes = [ep for ep, _ in all_lineage]
         beliefs_by_ep = get_ep_beliefs_fn(
             timeline_id,
             cutoff_step,
@@ -514,6 +547,34 @@ def _compute_episode_gaps(
             pov_lineage = all_lineage
         accessible_steps = {ep.step for ep, _ in pov_lineage}
 
+    def _build_gap(start: int, end: int, count: int) -> EpisodeGap:
+        reported: list[GapRecapRef] = []
+        if provenance_by_ep:
+            for ep in all_episodes:
+                if not (start <= ep.step <= end):
+                    continue
+                prov = provenance_by_ep.get(ep.episode_id)
+                if prov is None or prov.is_direct_witness:
+                    continue
+                reported.append(
+                    GapRecapRef(
+                        episode_id=ep.episode_id,
+                        episode_step=ep.step,
+                        reported_at_step=prov.formed_at_step,
+                        source=prov.source,
+                        completeness=prov.recap_completeness,
+                    )
+                )
+            reported.sort(
+                key=lambda r: (r.reported_at_step, r.episode_step, r.episode_id)
+            )
+        return EpisodeGap(
+            start_step=start,
+            end_step=end,
+            count=count,
+            reported_episodes=reported,
+        )
+
     gaps: list[EpisodeGap] = []
     gap_start: int | None = None
     gap_end: int | None = None
@@ -526,14 +587,12 @@ def _compute_episode_gaps(
             gap_count += 1
         else:
             if gap_start is not None and gap_end is not None:
-                gaps.append(
-                    EpisodeGap(start_step=gap_start, end_step=gap_end, count=gap_count)
-                )
+                gaps.append(_build_gap(gap_start, gap_end, gap_count))
                 gap_start = None
                 gap_end = None
                 gap_count = 0
     if gap_start is not None and gap_end is not None:
-        gaps.append(EpisodeGap(start_step=gap_start, end_step=gap_end, count=gap_count))
+        gaps.append(_build_gap(gap_start, gap_end, gap_count))
     return gaps
 
 

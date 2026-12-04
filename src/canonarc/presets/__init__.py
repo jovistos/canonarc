@@ -2,10 +2,18 @@ from __future__ import annotations
 
 from .conversational import ConversationalPreset
 from .conversational_helpers import (
+    AbsenceInterval,
+    PresenceSegment,
+    PresenceSource,
     RecapLinkerClient,
+    SegmentCohort,
     build_recap_overhearing_prompt,
     detect_joining_participants,
+    detect_recently_joined_participants,
     find_unobserved_episodes,
+    get_absence_intervals,
+    get_presence_segments,
+    get_segment_cohort,
     link_recap_or_overhearing,
 )
 from .formatting import (
@@ -41,6 +49,7 @@ __all__ = [
     "DEFAULT_SCHEMA_POLICY",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "PROFILE_TIERS",
+    "AbsenceInterval",
     "ConversationalPreset",
     "DomainPreset",
     "EntityGrouping",
@@ -48,8 +57,11 @@ __all__ = [
     "ExtractionSchemaOptions",
     "InteractiveFictionPreset",
     "NarrativeToMPreset",
+    "PresenceSegment",
+    "PresenceSource",
     "RecapLinkerClient",
     "SchemaPolicy",
+    "SegmentCohort",
     "SimulationPreset",
     "TierProfile",
     "TranslationPreset",
@@ -61,6 +73,10 @@ __all__ = [
     "build_extraction_schema",
     "build_recap_overhearing_prompt",
     "detect_joining_participants",
+    "detect_recently_joined_participants",
     "find_unobserved_episodes",
+    "get_absence_intervals",
+    "get_presence_segments",
+    "get_segment_cohort",
     "link_recap_or_overhearing",
 ]

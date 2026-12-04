@@ -95,7 +95,7 @@ def test_pitfall_1_and_5_episodic_survival_and_trajectory_after_mood_reset():
     # 4. Prompt formatting includes both trajectory and episodic memory
     prompt = engine.format_context(ctx)
     assert "(was: furious at step 82)" in prompt
-    assert "[Step 82 | argument | known to: char_arthur, char_merlin]" in prompt
+    assert "[Step 82 | argument | witnessed by: char_arthur, char_merlin]" in prompt
 
 
 def test_pitfall_2_causal_provenance_pinning():

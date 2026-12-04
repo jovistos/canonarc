@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -66,6 +66,7 @@ from ..models import (
     EpistemicSource,
     EpistemicStatus,
     EpistemicUpdate,
+    FuzzyEntityMatch,
     ResolvedBelief,
     ResolvedMention,
     ResumePlan,
@@ -84,7 +85,7 @@ from ..presets import (
     InteractiveFictionPreset,
     SchemaPolicy,
 )
-from ..resolver import DefaultLexicalResolver, MentionResolver
+from ..resolver import DefaultLexicalResolver, FuzzyEntityGuardConfig, MentionResolver
 from ..store import CausalStore, CheckpointStore, MemoryStore
 from ..text_masking import (
     TextNormalizer,
@@ -167,7 +168,21 @@ class CanonArcEngine:
         observability_policy: ObservabilityPolicy | None = None,
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
+        fuzzy_match_max_edit_distance: int = 0,
+        fuzzy_match_mode: Literal["canonicalize", "warn"] = "canonicalize",
+        fuzzy_match_min_length: int = 5,
+        fuzzy_match_same_initial: bool = True,
+        fuzzy_match_same_kind: bool = True,
+        fuzzy_match_record_alias: bool = True,
     ) -> None:
+        self.fuzzy_entity_guard = FuzzyEntityGuardConfig(
+            max_edit_distance=fuzzy_match_max_edit_distance,
+            mode=fuzzy_match_mode,
+            min_length=fuzzy_match_min_length,
+            same_initial=fuzzy_match_same_initial,
+            same_kind=fuzzy_match_same_kind,
+            record_alias=fuzzy_match_record_alias,
+        )
         self.store: MemoryStore = store if store is not None else CausalStore(db_path)
         self.epistemic_default: Literal["closed", "open"] = epistemic_default
         self.observability_policy: ObservabilityPolicy = (
@@ -364,6 +379,7 @@ class CanonArcEngine:
         target_lang: str | None = None,
         auto_inflect: bool = True,
         batch_size: int = 25,
+        apply_fuzzy_guard: bool = True,
     ) -> None:
         seed_entities_impl(
             self,
@@ -373,6 +389,7 @@ class CanonArcEngine:
             target_lang=target_lang,
             auto_inflect=auto_inflect,
             batch_size=batch_size,
+            apply_fuzzy_guard=apply_fuzzy_guard,
         )
 
     def expand_entity_inflections(
@@ -949,9 +966,10 @@ class CanonArcEngine:
         candidate_observers: Sequence[str] | None = None,
         agent_kinds: Sequence[str] = ("character", "agent"),
         epistemic_default: Literal["closed", "open"] | None = None,
+        sources: Collection[EpistemicSource] | None = None,
         timeline_id: str | None = None,
     ) -> TargetAwarenessReport:
-        """Inverse epistemic query: resolves who is aware, deceived, forgotten, suppressed, or ignorant of a target."""
+        """Inverse epistemic query: resolves who is directly/indirectly aware, deceived, forgotten, suppressed, or ignorant of a target."""
         tl = timeline_id or self.active_timeline
         if at_step is None:
             tl_info = self.store.get_timeline(tl)
@@ -970,6 +988,7 @@ class CanonArcEngine:
             candidate_observers=candidate_observers,
             agent_kinds=agent_kinds,
             epistemic_default=eff_default,
+            sources=sources,
         )
 
     def query_episodes(
@@ -1498,8 +1517,21 @@ class CanonArcEngine:
         *,
         step: int | None = None,
         timeline_id: str | None = None,
+        fuzzy_match_max_edit_distance: int | None = None,
+        fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
+        fuzzy_match_record_alias: bool | None = None,
+        matches_out: list[FuzzyEntityMatch] | None = None,
     ) -> StepDelta:
-        return normalize_delta_impl(self, delta, step=step, timeline_id=timeline_id)
+        return normalize_delta_impl(
+            self,
+            delta,
+            step=step,
+            timeline_id=timeline_id,
+            fuzzy_match_max_edit_distance=fuzzy_match_max_edit_distance,
+            fuzzy_match_mode=fuzzy_match_mode,
+            fuzzy_match_record_alias=fuzzy_match_record_alias,
+            matches_out=matches_out,
+        )
 
     # --- Pluggable QA & Continuity Audit ---
 

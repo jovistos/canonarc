@@ -27,6 +27,7 @@ EpistemicSource = Literal["perception", "testimony", "inference", "memory", "ima
 EpistemicRepresentation = Literal["explicit", "implicit"]
 TruthStatus = Literal["aligned", "stale", "deceived", "false", "unknown"]
 TargetType = Literal["entity", "edge", "alias", "episode"]
+RecapCompleteness = Literal["full", "partial"]
 
 ENTITY_KIND_PREFIXES: dict[str, str] = {
     "character": "char",
@@ -329,19 +330,26 @@ class EpistemicDiffReport(BaseModel):
 
 
 class TargetAwarenessReport(BaseModel):
-    """Inverse epistemic query report: who knows, is deceived about, or is ignorant of a target."""
+    """Inverse epistemic query report: who knows (directly or indirectly), is deceived about, or is ignorant of a target."""
 
     timeline_id: str
     step: int
     target_type: TargetType
     target_key: str
     is_public: bool = False
-    aware: list[str] = Field(default_factory=list)
+    direct_aware: list[str] = Field(default_factory=list)
+    indirect_aware: list[str] = Field(default_factory=list)
+    aware_by_source: dict[EpistemicSource, list[str]] = Field(default_factory=dict)
     deceived: list[str] = Field(default_factory=list)
     forgotten: list[str] = Field(default_factory=list)
     suppressed: list[str] = Field(default_factory=list)
     ignorant: list[str] = Field(default_factory=list)
     has_divergent_belief: bool = False
+
+    @property
+    def aware(self) -> list[str]:
+        """All non-deceived observers who currently hold an active belief (direct or indirect)."""
+        return sorted(set(self.direct_aware) | set(self.indirect_aware))
 
     @property
     def unaware(self) -> list[str]:
@@ -456,6 +464,24 @@ class VoiceExemplar(BaseModel):
     match_score: float = 0.0
 
 
+class ContinuityWarning(UserWarning):
+    """Warning emitted when a continuity guard detects a near-duplicate or ambiguous entity."""
+
+
+class FuzzyEntityMatch(BaseModel):
+    """Structured record of a near-duplicate entity guard hit during normalization or registration."""
+
+    raw_entity_id: str
+    raw_name: str | None = None
+    matched_entity_id: str
+    matched_name: str
+    matched_on: str
+    edit_distance: int
+    action: Literal["canonicalized", "warned", "ambiguous"]
+    alias_recorded: str | None = None
+    ambiguous_candidates: list[str] = Field(default_factory=list)
+
+
 class ResolvedMention(BaseModel):
     """Entity mention matched in text."""
     surface_text: str
@@ -533,11 +559,23 @@ class TransactionUsageSummary(BaseModel):
     estimated_cost_usd: float = 0.0
 
 
+class GapRecapRef(BaseModel):
+    """Cross-reference to an episode inside an absence gap that was later reported via testimony/perception."""
+
+    episode_id: str
+    episode_step: int
+    reported_at_step: int
+    source: EpistemicSource
+    completeness: RecapCompleteness | None = None
+
+
 class EpisodeGap(BaseModel):
     """Non-leaking marker for a contiguous range of steps with episodes unobserved by the active POV."""
+
     start_step: int
     end_step: int
     count: int
+    reported_episodes: list[GapRecapRef] = Field(default_factory=list)
 
 
 class EpisodeEpistemicMeta(BaseModel):
@@ -550,6 +588,7 @@ class EpisodeEpistemicMeta(BaseModel):
     is_deceived: bool = False
     is_common_knowledge: bool = False
     informed_by: str | None = None
+    recap_completeness: RecapCompleteness | None = None
 
 
 class StepContext(BaseModel):

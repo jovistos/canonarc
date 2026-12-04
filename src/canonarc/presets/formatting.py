@@ -49,8 +49,11 @@ def _format_episode_awareness_tags(
     if show_awareness:
         if report.is_public:
             parts.append("public")
-        elif report.aware:
-            parts.append(f"known to: {_fmt(report.aware)}")
+        else:
+            if report.direct_aware:
+                parts.append(f"witnessed by: {_fmt(report.direct_aware)}")
+            if report.indirect_aware:
+                parts.append(f"indirectly aware: {_fmt(report.indirect_aware)}")
         if report.deceived:
             parts.append(f"deceived: {_fmt(report.deceived)}")
         if report.forgotten:
@@ -100,6 +103,49 @@ def _format_pov_chain_header(pov_chain: Sequence[str], entity_names: Mapping[str
     return f"Perspective: What {names[0]} knows about {inner}"
 
 
+def _format_gap_recap_suffix(
+    gap: EpisodeGap,
+    *,
+    step_label: str,
+    plural_step: str,
+) -> str:
+    if not gap.reported_episodes:
+        return ""
+
+    reported_at_steps = sorted({r.reported_at_step for r in gap.reported_episodes})
+    if len(reported_at_steps) == 1:
+        at_str = f"at {step_label} {reported_at_steps[0]}"
+    else:
+        at_str = f"at {plural_step} {', '.join(str(s) for s in reported_at_steps)}"
+
+    total = len(gap.reported_episodes)
+    full_count = sum(1 for r in gap.reported_episodes if r.completeness == "full")
+    partial_count = sum(1 for r in gap.reported_episodes if r.completeness == "partial")
+    other_count = total - full_count - partial_count
+
+    breakdown = ""
+    if full_count == total:
+        qualifier = "fully reported"
+    elif partial_count == total:
+        qualifier = "partially reported"
+    elif full_count > 0 or partial_count > 0:
+        qualifier = "reported"
+        parts: list[str] = []
+        if full_count > 0:
+            parts.append(f"{full_count} full")
+        if partial_count > 0:
+            parts.append(f"{partial_count} partial")
+        if other_count > 0:
+            parts.append(f"{other_count} unspecified")
+        breakdown = f" ({', '.join(parts)})"
+    else:
+        qualifier = "reported"
+
+    reported_ep_steps = {r.episode_step for r in gap.reported_episodes}
+    count_prefix = f"{min(len(reported_ep_steps), gap.count)} of {gap.count} " if gap.count > 1 else ""
+    return f"; {count_prefix}{qualifier} {at_str}{breakdown}"
+
+
 def _format_episode_gap(
     gap: EpisodeGap,
     *,
@@ -111,14 +157,19 @@ def _format_episode_gap(
     plural_step = step_label_plural or f"{step_label}s"
     plural_unit = unit_plural or f"{unit_singular}s"
     unit_word = unit_singular if gap.count == 1 else plural_unit
+    recap_suffix = _format_gap_recap_suffix(
+        gap,
+        step_label=step_label,
+        plural_step=plural_step,
+    )
     if gap.start_step == gap.end_step:
         return (
             f"- [{step_label} {gap.start_step}: {gap.count} {unit_word} "
-            "occurred while absent/unobserved]"
+            f"occurred while absent/unobserved{recap_suffix}]"
         )
     return (
         f"- [{plural_step} {gap.start_step}\u2013{gap.end_step}: "
-        f"{gap.count} {unit_word} occurred while absent/unobserved]"
+        f"{gap.count} {unit_word} occurred while absent/unobserved{recap_suffix}]"
     )
 
 
@@ -195,8 +246,14 @@ def _format_epistemic_episode_timeline(
                 else ""
             )
             source_label = "secondhand" if prov.source == "testimony" else prov.source
+            if prov.recap_completeness == "full":
+                report_verb = "fully reported"
+            elif prov.recap_completeness == "partial":
+                report_verb = "partially reported"
+            else:
+                report_verb = "reported"
             return (
-                f"- [{step_label} {ep.step} | reported at {step_label} {prov.formed_at_step} "
+                f"- [{step_label} {ep.step} | {report_verb} at {step_label} {prov.formed_at_step} "
                 f"({source_label}{by_str}){shared_str}] {ep.summary}"
             )
 

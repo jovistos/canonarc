@@ -532,10 +532,10 @@ def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
         # Episode location & awareness tags use canonical names instead of raw slugs
         assert "@ Playroom" in rendered
         assert "@ loc_playroom" not in rendered
-        assert "known to: Anne" in rendered
+        assert "witnessed by: Anne" in rendered
         assert "deceived: Bob" in rendered
         assert "ignorant: Sally" in rendered
-        assert "known to: char_anne" not in rendered
+        assert "witnessed by: char_anne" not in rendered
         assert "deceived: char_bob" not in rendered
         assert "ignorant: char_sally" not in rendered
 

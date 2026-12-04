@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Literal
 
 from ..inflections import InflectionRequest, generate_inflections_batch
 from ..models import AliasRecord, EntityDelta, EntityRecord, StepDelta
+from ..resolver import _ignored_duplicate_targets, find_fuzzy_entity_match
+from .normalization import _emit_continuity_warning
 
 if TYPE_CHECKING:
     from .core import CanonArcEngine
@@ -112,6 +114,92 @@ def build_target_aliases_impl(
     return generated
 
 
+def _check_registration_fuzzy_guard(
+    engine: CanonArcEngine,
+    entity: EntityRecord,
+    aliases: Sequence[str | AliasRecord],
+    *,
+    step: int,
+    timeline_id: str,
+) -> bool:
+    """Checks entity registration against the opt-in fuzzy guard.
+
+    Returns True if the registration was canonicalized into an existing entity (caller should skip insert).
+    """
+    cfg = engine.fuzzy_entity_guard
+    if not cfg.enabled:
+        return False
+
+    active_entities = engine.store.get_all_active_entities(timeline_id, step)
+    if any(e.entity_id.lower() == entity.entity_id.strip().lower() for e in active_entities):
+        return False
+    active_aliases = engine.store.get_all_active_aliases(timeline_id, step)
+
+    match = find_fuzzy_entity_match(
+        entity.entity_id,
+        entity.canonical_name,
+        entity.kind,
+        active_entities,
+        active_aliases,
+        cfg,
+        ignored_targets=_ignored_duplicate_targets(entity.base_attributes),
+    )
+    if match is None:
+        return False
+    if match.action != "canonicalized":
+        _emit_continuity_warning(match)
+        return False
+
+    target_id = match.matched_entity_id
+    existing_alias_lows = {
+        a.alias.strip().lower()
+        for a in active_aliases
+        if a.entity_id == target_id and a.alias and a.alias.strip()
+    }
+    to_add: list[str | AliasRecord] = []
+    seen_new: set[str] = set()
+
+    for item in aliases:
+        if isinstance(item, AliasRecord):
+            clean = item.alias.strip()
+            if clean and clean.lower() not in existing_alias_lows and clean.lower() not in seen_new:
+                seen_new.add(clean.lower())
+                to_add.append(item.model_copy(update={"entity_id": target_id}))
+        elif isinstance(item, str) and item.strip():
+            clean = item.strip()
+            if clean.lower() not in existing_alias_lows and clean.lower() not in seen_new:
+                seen_new.add(clean.lower())
+                to_add.append(AliasRecord(alias=clean, entity_id=target_id, kind="epithet"))
+
+    typo_name = entity.canonical_name.strip() if entity.canonical_name else ""
+    if (
+        cfg.record_alias
+        and typo_name
+        and typo_name.lower() != match.matched_name.strip().lower()
+        and typo_name.lower() not in existing_alias_lows
+        and typo_name.lower() not in seen_new
+    ):
+        to_add.append(AliasRecord(alias=typo_name, entity_id=target_id, kind="permanent"))
+
+    if to_add or entity.base_attributes or entity.state or entity.private_state:
+        engine.apply_delta(
+            step,
+            StepDelta(
+                entities=[
+                    EntityDelta(
+                        entity_id=target_id,
+                        base_attributes=dict(entity.base_attributes),
+                        state=dict(entity.state),
+                        private_state=dict(entity.private_state),
+                        add_aliases=to_add,
+                    )
+                ]
+            ),
+            timeline_id=timeline_id,
+        )
+    return True
+
+
 def register_entity_impl(
     engine: CanonArcEngine,
     entity: EntityRecord,
@@ -123,6 +211,10 @@ def register_entity_impl(
     auto_inflect: bool = True,
 ) -> None:
     tl = timeline_id or engine.active_timeline
+    if _check_registration_fuzzy_guard(
+        engine, entity, aliases, step=step, timeline_id=tl
+    ):
+        return
     extra_aliases = engine._build_target_aliases(
         entity,
         aliases,
@@ -142,6 +234,7 @@ def seed_entities_impl(
     target_lang: str | None = None,
     auto_inflect: bool = True,
     batch_size: int = 25,
+    apply_fuzzy_guard: bool = True,
 ) -> None:
     tl = timeline_id or engine.active_timeline
     prefetched_by_idx: dict[int, list[str]] = {}
@@ -164,6 +257,10 @@ def seed_entities_impl(
 
     with engine._store_transaction():
         for idx, ent in enumerate(entities):
+            if apply_fuzzy_guard and _check_registration_fuzzy_guard(
+                engine, ent, (), step=step, timeline_id=tl
+            ):
+                continue
             extra_aliases = engine._build_target_aliases(
                 ent,
                 (),

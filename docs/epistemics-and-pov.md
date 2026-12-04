@@ -399,3 +399,16 @@ updates = link_recap_or_overhearing(
     apply=True,  # commits validated EpistemicUpdate rows via record_epistemics()
 )
 ```
+
+3. **Presence-Segment & Absence-Cohort Helpers (`get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`):**
+   Compute contiguous physical presence/absence spans and segment-level participant cohorts directly from committed `location_id` state and episode witnesses (zero LLM calls, zero external metadata):
+
+```python
+from canonarc import get_absence_intervals, get_segment_cohort
+
+gaps = get_absence_intervals(engine, "charlie")
+cohort = get_segment_cohort(engine, gaps[0])
+# cohort.always_present, cohort.partially_present, cohort.always_absent
+```
+
+   Note that these helpers strictly report *physical presence and direct witness cohorts*—later testimony or recaps do not alter past `AbsenceInterval` spans. Use `engine.resolve_pov()` or `find_unobserved_episodes()` when querying *epistemic knowledge*.

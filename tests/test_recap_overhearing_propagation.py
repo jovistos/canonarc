@@ -678,3 +678,185 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
     assert "run a 10K" in rendered_nested
     assert "Kira" not in rendered_nested
     assert "improvement" not in rendered_nested
+
+
+def test_link_recap_completeness_metadata_and_default_partial() -> None:
+    """Linker persists recap_completeness in EpistemicUpdate.metadata and defaults missing testimony completeness to 'partial'."""
+    engine = _seed_conversation_engine()
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[
+                EntityDelta(entity_id="charlie", state={"location_id": "room"}),
+            ],
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_3",
+                    step=3,
+                    predicate="recap",
+                    summary="Alice briefs Charlie on the vault code and mentions part of her concern.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob", "charlie"],
+                    location_id="room",
+                )
+            ],
+        ),
+    )
+
+    stub = _StubJsonClient(
+        {
+            "links": [
+                {
+                    "episode_id": "ep_vault",
+                    "listeners": ["charlie"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    "recap_completeness": "full",
+                    "relayed_summary": "The vault code is 4815.",
+                    "believed_summary": None,
+                },
+                {
+                    "episode_id": "ep_distrust",
+                    "listeners": ["charlie"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    # Omitted recap_completeness -> must default conservatively to "partial"
+                    "relayed_summary": "Alice mentioned having some reservations.",
+                    "believed_summary": None,
+                },
+            ]
+        }
+    )
+    updates = link_recap_or_overhearing(
+        engine,
+        3,
+        "Alice: The vault code is 4815, and I had some reservations earlier.",
+        stub,
+        apply=True,
+    )
+    assert len(updates) == 2
+    by_ep = {u.target_key: u for u in updates}
+    assert by_ep["ep_vault"].metadata["recap_completeness"] == "full"
+    assert by_ep["ep_distrust"].metadata["recap_completeness"] == "partial"
+
+    ctx = engine.retrieve_context(
+        4, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    )
+    assert ctx.episode_provenance["ep_vault"].recap_completeness == "full"
+    assert ctx.episode_provenance["ep_distrust"].recap_completeness == "partial"
+    rendered = engine.format_context(ctx)
+    assert (
+        "[Turn 2: 1 turn occurred while absent/unobserved; reported at Turn 3 (1 full, 1 partial)]"
+        in rendered
+    )
+    assert "[Turn 2 | fully reported at Turn 3 (secondhand)] The vault code is 4815." in rendered
+    assert (
+        "[Turn 2 | partially reported at Turn 3 (secondhand)] Alice mentioned having some reservations."
+        in rendered
+    )
+
+
+def test_link_recap_multi_turn_window_and_prior_turns() -> None:
+    """Configurable recap_window_steps detects delayed recaps on post-join turns and passes prior_turns context."""
+    from canonarc import detect_recently_joined_participants
+
+    engine = _seed_conversation_engine()
+    # Turn 3: Charlie joins and asks what he missed (no recap yet).
+    engine.commit_step(
+        3,
+        StepDelta(
+            entities=[EntityDelta(entity_id="charlie", state={"location_id": "room"})],
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_3",
+                    step=3,
+                    predicate="utterance",
+                    summary="Charlie: Hey everyone, what did I miss?",
+                    participants={"charlie": "speaker"},
+                    witnesses=["alice", "bob"],
+                    location_id="room",
+                )
+            ],
+        ),
+    )
+    # Turn 4: Charlie is still in the room; Alice answers with the recap.
+    engine.commit_step(
+        4,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_4",
+                    step=4,
+                    predicate="utterance",
+                    summary="Alice: The vault code is 4815.",
+                    participants={"alice": "speaker"},
+                    witnesses=["bob", "charlie"],
+                    location_id="room",
+                )
+            ],
+        ),
+    )
+    # Turn 5: Still in room, now outside window_steps=2 (joined at 3, 5 - 3 = 2 >= 2).
+    engine.commit_step(
+        5,
+        StepDelta(
+            episodes=[
+                EpisodeRecord(
+                    episode_id="turn_5",
+                    step=5,
+                    predicate="utterance",
+                    summary="Bob: Let's grab coffee.",
+                    participants={"bob": "speaker"},
+                    witnesses=["alice", "charlie"],
+                    location_id="room",
+                )
+            ],
+        ),
+    )
+
+    assert detect_recently_joined_participants(engine, 4, window_steps=1) == []
+    assert detect_recently_joined_participants(engine, 4, window_steps=2) == ["charlie"]
+    assert detect_recently_joined_participants(engine, 5, window_steps=2) == []
+    assert detect_recently_joined_participants(engine, 5, window_steps=3) == ["charlie"]
+
+    stub = _StubJsonClient(
+        {
+            "links": [
+                {
+                    "episode_id": "ep_vault",
+                    "listeners": ["charlie"],
+                    "source": "testimony",
+                    "common_knowledge": True,
+                    "recap_completeness": "full",
+                    "relayed_summary": "The vault code is 4815.",
+                    "believed_summary": None,
+                }
+            ]
+        }
+    )
+    updates = link_recap_or_overhearing(
+        engine,
+        4,
+        "Alice: The vault code is 4815.",
+        stub,
+        recap_window_steps=2,
+        prior_turns=["Charlie: Hey everyone, what did I miss?"],
+        apply=True,
+    )
+    assert len(updates) == 1
+    assert len(stub.calls) == 1
+    assert "Recent Prior Turns" in stub.calls[0]["prompt"]
+    assert "Charlie: Hey everyone, what did I miss?" in stub.calls[0]["prompt"]
+    assert updates[0].metadata["recap_completeness"] == "full"
+
+    # Turn 5 with window_steps=2 makes ZERO LLM calls
+    stub_after = _StubJsonClient({"links": []})
+    updates_after = link_recap_or_overhearing(
+        engine,
+        5,
+        "Bob: Let's grab coffee.",
+        stub_after,
+        recap_window_steps=2,
+    )
+    assert updates_after == []
+    assert len(stub_after.calls) == 0
