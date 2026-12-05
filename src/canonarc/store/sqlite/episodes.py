@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import Sequence
 from typing import Any
@@ -16,6 +17,199 @@ from .schema import (
     _unpack_episode_metadata,
 )
 from .session import SQLiteSession
+
+
+def _single_chain_pov_ctes(
+    clean_chain: Sequence[str],
+    params: dict[str, Any],
+) -> tuple[list[str], str]:
+    params["pov_chain_str"] = canonical_observer_chain(clean_chain)
+    u_agents = sorted(set(clean_chain))
+    params["pov_u_count"] = len(u_agents)
+    u_in = _bind_in_clause("pov_u", u_agents, params)
+    ctes = [
+        f"""latest_epistemics AS (
+            SELECT es.target_key AS episode_id, es.status,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY es.target_key
+                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
+                   ) AS ep_rn
+            FROM epistemic_states es
+            JOIN lineage l
+              ON es.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR es.step <= l.max_step)
+            WHERE es.target_type = 'episode'
+              AND (
+                  (es.scope = 'chain' AND es.observer_chain = :pov_chain_str)
+                  OR (es.scope = 'public')
+                  OR (es.scope = 'group' AND (
+                      SELECT COUNT(*)
+                      FROM epistemic_group_members gm
+                      WHERE gm.epistemic_id = es.id
+                        AND gm.entity_id IN ({u_in})
+                  ) = :pov_u_count)
+              )
+        )""",
+        """pov_visible AS (
+            SELECT episode_id
+            FROM latest_epistemics
+            WHERE ep_rn = 1 AND status = 'active'
+        )""",
+    ]
+    return ctes, "AND episode_id IN (SELECT episode_id FROM pov_visible)"
+
+
+def _multi_pov_ctes(
+    pov_list: Sequence[str],
+    eff_mode: str,
+    params: dict[str, Any],
+) -> tuple[list[str], str]:
+    agent_values: list[str] = []
+    for idx, pid in enumerate(pov_list):
+        key = f"pov_{idx}"
+        params[key] = pid
+        agent_values.append(f"(:{key})")
+    ctes = [
+        f"pov_agents(agent_id) AS (VALUES {', '.join(agent_values)})",
+        """latest_epistemics AS (
+            SELECT es.target_key AS episode_id, pa.agent_id, es.status,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY es.target_key, pa.agent_id
+                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
+                   ) AS ep_rn
+            FROM epistemic_states es
+            JOIN lineage l
+              ON es.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR es.step <= l.max_step)
+            JOIN pov_agents pa
+              ON (es.scope = 'chain' AND es.observer_chain = pa.agent_id)
+              OR (es.scope = 'public')
+              OR (es.scope = 'group' AND EXISTS (
+                  SELECT 1 FROM epistemic_group_members gm
+                  WHERE gm.epistemic_id = es.id AND gm.entity_id = pa.agent_id
+              ))
+            WHERE es.target_type = 'episode'
+        )""",
+    ]
+    if eff_mode == "all":
+        params["pov_count"] = len(pov_list)
+        ctes.append(
+            """pov_visible AS (
+            SELECT episode_id
+            FROM latest_epistemics
+            WHERE ep_rn = 1 AND status = 'active'
+            GROUP BY episode_id
+            HAVING COUNT(DISTINCT agent_id) = :pov_count
+        )"""
+        )
+    else:
+        ctes.append(
+            """pov_visible AS (
+            SELECT DISTINCT episode_id
+            FROM latest_epistemics
+            WHERE ep_rn = 1 AND status = 'active'
+        )"""
+        )
+    return ctes, "AND episode_id IN (SELECT episode_id FROM pov_visible)"
+
+
+def _build_observer_filter_ctes(
+    observer_filter: ObserverFilter | None,
+    params: dict[str, Any],
+) -> tuple[list[str], str]:
+    chains = observer_filter.observer_chains if observer_filter is not None else ()
+    eff_mode = observer_filter.mode if observer_filter is not None else "any"
+    clean_chain = list(chains[0]) if len(chains) == 1 and len(chains[0]) > 1 else []
+    pov_list = sorted({pid for chain in chains for pid in chain}) if not clean_chain else []
+    if clean_chain:
+        return _single_chain_pov_ctes(clean_chain, params)
+    if pov_list:
+        return _multi_pov_ctes(pov_list, eff_mode, params)
+    return [], ""
+
+
+def _deduped_episodes_cte(ep_where_sql: str) -> str:
+    return f"""deduped_episodes AS (
+            SELECT e.episode_id, e.timeline_id, e.step, e.seq, e.predicate, e.summary,
+                   e.location_id, e.salience, e.participants, e.witnesses, e.metadata, e.embedding,
+                   l.depth,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY e.episode_id
+                       ORDER BY l.depth ASC, e.step DESC, e.seq DESC
+                   ) AS rn
+            FROM episodes e
+            JOIN lineage l
+              ON e.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR e.step <= l.max_step)
+            {ep_where_sql}
+        )"""
+
+
+def _build_order_limit_sql(
+    *,
+    limit: int | None,
+    pinned_episode_ids: Sequence[str] | None,
+    cue_entity_ids: Sequence[str] | None,
+    fts_query: str,
+    params: dict[str, Any],
+) -> str:
+    if limit is None:
+        return "ORDER BY depth ASC, step DESC, seq DESC"
+    params["ep_limit"] = max(1, int(limit))
+    order_terms: list[str] = []
+    pinned_list = sorted({pid for pid in (pinned_episode_ids or ()) if pid})
+    if pinned_list:
+        pin_in = _bind_in_clause("pin", pinned_list, params)
+        order_terms.append(f"(CASE WHEN episode_id IN ({pin_in}) THEN 1 ELSE 0 END) DESC")
+
+    cue_list = sorted({cid for cid in (cue_entity_ids or ()) if cid})
+    match_terms: list[str] = []
+    if cue_list:
+        cue_in = _bind_in_clause("cue", cue_list, params)
+        match_terms.append(
+            f"(CASE WHEN location_id IN ({cue_in}) "
+            f"OR EXISTS (SELECT 1 FROM json_each(participants) WHERE key IN ({cue_in})) "
+            f"OR EXISTS (SELECT 1 FROM json_each(witnesses) WHERE value IN ({cue_in})) "
+            f"THEN 1 ELSE 0 END)"
+        )
+    if fts_query:
+        match_terms.append(
+            "(CASE WHEN episode_id IN (SELECT episode_id FROM fts_matches) THEN 1 ELSE 0 END)"
+        )
+    if match_terms:
+        order_terms.append(f"({' + '.join(match_terms)}) DESC")
+
+    order_terms.extend(["salience DESC", "step DESC", "seq DESC"])
+    return f"ORDER BY {', '.join(order_terms)} LIMIT :ep_limit"
+
+
+def _write_migrated_episode(
+    conn: sqlite3.Connection,
+    timeline_id: str,
+    updated_ep: EpisodeRecord,
+    emb_bytes: bytes,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO episodes
+        (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            updated_ep.episode_id,
+            timeline_id,
+            updated_ep.step,
+            updated_ep.seq,
+            updated_ep.predicate,
+            updated_ep.summary,
+            updated_ep.location_id,
+            updated_ep.salience,
+            json.dumps(updated_ep.participants),
+            json.dumps(updated_ep.witnesses),
+            json.dumps(_pack_episode_metadata(updated_ep)),
+            emb_bytes,
+        ),
+    )
 
 
 class SQLiteEpisodeRepo:
@@ -118,114 +312,15 @@ class SQLiteEpisodeRepo:
         query_text: str,
     ) -> tuple[str, dict[str, Any]] | None:
         params: dict[str, Any] = {"timeline_id": timeline_id, "cutoff_step": cutoff_step}
-        ep_where_clauses: list[str] = []
+        ep_where_sql = ""
         if episode_ids is not None:
             ep_list = sorted({eid for eid in episode_ids if eid})
             if not ep_list:
                 return None
             ep_in = _bind_in_clause("req_ep", ep_list, params)
-            ep_where_clauses.append(f"e.episode_id IN ({ep_in})")
+            ep_where_sql = f"WHERE e.episode_id IN ({ep_in})"
 
-        ep_where_sql = ("WHERE " + " AND ".join(ep_where_clauses)) if ep_where_clauses else ""
-
-        ctes: list[str] = []
-        chains = observer_filter.observer_chains if observer_filter is not None else ()
-        eff_mode = observer_filter.mode if observer_filter is not None else "any"
-        clean_chain = (
-            list(chains[0]) if len(chains) == 1 and len(chains[0]) > 1 else []
-        )
-        pov_list = (
-            sorted({pid for chain in chains for pid in chain})
-            if not clean_chain
-            else []
-        )
-        pov_filter_sql = ""
-
-        if clean_chain:
-            params["pov_chain_str"] = canonical_observer_chain(clean_chain)
-            u_agents = sorted(set(clean_chain))
-            params["pov_u_count"] = len(u_agents)
-            u_in = _bind_in_clause("pov_u", u_agents, params)
-            ctes.append(
-                f"""latest_epistemics AS (
-            SELECT es.target_key AS episode_id, es.status,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY es.target_key
-                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
-                   ) AS ep_rn
-            FROM epistemic_states es
-            JOIN lineage l
-              ON es.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR es.step <= l.max_step)
-            WHERE es.target_type = 'episode'
-              AND (
-                  (es.scope = 'chain' AND es.observer_chain = :pov_chain_str)
-                  OR (es.scope = 'public')
-                  OR (es.scope = 'group' AND (
-                      SELECT COUNT(*)
-                      FROM epistemic_group_members gm
-                      WHERE gm.epistemic_id = es.id
-                        AND gm.entity_id IN ({u_in})
-                  ) = :pov_u_count)
-              )
-        )"""
-            )
-            ctes.append(
-                """pov_visible AS (
-            SELECT episode_id
-            FROM latest_epistemics
-            WHERE ep_rn = 1 AND status = 'active'
-        )"""
-            )
-            pov_filter_sql = "AND episode_id IN (SELECT episode_id FROM pov_visible)"
-        elif pov_list:
-            agent_values: list[str] = []
-            for idx, pid in enumerate(pov_list):
-                key = f"pov_{idx}"
-                params[key] = pid
-                agent_values.append(f"(:{key})")
-            ctes.append(f"pov_agents(agent_id) AS (VALUES {', '.join(agent_values)})")
-            ctes.append(
-                """latest_epistemics AS (
-            SELECT es.target_key AS episode_id, pa.agent_id, es.status,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY es.target_key, pa.agent_id
-                       ORDER BY l.depth ASC, es.step DESC, es.id DESC
-                   ) AS ep_rn
-            FROM epistemic_states es
-            JOIN lineage l
-              ON es.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR es.step <= l.max_step)
-            JOIN pov_agents pa
-              ON (es.scope = 'chain' AND es.observer_chain = pa.agent_id)
-              OR (es.scope = 'public')
-              OR (es.scope = 'group' AND EXISTS (
-                  SELECT 1 FROM epistemic_group_members gm
-                  WHERE gm.epistemic_id = es.id AND gm.entity_id = pa.agent_id
-              ))
-            WHERE es.target_type = 'episode'
-        )"""
-            )
-            if eff_mode == "all":
-                params["pov_count"] = len(pov_list)
-                ctes.append(
-                    """pov_visible AS (
-            SELECT episode_id
-            FROM latest_epistemics
-            WHERE ep_rn = 1 AND status = 'active'
-            GROUP BY episode_id
-            HAVING COUNT(DISTINCT agent_id) = :pov_count
-        )"""
-                )
-            else:
-                ctes.append(
-                    """pov_visible AS (
-            SELECT DISTINCT episode_id
-            FROM latest_epistemics
-            WHERE ep_rn = 1 AND status = 'active'
-        )"""
-                )
-            pov_filter_sql = "AND episode_id IN (SELECT episode_id FROM pov_visible)"
+        ctes, pov_filter_sql = _build_observer_filter_ctes(observer_filter, params)
 
         fts_query = _build_fts_query(query_text) if limit is not None else ""
         if fts_query:
@@ -238,52 +333,15 @@ class SQLiteEpisodeRepo:
         )"""
             )
 
-        ctes.append(
-            f"""deduped_episodes AS (
-            SELECT e.episode_id, e.timeline_id, e.step, e.seq, e.predicate, e.summary,
-                   e.location_id, e.salience, e.participants, e.witnesses, e.metadata, e.embedding,
-                   l.depth,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY e.episode_id
-                       ORDER BY l.depth ASC, e.step DESC, e.seq DESC
-                   ) AS rn
-            FROM episodes e
-            JOIN lineage l
-              ON e.timeline_id = l.timeline_id
-             AND (l.max_step IS NULL OR e.step <= l.max_step)
-            {ep_where_sql}
-        )"""
+        ctes.append(_deduped_episodes_cte(ep_where_sql))
+
+        order_limit_sql = _build_order_limit_sql(
+            limit=limit,
+            pinned_episode_ids=pinned_episode_ids,
+            cue_entity_ids=cue_entity_ids,
+            fts_query=fts_query,
+            params=params,
         )
-
-        if limit is not None:
-            params["ep_limit"] = max(1, int(limit))
-            order_terms: list[str] = []
-            pinned_list = sorted({pid for pid in (pinned_episode_ids or ()) if pid})
-            if pinned_list:
-                pin_in = _bind_in_clause("pin", pinned_list, params)
-                order_terms.append(f"(CASE WHEN episode_id IN ({pin_in}) THEN 1 ELSE 0 END) DESC")
-
-            cue_list = sorted({cid for cid in (cue_entity_ids or ()) if cid})
-            match_terms: list[str] = []
-            if cue_list:
-                cue_in = _bind_in_clause("cue", cue_list, params)
-                match_terms.append(
-                    f"(CASE WHEN location_id IN ({cue_in}) "
-                    f"OR EXISTS (SELECT 1 FROM json_each(participants) WHERE key IN ({cue_in})) "
-                    f"OR EXISTS (SELECT 1 FROM json_each(witnesses) WHERE value IN ({cue_in})) "
-                    f"THEN 1 ELSE 0 END)"
-                )
-            if fts_query:
-                match_terms.append(
-                    "(CASE WHEN episode_id IN (SELECT episode_id FROM fts_matches) THEN 1 ELSE 0 END)"
-                )
-            if match_terms:
-                order_terms.append(f"({' + '.join(match_terms)}) DESC")
-
-            order_terms.extend(["salience DESC", "step DESC", "seq DESC"])
-            order_limit_sql = f"ORDER BY {', '.join(order_terms)} LIMIT :ep_limit"
-        else:
-            order_limit_sql = "ORDER BY depth ASC, step DESC, seq DESC"
 
         ep_query = (
             LINEAGE_CTE_SQL
@@ -489,25 +547,7 @@ class SQLiteEpisodeRepo:
         if ep_updates:
             with self._session.transaction():
                 for updated_ep, emb_bytes in ep_updates:
-                    self._session.conn.execute(
-                        """
-                        INSERT OR REPLACE INTO episodes
-                        (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            updated_ep.episode_id,
-                            timeline_id,
-                            updated_ep.step,
-                            updated_ep.seq,
-                            updated_ep.predicate,
-                            updated_ep.summary,
-                            updated_ep.location_id,
-                            updated_ep.salience,
-                            json.dumps(updated_ep.participants),
-                            json.dumps(updated_ep.witnesses),
-                            json.dumps(_pack_episode_metadata(updated_ep)),
-                            emb_bytes,
-                        ),
+                    _write_migrated_episode(
+                        self._session.conn, timeline_id, updated_ep, emb_bytes
                     )
         return len(ep_updates)
