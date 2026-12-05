@@ -1,19 +1,17 @@
+"""Sync human-editable CSV/JSON Series Bibles into the causal store."""
+
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..engine.seeding import build_target_aliases_impl, make_inflection_request_impl
-from ..inflections import InflectionRequest, generate_inflections_batch
+from ..inflections import generate_inflections_batch
 from ..models import (
-    AliasInput,
     AliasRecord,
-    DirectedEdgeRecord,
     EdgeDelta,
     EdgePatch,
     EntityDelta,
@@ -22,17 +20,20 @@ from ..models import (
     GraphPatch,
 )
 from .models import (
-    _INFLECTION_SENSITIVE_ATTRS,
     BibleImportFormat,
     BibleSyncMode,
     BibleSyncReport,
-    _alias_signature,
     _edge_key,
     _ParsedBible,
-    _ParsedEntityEntry,
     infer_import_format,
 )
 from .parsers import _parse_csv_bible, _parse_json_bible
+from .sync_diff import _diff_edges, _warn_shadowed_updates
+from .sync_plan import (
+    _emit_entity_sync_deltas,
+    _plan_entity_syncs,
+    _PlannedEntitySync,  # noqa: F401  (re-exported for compatibility)
+)
 
 if TYPE_CHECKING:
     from ..engine.timeline import Timeline
@@ -50,110 +51,6 @@ def _check_incoming_alias_collisions(parsed: _ParsedBible, report: BibleSyncRepo
         if len(unique_owners) > 1:
             report.warnings.append(
                 f"Alias collision: '{al_lower}' is assigned to multiple entities ({', '.join(unique_owners)})."
-            )
-
-
-def _diff_edges(
-    parsed: _ParsedBible,
-    active_edges: dict[str, DirectedEdgeRecord],
-    *,
-    mode: BibleSyncMode,
-    reason_tag: str,
-    report: BibleSyncReport,
-) -> tuple[list[EdgeDelta], list[str]]:
-    edge_deltas: list[EdgeDelta] = []
-    mutated_edge_keys: list[str] = []
-    if not parsed.has_edges_section:
-        return edge_deltas, mutated_edge_keys
-
-    incoming_edge_keys: set[str] = set()
-    for inc_edge in parsed.edges:
-        ekey = _edge_key(inc_edge.source_id, inc_edge.target_id, inc_edge.relation_type)
-        incoming_edge_keys.add(ekey)
-        existing_edge = active_edges.get(ekey)
-        if existing_edge is None:
-            report.created_edges.append(ekey)
-            edge_deltas.append(
-                EdgeDelta(
-                    source_id=inc_edge.source_id,
-                    target_id=inc_edge.target_id,
-                    relation_type=inc_edge.relation_type,
-                    state=dict(inc_edge.state),
-                    merge=False,
-                    reason=reason_tag,
-                )
-            )
-            continue
-
-        if mode == "merge":
-            merged_edge_state = dict(existing_edge.state)
-            merged_edge_state.update(inc_edge.state)
-            use_merge = True
-        else:
-            merged_edge_state = dict(inc_edge.state)
-            use_merge = False
-
-        if merged_edge_state != existing_edge.state:
-            report.updated_edges.append(ekey)
-            mutated_edge_keys.append(ekey)
-            edge_deltas.append(
-                EdgeDelta(
-                    source_id=inc_edge.source_id,
-                    target_id=inc_edge.target_id,
-                    relation_type=inc_edge.relation_type,
-                    state=dict(inc_edge.state),
-                    merge=use_merge,
-                    reason=reason_tag,
-                )
-            )
-        else:
-            report.unchanged_edges.append(ekey)
-
-    if mode == "replace":
-        for ekey, existing_edge in sorted(active_edges.items()):
-            if ekey not in incoming_edge_keys:
-                report.removed_edges.append(ekey)
-                mutated_edge_keys.append(ekey)
-                edge_deltas.append(
-                    EdgeDelta(
-                        source_id=existing_edge.source_id,
-                        target_id=existing_edge.target_id,
-                        relation_type=existing_edge.relation_type,
-                        remove=True,
-                        reason=reason_tag,
-                    )
-                )
-
-    return edge_deltas, mutated_edge_keys
-
-
-def _warn_shadowed_updates(
-    timeline: Timeline,
-    *,
-    step: int,
-    head_step: int,
-    mutated_entity_ids: list[str],
-    mutated_edge_keys: list[str],
-    report: BibleSyncReport,
-) -> None:
-    if step >= head_step:
-        return
-    for eid in mutated_entity_ids:
-        hist = timeline.get_history(eid, record_type="entity")
-        later_steps = [h.valid_from_step for h in hist if h.valid_from_step > step]
-        if later_steps:
-            report.warnings.append(
-                f"Shadowed update: entity '{eid}' has later revision(s) at step(s) {later_steps} "
-                f"(head={head_step}). Syncing at step={step} will be shadowed at steps >= {min(later_steps)}; "
-                f"sync at step={head_step} or roll back first."
-            )
-    for ekey in mutated_edge_keys:
-        hist = timeline.get_history(ekey, record_type="edge")
-        later_steps = [h.valid_from_step for h in hist if h.valid_from_step > step]
-        if later_steps:
-            report.warnings.append(
-                f"Shadowed update: edge '{ekey}' has later revision(s) at step(s) {later_steps} "
-                f"(head={head_step}). Syncing at step={step} will be shadowed at steps >= {min(later_steps)}."
             )
 
 
@@ -177,7 +74,7 @@ def _build_sync_fingerprint(
     ignore_columns: Sequence[str] | None,
 ) -> dict[str, Any]:
     norm_col_map = (
-        sorted((k.strip(), v.strip()) for k, v in column_map.items())
+        sorted([k.strip(), v.strip()] for k, v in column_map.items())
         if column_map
         else None
     )
@@ -215,216 +112,6 @@ def _record_sync_metadata(
     )
 
 
-@dataclass(frozen=True)
-class _PlannedEntitySync:
-    entry: _ParsedEntityEntry
-    existing: EntityRecord | None
-    resolved_entity: EntityRecord
-    entity_changed: bool
-    inflection_inputs_changed: bool
-    should_inflect_now: bool
-
-
-def _plan_entity_syncs(
-    timeline: Timeline,
-    parsed: _ParsedBible,
-    eff_active_entities: dict[str, EntityRecord],
-    *,
-    mode: BibleSyncMode,
-    reason_tag: str,
-    target_lang: str | None,
-    auto_inflect: bool,
-    dry_run: bool,
-) -> tuple[list[_PlannedEntitySync], set[str], list[int], list[InflectionRequest]]:
-    planned_entries: list[_PlannedEntitySync] = []
-    incoming_entity_ids: set[str] = set()
-    pending_inflect_indices: list[int] = []
-    pending_inflect_requests: list[InflectionRequest] = []
-
-    for idx, entry in enumerate(parsed.entries):
-        inc = entry.entity
-        eid = inc.entity_id
-        incoming_entity_ids.add(eid)
-        existing = eff_active_entities.get(eid)
-
-        if existing is None:
-            resolved_entity = EntityRecord(
-                entity_id=eid,
-                kind=inc.kind,
-                canonical_name=inc.canonical_name,
-                base_attributes=dict(inc.base_attributes),
-                state=dict(inc.state) if entry.has_state else {},
-                private_state=dict(inc.private_state) if entry.has_private_state else {},
-                reason=reason_tag,
-            )
-            should_inflect_now = auto_inflect and not dry_run
-            planned_entries.append(
-                _PlannedEntitySync(entry, None, resolved_entity, True, True, should_inflect_now)
-            )
-        else:
-            if mode == "merge":
-                new_base = {**existing.base_attributes, **inc.base_attributes}
-                new_state = {**existing.state, **inc.state} if entry.has_state else dict(existing.state)
-                new_priv = (
-                    {**existing.private_state, **inc.private_state}
-                    if entry.has_private_state
-                    else dict(existing.private_state)
-                )
-            else:
-                new_base = dict(inc.base_attributes)
-                new_state = dict(inc.state) if entry.has_state else dict(existing.state)
-                new_priv = dict(inc.private_state) if entry.has_private_state else dict(existing.private_state)
-
-            entity_changed = (
-                inc.kind != existing.kind
-                or inc.canonical_name != existing.canonical_name
-                or new_base != existing.base_attributes
-                or new_state != existing.state
-                or new_priv != existing.private_state
-            )
-            inflection_inputs_changed = any(
-                new_base.get(k) != existing.base_attributes.get(k)
-                for k in _INFLECTION_SENSITIVE_ATTRS
-            ) or (inc.kind != existing.kind)
-
-            resolved_entity = EntityRecord(
-                entity_id=eid,
-                kind=inc.kind,
-                canonical_name=inc.canonical_name,
-                base_attributes=new_base,
-                state=new_state,
-                private_state=new_priv,
-                reason=reason_tag,
-            )
-            should_inflect_now = auto_inflect and inflection_inputs_changed and not dry_run
-            planned_entries.append(
-                _PlannedEntitySync(
-                    entry,
-                    existing,
-                    resolved_entity,
-                    entity_changed,
-                    inflection_inputs_changed,
-                    should_inflect_now,
-                )
-            )
-
-        if should_inflect_now and timeline.inflection_generator is not None:
-            req = make_inflection_request_impl(resolved_entity, target_lang=target_lang)
-            if req is not None:
-                pending_inflect_indices.append(idx)
-                pending_inflect_requests.append(req)
-
-    return planned_entries, incoming_entity_ids, pending_inflect_indices, pending_inflect_requests
-
-
-def _emit_entity_sync_deltas(
-    timeline: Timeline,
-    planned_entries: Sequence[_PlannedEntitySync],
-    active_aliases_by_ent: dict[str, dict[str, AliasRecord]],
-    prefetched_forms_by_idx: dict[int, list[str]],
-    *,
-    eff_format: BibleImportFormat,
-    mode: BibleSyncMode,
-    reason_tag: str,
-    target_lang: str | None,
-    report: BibleSyncReport,
-) -> tuple[list[EntityRecord], list[EntityDelta], list[str]]:
-    entities_to_register: list[EntityRecord] = []
-    entity_deltas: list[EntityDelta] = []
-    mutated_entity_ids: list[str] = []
-
-    for idx, plan in enumerate(planned_entries):
-        eid = plan.resolved_entity.entity_id
-
-        if plan.existing is None:
-            desired_aliases = list(plan.entry.aliases)
-            extra_target_aliases = build_target_aliases_impl(
-                timeline.inflection_generator,
-                plan.resolved_entity,
-                desired_aliases,
-                target_lang=target_lang,
-                auto_inflect=False,
-                prefetched_forms=prefetched_forms_by_idx.get(idx),
-            )
-            if extra_target_aliases:
-                report.inflections_generated += sum(
-                    1 for a in extra_target_aliases if a.kind == "inflection"
-                )
-                desired_aliases.extend(extra_target_aliases)
-
-            report.created_entities.append(eid)
-            for al in desired_aliases:
-                report.added_aliases.append((eid, al.alias))
-            entities_to_register.append(plan.resolved_entity)
-            if desired_aliases:
-                add_aliases_payload: list[str | AliasInput] = [*desired_aliases]
-                entity_deltas.append(
-                    EntityDelta(entity_id=eid, add_aliases=add_aliases_payload, reason=reason_tag)
-                )
-            continue
-
-        desired_alias_map: dict[str, AliasRecord] = {
-            a.alias.strip().lower(): a for a in plan.entry.aliases
-        }
-        extra_target_aliases = build_target_aliases_impl(
-            timeline.inflection_generator,
-            plan.resolved_entity,
-            list(desired_alias_map.values()),
-            target_lang=target_lang,
-            auto_inflect=False,
-            prefetched_forms=prefetched_forms_by_idx.get(idx),
-        )
-        if extra_target_aliases:
-            if plan.should_inflect_now:
-                report.inflections_generated += sum(
-                    1 for a in extra_target_aliases if a.kind == "inflection"
-                )
-            for a in extra_target_aliases:
-                desired_alias_map.setdefault(a.alias.strip().lower(), a)
-
-        existing_alias_map = active_aliases_by_ent.get(eid, {})
-        aliases_to_add: list[AliasRecord] = []
-        aliases_to_remove: list[str] = []
-
-        for al_key, al_rec in desired_alias_map.items():
-            cur = existing_alias_map.get(al_key)
-            if cur is None or _alias_signature(cur) != _alias_signature(al_rec):
-                aliases_to_add.append(al_rec)
-                report.added_aliases.append((eid, al_rec.alias))
-
-        if mode in ("upsert", "replace"):
-            for al_key, cur in existing_alias_map.items():
-                if al_key in desired_alias_map:
-                    continue
-                if (
-                    eff_format == "csv"
-                    and not plan.inflection_inputs_changed
-                    and cur.kind == "inflection"
-                ):
-                    continue
-                aliases_to_remove.append(cur.alias)
-                report.removed_aliases.append((eid, cur.alias))
-
-        if plan.entity_changed:
-            report.updated_entities.append(eid)
-            mutated_entity_ids.append(eid)
-            entities_to_register.append(plan.resolved_entity)
-        else:
-            report.unchanged_entities.append(eid)
-
-        if aliases_to_add or aliases_to_remove:
-            add_payload: list[str | AliasInput] = [*aliases_to_add]
-            entity_deltas.append(
-                EntityDelta(
-                    entity_id=eid,
-                    add_aliases=add_payload,
-                    remove_aliases=aliases_to_remove,
-                    reason=reason_tag,
-                )
-            )
-
-    return entities_to_register, entity_deltas, mutated_entity_ids
-
 
 def _sync_parsed_bible(
     timeline: Timeline,
@@ -446,18 +133,11 @@ def _sync_parsed_bible(
     tl = timeline.timeline_id
     tl_info = timeline.info()
 
-    eff_active_entities = (
-        active_entities
-        if active_entities is not None
-        else {e.entity_id: e for e in timeline.snapshot(step).entities}
-    )
-    active_aliases_by_ent: dict[str, dict[str, AliasRecord]] = {}
-    for a in timeline.snapshot(step).aliases:
-        active_aliases_by_ent.setdefault(a.entity_id, {})[a.alias.strip().lower()] = a
-    active_edges = {
-        _edge_key(ed.source_id, ed.target_id, ed.relation_type): ed
-        for ed in timeline.snapshot(step).edges
-    }
+    (
+        eff_active_entities,
+        active_aliases_by_ent,
+        active_edges,
+    ) = _load_active_sync_state(timeline, step, active_entities)
 
     report = BibleSyncReport(
         source=source,
@@ -487,15 +167,12 @@ def _sync_parsed_bible(
         dry_run=dry_run,
     )
 
-    prefetched_forms_by_idx: dict[int, list[str]] = {}
-    if pending_inflect_requests and timeline.inflection_generator is not None:
-        batched_forms = generate_inflections_batch(
-            timeline.inflection_generator,
-            pending_inflect_requests,
-            batch_size=batch_size,
-        )
-        for idx, forms in zip(pending_inflect_indices, batched_forms):
-            prefetched_forms_by_idx[idx] = forms
+    prefetched_forms_by_idx = _prefetch_inflections(
+        timeline,
+        pending_inflect_indices,
+        pending_inflect_requests,
+        batch_size=batch_size,
+    )
 
     entities_to_register, entity_deltas, mutated_entity_ids = _emit_entity_sync_deltas(
         timeline,
@@ -510,11 +187,14 @@ def _sync_parsed_bible(
     )
 
     if mode == "replace":
-        for eid in sorted(eff_active_entities.keys()):
-            if eid not in incoming_entity_ids:
-                report.removed_entities.append(eid)
-                mutated_entity_ids.append(eid)
-                entity_deltas.append(EntityDelta(entity_id=eid, remove=True, reason=reason_tag))
+        _plan_replace_removals(
+            eff_active_entities,
+            incoming_entity_ids,
+            reason_tag=reason_tag,
+            report=report,
+            entity_deltas=entity_deltas,
+            mutated_entity_ids=mutated_entity_ids,
+        )
 
     edge_deltas, mutated_edge_keys = _diff_edges(
         parsed, active_edges, mode=mode, reason_tag=reason_tag, report=report
@@ -531,6 +211,82 @@ def _sync_parsed_bible(
     if dry_run or not report.has_changes:
         return report
 
+    _apply_sync_patch(
+        timeline,
+        step=step,
+        reason_tag=reason_tag,
+        entities_to_register=entities_to_register,
+        entity_deltas=entity_deltas,
+        edge_deltas=edge_deltas,
+    )
+
+    return report
+
+
+def _load_active_sync_state(
+    timeline: Timeline,
+    step: int,
+    active_entities: dict[str, EntityRecord] | None,
+) -> tuple[dict[str, EntityRecord], dict[str, dict[str, AliasRecord]], dict[str, Any]]:
+    eff_active_entities = (
+        active_entities
+        if active_entities is not None
+        else {e.entity_id: e for e in timeline.snapshot(step).entities}
+    )
+    active_aliases_by_ent: dict[str, dict[str, AliasRecord]] = {}
+    for a in timeline.snapshot(step).aliases:
+        active_aliases_by_ent.setdefault(a.entity_id, {})[a.alias.strip().lower()] = a
+    active_edges = {
+        _edge_key(ed.source_id, ed.target_id, ed.relation_type): ed
+        for ed in timeline.snapshot(step).edges
+    }
+    return eff_active_entities, active_aliases_by_ent, active_edges
+
+
+def _prefetch_inflections(
+    timeline: Timeline,
+    pending_inflect_indices: Sequence[int],
+    pending_inflect_requests: Sequence[Any],
+    *,
+    batch_size: int,
+) -> dict[int, list[str]]:
+    prefetched_forms_by_idx: dict[int, list[str]] = {}
+    if pending_inflect_requests and timeline.inflection_generator is not None:
+        batched_forms = generate_inflections_batch(
+            timeline.inflection_generator,
+            pending_inflect_requests,
+            batch_size=batch_size,
+        )
+        for idx, forms in zip(pending_inflect_indices, batched_forms):
+            prefetched_forms_by_idx[idx] = forms
+    return prefetched_forms_by_idx
+
+
+def _plan_replace_removals(
+    eff_active_entities: dict[str, EntityRecord],
+    incoming_entity_ids: set[str],
+    *,
+    reason_tag: str,
+    report: BibleSyncReport,
+    entity_deltas: list[EntityDelta],
+    mutated_entity_ids: list[str],
+) -> None:
+    for eid in sorted(eff_active_entities.keys()):
+        if eid not in incoming_entity_ids:
+            report.removed_entities.append(eid)
+            mutated_entity_ids.append(eid)
+            entity_deltas.append(EntityDelta(entity_id=eid, remove=True, reason=reason_tag))
+
+
+def _apply_sync_patch(
+    timeline: Timeline,
+    *,
+    step: int,
+    reason_tag: str,
+    entities_to_register: Sequence[EntityRecord],
+    entity_deltas: Sequence[EntityDelta],
+    edge_deltas: Sequence[EdgeDelta],
+) -> None:
     merged_entities: dict[str, EntityDelta] = {}
     for ent in entities_to_register:
         merged_entities[ent.entity_id] = EntityPatch(
@@ -570,8 +326,6 @@ def _sync_parsed_bible(
         )
         timeline.apply_graph_patch(step, patch, record_checkpoint=False)
 
-    return report
-
 
 def sync_bible(
     timeline: Timeline,
@@ -588,8 +342,6 @@ def sync_bible(
     ignore_columns: Sequence[str] | None = None,
 ) -> BibleSyncReport:
     """Syncs a human-editable CSV or JSON Series Bible into the causal store with diff/upsert semantics."""
-    tl = timeline.timeline_id
-
     src_path = Path(path)
     eff_format = infer_import_format(src_path, format)
     encoding = "utf-8-sig" if eff_format == "csv" else "utf-8"
@@ -598,15 +350,13 @@ def sync_bible(
     raw_text = raw_bytes.decode(encoding)
 
     active_entities = {e.entity_id: e for e in timeline.snapshot(step).entities}
-    if eff_format == "csv":
-        parsed = _parse_csv_bible(
-            raw_text,
-            column_map=column_map,
-            ignore_columns=ignore_columns,
-            existing_ids=set(active_entities.keys()),
-        )
-    else:
-        parsed = _parse_json_bible(raw_text, existing_ids=set(active_entities.keys()))
+    parsed = _parse_bible_source(
+        raw_text,
+        eff_format=eff_format,
+        active_entities=active_entities,
+        column_map=column_map,
+        ignore_columns=ignore_columns,
+    )
 
     report = _sync_parsed_bible(
         timeline,
@@ -625,21 +375,66 @@ def sync_bible(
     )
 
     if not dry_run:
-        fingerprint = _build_sync_fingerprint(
-            sha256=content_hash,
-            timeline_id=tl,
+        _record_sync_success(
+            timeline,
+            src_path=src_path,
+            content_hash=content_hash,
             step=step,
             mode=mode,
             eff_format=eff_format,
             target_lang=target_lang,
             auto_inflect=auto_inflect,
-            has_inflector=timeline.inflection_generator is not None,
             column_map=column_map,
             ignore_columns=ignore_columns,
         )
-        _record_sync_metadata(timeline, src_path=src_path, fingerprint=fingerprint)
 
     return report
+
+
+def _parse_bible_source(
+    raw_text: str,
+    *,
+    eff_format: BibleImportFormat,
+    active_entities: dict[str, EntityRecord],
+    column_map: dict[str, str] | None,
+    ignore_columns: Sequence[str] | None,
+) -> _ParsedBible:
+    if eff_format == "csv":
+        return _parse_csv_bible(
+            raw_text,
+            column_map=column_map,
+            ignore_columns=ignore_columns,
+            existing_ids=set(active_entities.keys()),
+        )
+    return _parse_json_bible(raw_text, existing_ids=set(active_entities.keys()))
+
+
+def _record_sync_success(
+    timeline: Timeline,
+    *,
+    src_path: Path,
+    content_hash: str,
+    step: int,
+    mode: BibleSyncMode,
+    eff_format: BibleImportFormat,
+    target_lang: str | None,
+    auto_inflect: bool,
+    column_map: dict[str, str] | None,
+    ignore_columns: Sequence[str] | None,
+) -> None:
+    fingerprint = _build_sync_fingerprint(
+        sha256=content_hash,
+        timeline_id=timeline.timeline_id,
+        step=step,
+        mode=mode,
+        eff_format=eff_format,
+        target_lang=target_lang,
+        auto_inflect=auto_inflect,
+        has_inflector=timeline.inflection_generator is not None,
+        column_map=column_map,
+        ignore_columns=ignore_columns,
+    )
+    _record_sync_metadata(timeline, src_path=src_path, fingerprint=fingerprint)
 
 
 def sync_bible_if_changed(
@@ -670,36 +465,31 @@ def sync_bible_if_changed(
     content_hash = hashlib.sha256(raw_bytes).hexdigest()
 
     if not force:
-        raw_cached = timeline.metadata.get(_bible_sync_metadata_key(tl, src_path))
-        if raw_cached:
-            try:
-                cached = json.loads(raw_cached)
-            except json.JSONDecodeError:
-                cached = None
-            if isinstance(cached, dict):
-                expected = _build_sync_fingerprint(
-                    sha256=content_hash,
+        cached = _load_cached_sync(timeline, tl, src_path)
+        if cached is not None:
+            expected = _build_sync_fingerprint(
+                sha256=content_hash,
+                timeline_id=tl,
+                step=step,
+                mode=mode,
+                eff_format=eff_format,
+                target_lang=target_lang,
+                auto_inflect=auto_inflect,
+                has_inflector=timeline.inflection_generator is not None,
+                column_map=column_map,
+                ignore_columns=ignore_columns,
+            )
+            if all(cached.get(k) == v for k, v in expected.items()):
+                return BibleSyncReport(
+                    source=str(src_path),
+                    format=eff_format,
                     timeline_id=tl,
                     step=step,
                     mode=mode,
-                    eff_format=eff_format,
-                    target_lang=target_lang,
-                    auto_inflect=auto_inflect,
-                    has_inflector=timeline.inflection_generator is not None,
-                    column_map=column_map,
-                    ignore_columns=ignore_columns,
+                    dry_run=dry_run,
+                    skipped=True,
+                    content_hash=content_hash,
                 )
-                if all(cached.get(k) == v for k, v in expected.items()):
-                    return BibleSyncReport(
-                        source=str(src_path),
-                        format=eff_format,
-                        timeline_id=tl,
-                        step=step,
-                        mode=mode,
-                        dry_run=dry_run,
-                        skipped=True,
-                        content_hash=content_hash,
-                    )
 
     return sync_bible(
         timeline,
@@ -714,3 +504,16 @@ def sync_bible_if_changed(
         column_map=column_map,
         ignore_columns=ignore_columns,
     )
+
+
+def _load_cached_sync(
+    timeline: Timeline, timeline_id: str, src_path: Path
+) -> dict[str, Any] | None:
+    raw_cached = timeline.metadata.get(_bible_sync_metadata_key(timeline_id, src_path))
+    if not raw_cached:
+        return None
+    try:
+        cached = json.loads(raw_cached)
+    except json.JSONDecodeError:
+        return None
+    return cached if isinstance(cached, dict) else None
