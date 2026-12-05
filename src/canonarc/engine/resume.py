@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from ..models import ResumePlan, StepCheckpoint, TimelineInfo
@@ -63,19 +64,21 @@ def _validate_step_hashes(step_hashes: Sequence[tuple[int, str]]) -> list[tuple[
     return normalized
 
 
-def _plan_causal_resume(
-    runtime: EngineContext,
-    *,
-    timeline_id: str,
-    tl_info: TimelineInfo | None,
+@dataclass(frozen=True)
+class _StepClassification:
+    reusable_steps: list[int]
+    pending_steps: list[int]
+    missing_steps: list[int]
+    stale_steps: list[int]
+    invalidated_steps: list[int]
+    first_stale_step: int | None
+
+
+def _classify_resume_steps(
     normalized: Sequence[tuple[int, str]],
     checkpoints: Mapping[int, StepCheckpoint],
-    orphaned_steps: list[int],
     metadata_match: Mapping[str, Any] | None,
-    apply_rollback: bool,
-    force: bool,
-    prune_tail: bool,
-) -> ResumePlan:
+) -> _StepClassification:
     reusable_steps: list[int] = []
     pending_steps: list[int] = []
     missing_steps: list[int] = []
@@ -111,64 +114,147 @@ def _plan_causal_resume(
                 if first_stale_step is None:
                     first_stale_step = step
 
-    if reusable_steps:
-        watermark: int | None = reusable_steps[-1]
-    elif normalized:
-        watermark = normalized[0][0] - 1
-    elif orphaned_steps:
-        watermark = orphaned_steps[0] - 1
-    else:
-        watermark = None
-
-    fork_step = tl_info.fork_step if tl_info is not None else None
-    head_step = tl_info.head_step if tl_info is not None else None
-    rollback_to_step: int | None = None
-    if watermark is not None:
-        has_stale_tail = bool(stale_steps or invalidated_steps or orphaned_steps)
-        has_uncheckpointed_writes = (
-            head_step is not None
-            and head_step > watermark
-            and (watermark >= 0 or head_step > 0)
-            and (fork_step is None or head_step > fork_step)
-            and (prune_tail or (bool(normalized) and head_step <= normalized[-1][0]))
-        )
-        if has_stale_tail or has_uncheckpointed_writes:
-            rollback_to_step = watermark
-
-    fork_conflict_step: int | None = None
-    if (
-        rollback_to_step is not None
-        and fork_step is not None
-        and rollback_to_step < fork_step
-    ):
-        fork_conflict_step = fork_step
-        if apply_rollback:
-            parent_hint = (
-                f" Roll back parent '{tl_info.parent_id}' or fork a new branch at step {rollback_to_step}."
-                if tl_info is not None and tl_info.parent_id
-                else ""
-            )
-            raise TimelineBranchConflictError(
-                f"Cannot roll back branch '{timeline_id}' to step {rollback_to_step}: "
-                f"branch forked at step {fork_step}.{parent_hint}"
-            )
-
-    rollback_applied = False
-    deleted_rows = 0
-    if apply_rollback and rollback_to_step is not None:
-        deleted_rows = rollback_timeline(runtime, timeline_id, rollback_to_step, force=force)
-        rollback_applied = True
-
-    return ResumePlan(
-        timeline_id=timeline_id,
-        causal=True,
+    return _StepClassification(
         reusable_steps=reusable_steps,
         pending_steps=pending_steps,
         missing_steps=missing_steps,
         stale_steps=stale_steps,
         invalidated_steps=invalidated_steps,
-        orphaned_steps=orphaned_steps,
         first_stale_step=first_stale_step,
+    )
+
+
+def _compute_resume_watermark(
+    classification: _StepClassification,
+    normalized: Sequence[tuple[int, str]],
+    orphaned_steps: Sequence[int],
+) -> int | None:
+    if classification.reusable_steps:
+        return classification.reusable_steps[-1]
+    if normalized:
+        return normalized[0][0] - 1
+    if orphaned_steps:
+        return orphaned_steps[0] - 1
+    return None
+
+
+def _compute_causal_rollback_step(
+    watermark: int | None,
+    *,
+    head_step: int | None,
+    fork_step: int | None,
+    normalized: Sequence[tuple[int, str]],
+    prune_tail: bool,
+    stale_steps: Sequence[int],
+    invalidated_steps: Sequence[int],
+    orphaned_steps: Sequence[int],
+) -> int | None:
+    if watermark is None:
+        return None
+    has_stale_tail = bool(stale_steps or invalidated_steps or orphaned_steps)
+    has_uncheckpointed_writes = (
+        head_step is not None
+        and head_step > watermark
+        and (watermark >= 0 or head_step > 0)
+        and (fork_step is None or head_step > fork_step)
+        and (prune_tail or (bool(normalized) and head_step <= normalized[-1][0]))
+    )
+    if has_stale_tail or has_uncheckpointed_writes:
+        return watermark
+    return None
+
+
+def _enforce_causal_fork_boundary(
+    rollback_to_step: int | None,
+    *,
+    fork_step: int | None,
+    apply_rollback: bool,
+    timeline_id: str,
+    tl_info: TimelineInfo | None,
+) -> int | None:
+    if rollback_to_step is None or fork_step is None or rollback_to_step >= fork_step:
+        return None
+    if apply_rollback:
+        parent_hint = (
+            f" Roll back parent '{tl_info.parent_id}' or fork a new branch at step {rollback_to_step}."
+            if tl_info is not None and tl_info.parent_id
+            else ""
+        )
+        raise TimelineBranchConflictError(
+            f"Cannot roll back branch '{timeline_id}' to step {rollback_to_step}: "
+            f"branch forked at step {fork_step}.{parent_hint}"
+        )
+    return fork_step
+
+
+def _apply_causal_rollback(
+    runtime: EngineContext,
+    timeline_id: str,
+    *,
+    rollback_to_step: int | None,
+    apply_rollback: bool,
+    force: bool,
+) -> tuple[bool, int]:
+    if not (apply_rollback and rollback_to_step is not None):
+        return False, 0
+    deleted_rows = rollback_timeline(runtime, timeline_id, rollback_to_step, force=force)
+    return True, deleted_rows
+
+
+def _plan_causal_resume(
+    runtime: EngineContext,
+    *,
+    timeline_id: str,
+    tl_info: TimelineInfo | None,
+    normalized: Sequence[tuple[int, str]],
+    checkpoints: Mapping[int, StepCheckpoint],
+    orphaned_steps: list[int],
+    metadata_match: Mapping[str, Any] | None,
+    apply_rollback: bool,
+    force: bool,
+    prune_tail: bool,
+) -> ResumePlan:
+    classification = _classify_resume_steps(normalized, checkpoints, metadata_match)
+
+    watermark = _compute_resume_watermark(classification, normalized, orphaned_steps)
+
+    fork_step = tl_info.fork_step if tl_info is not None else None
+    head_step = tl_info.head_step if tl_info is not None else None
+    rollback_to_step = _compute_causal_rollback_step(
+        watermark,
+        head_step=head_step,
+        fork_step=fork_step,
+        normalized=normalized,
+        prune_tail=prune_tail,
+        stale_steps=classification.stale_steps,
+        invalidated_steps=classification.invalidated_steps,
+        orphaned_steps=orphaned_steps,
+    )
+    fork_conflict_step = _enforce_causal_fork_boundary(
+        rollback_to_step,
+        fork_step=fork_step,
+        apply_rollback=apply_rollback,
+        timeline_id=timeline_id,
+        tl_info=tl_info,
+    )
+    rollback_applied, deleted_rows = _apply_causal_rollback(
+        runtime,
+        timeline_id,
+        rollback_to_step=rollback_to_step,
+        apply_rollback=apply_rollback,
+        force=force,
+    )
+
+    return ResumePlan(
+        timeline_id=timeline_id,
+        causal=True,
+        reusable_steps=classification.reusable_steps,
+        pending_steps=classification.pending_steps,
+        missing_steps=classification.missing_steps,
+        stale_steps=classification.stale_steps,
+        invalidated_steps=classification.invalidated_steps,
+        orphaned_steps=orphaned_steps,
+        first_stale_step=classification.first_stale_step,
         rollback_to_step=rollback_to_step,
         fork_conflict_step=fork_conflict_step,
         rollback_applied=rollback_applied,
