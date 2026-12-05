@@ -1,3 +1,5 @@
+"""Sequential Series Bible builder and bootstrap entrypoint."""
+
 from __future__ import annotations
 
 import hashlib
@@ -7,33 +9,46 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
-
 from ..audit.models import DuplicateCandidate
 from ..audit.runner import find_duplicate_candidates
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
     _coerce_usage,
-    _strip_json_fences,
     resolve_client_model,
     validate_json_completion_client,
 )
 from ..models import AliasRecord, EntityRecord
 from ..text_masking import compile_ignore_patterns
-from .export import _render_csv, _render_json
+from .accumulator import _BibleAccumulator
+from .draft import (
+    BibleBootstrapReport,
+    BibleConflict,
+    BibleDraft,
+    BibleSection,
+    _coerce_section,
+    _format_locked_ledger,
+    _merge_notes,  # noqa: F401  (re-exported for compatibility)
+    _parse_builder_response,
+)
 from .models import (
     BibleSyncMode,
     BibleSyncReport,
-    _ParsedBible,
-    _ParsedEntityEntry,
-    _slugify_entity_id,
-    infer_import_format,
 )
 from .sync import _sync_parsed_bible
 
 if TYPE_CHECKING:
     from ..engine.timeline import Timeline
+
+__all__ = [
+    "DEFAULT_ALLOWED_KINDS",
+    "BibleBootstrapReport",
+    "BibleBuilder",
+    "BibleConflict",
+    "BibleDraft",
+    "BibleSection",
+    "bootstrap_bible",
+]
 
 DEFAULT_ALLOWED_KINDS: tuple[str, ...] = (
     "character",
@@ -59,253 +74,6 @@ _RESERVED_ENTITY_KEYS: frozenset[str] = frozenset(
         "notes",
     }
 )
-
-
-class BibleSection(BaseModel):
-    """A single ordered chunk of source text or NER-filtered evidence fed to BibleBuilder."""
-
-    section_id: str
-    text: str
-    title: str | None = None
-
-
-class BibleConflict(BaseModel):
-    """Records a contradiction between a locked entity field and a later section's proposal."""
-
-    section_id: str
-    entity_id: str
-    canonical_name: str
-    field: str
-    locked_value: Any
-    proposed_value: Any
-    resolution: Literal["kept_locked", "updated"] = "kept_locked"
-
-
-class BibleDraft(BaseModel):
-    """In-memory Series Bible draft produced by BibleBuilder before or alongside Step 0 commit."""
-
-    entities: list[EntityRecord] = Field(default_factory=list)
-    aliases: dict[str, list[AliasRecord]] = Field(default_factory=dict)
-    conflicts: list[BibleConflict] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-    sections_processed: int = 0
-    cache_hits: int = 0
-    api_calls: int = 0
-    usage: TokenUsage = Field(default_factory=TokenUsage)
-
-    def to_parsed_bible(self) -> _ParsedBible:
-        """Converts this draft into the internal _ParsedBible structure accepted by sync_bible."""
-        parsed_entries = [
-            _ParsedEntityEntry(
-                entity=ent.model_copy(deep=True),
-                aliases=[a.model_copy(deep=True) for a in self.aliases.get(ent.entity_id, ())],
-                has_state=bool(ent.state),
-                has_private_state=bool(ent.private_state),
-            )
-            for ent in self.entities
-        ]
-        return _ParsedBible(
-            entries=parsed_entries,
-            edges=[],
-            has_edges_section=False,
-            warnings=list(self.warnings),
-        )
-
-    def render_json(self, *, timeline_id: str = "main", at_step: int = 0) -> str:
-        """Renders this draft in CanonArc's canonical JSON bible format (round-trip with sync_bible)."""
-        sorted_entities = sorted(self.entities, key=lambda e: (e.kind.lower(), e.entity_id))
-        aliases_map = {
-            e.entity_id: sorted(
-                self.aliases.get(e.entity_id, ()),
-                key=lambda a: (a.alias.lower(), a.kind, a.lang or ""),
-            )
-            for e in sorted_entities
-        }
-        return _render_json(
-            timeline_id=timeline_id,
-            at_step=at_step,
-            entities=sorted_entities,
-            aliases_by_entity=aliases_map,
-            edges=[],
-            include_state=False,
-            include_aliases=True,
-            include_edges=False,
-        )
-
-    def render_csv(self) -> str:
-        """Renders this draft in CanonArc's canonical CSV glossary format (round-trip with sync_bible)."""
-        sorted_entities = sorted(self.entities, key=lambda e: (e.kind.lower(), e.entity_id))
-        aliases_map = {
-            e.entity_id: sorted(
-                self.aliases.get(e.entity_id, ()),
-                key=lambda a: (a.alias.lower(), a.kind, a.lang or ""),
-            )
-            for e in sorted_entities
-        }
-        return _render_csv(
-            entities=sorted_entities,
-            aliases_by_entity=aliases_map,
-            include_state=False,
-        )
-
-    def export(
-        self,
-        path: str | Path,
-        *,
-        format: Literal["auto", "csv", "json"] = "auto",
-        timeline_id: str = "main",
-        at_step: int = 0,
-        excel_bom: bool = False,
-    ) -> Path:
-        """Writes this draft to a JSON or CSV file compatible with sync_bible()."""
-        out_path = Path(path)
-        eff_format = infer_import_format(out_path, format)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        if eff_format == "json":
-            content = self.render_json(timeline_id=timeline_id, at_step=at_step)
-            out_path.write_text(content, encoding="utf-8")
-        else:
-            content = self.render_csv()
-            encoding = "utf-8-sig" if excel_bom else "utf-8"
-            out_path.write_text(content, encoding=encoding)
-        return out_path
-
-    def summary(self) -> str:
-        total_aliases = sum(len(v) for v in self.aliases.values())
-        parts = [
-            (
-                f"BibleDraft: {len(self.entities)} entities, {total_aliases} aliases "
-                f"({self.sections_processed} sections, {self.api_calls} API calls, {self.cache_hits} cache hits)"
-            ),
-        ]
-        if self.conflicts:
-            parts.append(f"  Conflicts ({len(self.conflicts)}):")
-            for c in self.conflicts:
-                parts.append(
-                    f"    - [{c.section_id}] {c.canonical_name} ({c.entity_id}).{c.field}: "
-                    f"kept {c.locked_value!r} over {c.proposed_value!r}"
-                )
-        if self.warnings:
-            parts.append(f"  Warnings ({len(self.warnings)}):")
-            for w in self.warnings:
-                parts.append(f"    - {w}")
-        return "\n".join(parts)
-
-
-class BibleBootstrapReport(BaseModel):
-    """Combined result of bootstrap_bible(): draft + optional Step 0 sync + duplicate candidates."""
-
-    draft: BibleDraft
-    sync_report: BibleSyncReport | None = None
-    duplicate_candidates: list[DuplicateCandidate] = Field(default_factory=list)
-    export_path: str | None = None
-
-    def summary(self) -> str:
-        lines = [self.draft.summary()]
-        if self.export_path:
-            lines.append(f"  Exported draft: {self.export_path}")
-        if self.sync_report is not None:
-            lines.append(self.sync_report.summary())
-        if self.duplicate_candidates:
-            lines.append(f"  Duplicate candidates ({len(self.duplicate_candidates)}):")
-            for cand in self.duplicate_candidates:
-                lines.append(
-                    f"    - {cand.duplicate_name} ({cand.duplicate_id}) <-> "
-                    f"{cand.canonical_name} ({cand.canonical_id}) [score={cand.score:.1f}]"
-                )
-        return "\n".join(lines)
-
-
-def _coerce_section(item: BibleSection | Mapping[str, Any] | str, idx: int) -> BibleSection:
-    if isinstance(item, BibleSection):
-        return item
-    if isinstance(item, str):
-        return BibleSection(section_id=f"section_{idx + 1:03d}", text=item)
-    if isinstance(item, Mapping):
-        section_id = str(item.get("section_id") or f"section_{idx + 1:03d}").strip()
-        text = str(item.get("text") or "")
-        raw_title = item.get("title")
-        title = str(raw_title).strip() if raw_title is not None and str(raw_title).strip() else None
-        return BibleSection(section_id=section_id, text=text, title=title)
-    raise TypeError(f"Unsupported BibleSection item type: {type(item).__name__}")
-
-
-def _format_locked_ledger(
-    entities: Sequence[EntityRecord],
-    aliases_by_entity: Mapping[str, Sequence[AliasRecord]],
-) -> str:
-    """Renders a compact one-line-per-entity locked ledger for forward propagation."""
-    if not entities:
-        return "(none yet)"
-    lines: list[str] = []
-    for ent in entities:
-        parts = [f"- {ent.entity_id} | {ent.canonical_name} [{ent.kind}]"]
-        target_name = ent.base_attributes.get("target_name")
-        if isinstance(target_name, str) and target_name.strip():
-            parts.append(f" -> '{target_name.strip()}'")
-        meta: list[str] = []
-        gender = ent.base_attributes.get("gender")
-        if isinstance(gender, str) and gender.strip():
-            meta.append(gender.strip())
-        decl = ent.base_attributes.get("declension")
-        if isinstance(decl, str) and decl.strip():
-            meta.append(decl.strip())
-        if meta:
-            parts.append(f" ({', '.join(meta)})")
-        ent_aliases = [
-            a.alias
-            for a in aliases_by_entity.get(ent.entity_id, ())
-            if a.kind != "inflection" and a.alias.strip()
-        ]
-        if ent_aliases:
-            parts.append(f" | aliases: {', '.join(ent_aliases[:8])}")
-        lines.append("".join(parts))
-    return "\n".join(lines)
-
-
-def _parse_builder_response(raw: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Parses a section extraction JSON payload into (entities, alias_updates)."""
-    cleaned = _strip_json_fences(raw).strip()
-    if not cleaned.startswith(("{", "[")):
-        first_brace = cleaned.find("{")
-        last_brace = cleaned.rfind("}")
-        if first_brace != -1 and last_brace > first_brace:
-            cleaned = cleaned[first_brace : last_brace + 1]
-    parsed = json.loads(cleaned)
-    if isinstance(parsed, list):
-        entities = [item for item in parsed if isinstance(item, dict)]
-        return entities, []
-    if not isinstance(parsed, dict):
-        raise ValueError(f"Expected JSON object or list from BibleBuilder, got {type(parsed).__name__}.")
-    raw_entities = parsed.get("entities")
-    if raw_entities is None:
-        raw_entities = parsed.get("entries") or parsed.get("items") or []
-    if not isinstance(raw_entities, list):
-        raise ValueError("BibleBuilder JSON field 'entities' must be a list.")
-    raw_updates = parsed.get("alias_updates") or []
-    if not isinstance(raw_updates, list):
-        raise ValueError("BibleBuilder JSON field 'alias_updates' must be a list.")
-    entities = [item for item in raw_entities if isinstance(item, dict)]
-    updates = [item for item in raw_updates if isinstance(item, dict)]
-    return entities, updates
-
-
-def _merge_notes(existing: str, incoming: str, *, max_chars: int) -> str:
-    clean_existing = existing.strip()
-    clean_incoming = incoming.strip()
-    if not clean_incoming:
-        return clean_existing
-    if not clean_existing:
-        return clean_incoming[:max_chars] if max_chars > 0 else clean_incoming
-    if clean_incoming.lower() in clean_existing.lower():
-        return clean_existing
-    if clean_existing.lower() in clean_incoming.lower():
-        merged = clean_incoming
-    else:
-        merged = f"{clean_existing}; {clean_incoming}"
-    if max_chars > 0 and len(merged) > max_chars:
-        return merged[: max_chars - 1].rstrip() + "…"
-    return merged
 
 
 class BibleBuilder:
@@ -584,279 +352,6 @@ class BibleBuilder:
         )
 
 
-class _BibleAccumulator:
-    """Mutable accumulation state for BibleBuilder.build across sequential sections."""
-
-    def __init__(
-        self,
-        builder: BibleBuilder,
-        *,
-        initial_entities: Sequence[EntityRecord],
-        initial_aliases: Sequence[AliasRecord],
-    ) -> None:
-        self._builder = builder
-        self._allowed_set = set(builder.allowed_kinds)
-        self.entities_by_id: dict[str, EntityRecord] = {}
-        self.entity_order: list[str] = []
-        self.aliases_by_entity: dict[str, list[AliasRecord]] = {}
-        self.alias_keys_by_entity: dict[str, set[str]] = {}
-        self.name_index: dict[str, list[str]] = {}
-        self.conflicts: list[BibleConflict] = []
-        self.warnings: list[str] = []
-
-        for ent in initial_entities:
-            copy_ent = ent.model_copy(deep=True)
-            if copy_ent.entity_id not in self.entities_by_id:
-                self.entity_order.append(copy_ent.entity_id)
-            self.entities_by_id[copy_ent.entity_id] = copy_ent
-            self.aliases_by_entity.setdefault(copy_ent.entity_id, [])
-            self.alias_keys_by_entity.setdefault(copy_ent.entity_id, set())
-            self._index_name(copy_ent.canonical_name, copy_ent.entity_id)
-            raw_target = copy_ent.base_attributes.get("target_name")
-            if isinstance(raw_target, str) and raw_target.strip():
-                self._index_name(raw_target, copy_ent.entity_id)
-
-        for al in initial_aliases:
-            if al.entity_id in self.entities_by_id:
-                self.add_alias(al.entity_id, al)
-
-    def ordered_entities(self) -> list[EntityRecord]:
-        return [self.entities_by_id[eid] for eid in self.entity_order]
-
-    def _index_name(self, name: str, eid: str) -> None:
-        key = name.strip().lower()
-        if not key:
-            return
-        owners = self.name_index.setdefault(key, [])
-        if eid not in owners:
-            owners.append(eid)
-
-    def add_alias(self, eid: str, alias_rec: AliasRecord) -> bool:
-        clean = alias_rec.alias.strip()
-        if not clean or self._builder._is_ignored_name(clean):
-            return False
-        low = clean.lower()
-        ent = self.entities_by_id[eid]
-        if low == ent.canonical_name.strip().lower() and alias_rec.lang is None:
-            return False
-        seen = self.alias_keys_by_entity.setdefault(eid, set())
-        if low in seen:
-            return False
-        seen.add(low)
-        self.aliases_by_entity.setdefault(eid, []).append(
-            alias_rec.model_copy(update={"alias": clean, "entity_id": eid})
-        )
-        self._index_name(clean, eid)
-        return True
-
-    def _find_matching_entity(
-        self,
-        *,
-        explicit_id: str | None,
-        canonical_name: str,
-        kind: str,
-    ) -> EntityRecord | None:
-        if explicit_id and explicit_id in self.entities_by_id:
-            return self.entities_by_id[explicit_id]
-        owners = self.name_index.get(canonical_name.strip().lower(), ())
-        if not owners:
-            return None
-        for eid in owners:
-            if self.entities_by_id[eid].kind.lower() == kind.lower():
-                return self.entities_by_id[eid]
-        return self.entities_by_id[owners[0]]
-
-    def ingest_entity_item(self, section_id: str, item: Mapping[str, Any]) -> None:
-        canonical_name = str(item.get("canonical_name") or item.get("name") or "").strip()
-        if not canonical_name or self._builder._is_ignored_name(canonical_name):
-            return
-
-        raw_kind = str(item.get("kind") or "character").strip().lower()
-        if raw_kind not in self._allowed_set:
-            self.warnings.append(
-                f"[{section_id}] Skipping '{canonical_name}': kind '{raw_kind}' "
-                f"not in allowed_kinds {self._builder.allowed_kinds}."
-            )
-            return
-
-        explicit_id = str(item.get("entity_id") or "").strip() or None
-        incoming_attrs = self._builder._extract_incoming_attributes(item)
-        incoming_aliases = self._builder._extract_incoming_aliases(item)
-        existing = self._find_matching_entity(
-            explicit_id=explicit_id,
-            canonical_name=canonical_name,
-            kind=raw_kind,
-        )
-
-        if existing is None:
-            self._register_new_entity(
-                explicit_id=explicit_id,
-                raw_kind=raw_kind,
-                canonical_name=canonical_name,
-                incoming_attrs=incoming_attrs,
-                incoming_aliases=incoming_aliases,
-            )
-        else:
-            self._merge_into_existing(
-                section_id=section_id,
-                existing=existing,
-                raw_kind=raw_kind,
-                canonical_name=canonical_name,
-                incoming_attrs=incoming_attrs,
-                incoming_aliases=incoming_aliases,
-            )
-
-    def _register_new_entity(
-        self,
-        *,
-        explicit_id: str | None,
-        raw_kind: str,
-        canonical_name: str,
-        incoming_attrs: dict[str, Any],
-        incoming_aliases: Sequence[str],
-    ) -> None:
-        eid = explicit_id or _slugify_entity_id(
-            raw_kind, canonical_name, set(self.entities_by_id.keys())
-        )
-        if "notes" in incoming_attrs and self._builder.max_notes_chars > 0:
-            incoming_attrs["notes"] = _merge_notes(
-                "", str(incoming_attrs["notes"]), max_chars=self._builder.max_notes_chars
-            )
-        new_ent = EntityRecord(
-            entity_id=eid,
-            kind=raw_kind,
-            canonical_name=canonical_name,
-            base_attributes=incoming_attrs,
-        )
-        self.entities_by_id[eid] = new_ent
-        self.entity_order.append(eid)
-        self.aliases_by_entity[eid] = []
-        self.alias_keys_by_entity[eid] = set()
-        self._index_name(canonical_name, eid)
-        if isinstance(incoming_attrs.get("target_name"), str):
-            self._index_name(incoming_attrs["target_name"], eid)
-        for al_str in incoming_aliases:
-            self.add_alias(
-                eid,
-                AliasRecord(
-                    alias=al_str,
-                    entity_id=eid,
-                    kind="permanent",
-                    lang=self._builder.source_lang,
-                ),
-            )
-
-    def _merge_into_existing(
-        self,
-        *,
-        section_id: str,
-        existing: EntityRecord,
-        raw_kind: str,
-        canonical_name: str,
-        incoming_attrs: dict[str, Any],
-        incoming_aliases: Sequence[str],
-    ) -> None:
-        eid = existing.entity_id
-        if existing.kind.lower() != raw_kind:
-            self.conflicts.append(
-                BibleConflict(
-                    section_id=section_id,
-                    entity_id=eid,
-                    canonical_name=existing.canonical_name,
-                    field="kind",
-                    locked_value=existing.kind,
-                    proposed_value=raw_kind,
-                    resolution="kept_locked",
-                )
-            )
-        if canonical_name.lower() != existing.canonical_name.strip().lower():
-            self.add_alias(
-                eid,
-                AliasRecord(
-                    alias=canonical_name,
-                    entity_id=eid,
-                    kind="permanent",
-                    lang=self._builder.source_lang,
-                ),
-            )
-
-        for attr_k, attr_v in incoming_attrs.items():
-            if attr_k == "notes":
-                existing.base_attributes["notes"] = _merge_notes(
-                    str(existing.base_attributes.get("notes") or ""),
-                    str(attr_v),
-                    max_chars=self._builder.max_notes_chars,
-                )
-                continue
-            cur_val = existing.base_attributes.get(attr_k)
-            if cur_val is None or (isinstance(cur_val, str) and not cur_val.strip()):
-                existing.base_attributes[attr_k] = attr_v
-                if attr_k == "target_name" and isinstance(attr_v, str):
-                    self._index_name(attr_v, eid)
-            elif str(cur_val).strip().lower() != str(attr_v).strip().lower():
-                self.conflicts.append(
-                    BibleConflict(
-                        section_id=section_id,
-                        entity_id=eid,
-                        canonical_name=existing.canonical_name,
-                        field=attr_k,
-                        locked_value=cur_val,
-                        proposed_value=attr_v,
-                        resolution="kept_locked",
-                    )
-                )
-
-        for al_str in incoming_aliases:
-            self.add_alias(
-                eid,
-                AliasRecord(
-                    alias=al_str,
-                    entity_id=eid,
-                    kind="permanent",
-                    lang=self._builder.source_lang,
-                ),
-            )
-
-    def apply_alias_update(self, section_id: str, upd: Mapping[str, Any]) -> None:
-        target_eid = str(upd.get("entity_id") or "").strip()
-        if not target_eid or target_eid not in self.entities_by_id:
-            self.warnings.append(
-                f"[{section_id}] alias_updates referenced unknown entity_id '{target_eid}'; skipped."
-            )
-            return
-        add_list = upd.get("add_aliases") or upd.get("aliases") or []
-        if isinstance(add_list, list):
-            for raw_al in add_list:
-                if isinstance(raw_al, str) and raw_al.strip():
-                    self.add_alias(
-                        target_eid,
-                        AliasRecord(
-                            alias=raw_al.strip(),
-                            entity_id=target_eid,
-                            kind="permanent",
-                            lang=self._builder.source_lang,
-                        ),
-                    )
-
-    def to_draft(
-        self,
-        *,
-        sections_processed: int,
-        cache_hits: int,
-        api_calls: int,
-        usage: TokenUsage,
-    ) -> BibleDraft:
-        return BibleDraft(
-            entities=self.ordered_entities(),
-            aliases={eid: list(self.aliases_by_entity.get(eid, ())) for eid in self.entity_order},
-            conflicts=self.conflicts,
-            warnings=self.warnings,
-            sections_processed=sections_processed,
-            cache_hits=cache_hits,
-            api_calls=api_calls,
-            usage=usage,
-        )
-
 
 def bootstrap_bible(
     timeline: Timeline,
@@ -893,71 +388,53 @@ def bootstrap_bible(
     """Runs BibleBuilder across ordered sections, optionally exports a checkpoint draft,
     commits into the timeline at `step` (with batched inflections), and checks for near-duplicates.
     """
-    tl = timeline.timeline_id
+    eff_builder = _resolve_builder(
+        builder=builder,
+        client=client,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        allowed_kinds=allowed_kinds,
+        instructions=instructions,
+        system_prompt=system_prompt,
+        prompt_builder=prompt_builder,
+        ignore_patterns=ignore_patterns,
+        max_notes_chars=max_notes_chars,
+        cache_dir=cache_dir,
+        bypass_cache=bypass_cache,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        max_retries=max_retries,
+    )
 
-    eff_builder = builder
-    if eff_builder is None:
-        eff_client: Any = client
-        if eff_client is None:
-            raise ValueError(
-                "bootstrap_bible() requires either `builder` or a `client` implementing "
-                "JsonCompletionClient."
-            )
-        eff_builder = BibleBuilder(
-            eff_client,
-            source_lang=source_lang,
-            target_lang=target_lang,
-            allowed_kinds=allowed_kinds,
-            instructions=instructions,
-            system_prompt=system_prompt,
-            prompt_builder=prompt_builder,
-            ignore_patterns=ignore_patterns,
-            max_notes_chars=max_notes_chars,
-            cache_dir=cache_dir,
-            bypass_cache=bypass_cache,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            max_retries=max_retries,
-        )
-
-    initial_entities: list[EntityRecord] = []
-    initial_aliases: list[AliasRecord] = []
-    if inherit_existing:
-        snap = timeline.snapshot(step)
-        initial_entities = list(snap.entities)
-        initial_aliases = list(snap.aliases)
-
+    initial_entities, initial_aliases = _initial_bible_state(
+        timeline, step, inherit_existing=inherit_existing
+    )
     draft = eff_builder.build(
         sections,
         initial_entities=initial_entities,
         initial_aliases=initial_aliases,
     )
 
-    exported_str: str | None = None
-    if export_path is not None:
-        written = draft.export(
-            export_path,
-            format=export_format,
-            timeline_id=tl,
-            at_step=step,
-        )
-        exported_str = str(written)
+    exported_str = _export_draft(
+        draft,
+        export_path=export_path,
+        export_format=export_format,
+        timeline_id=timeline.timeline_id,
+        step=step,
+    )
 
     sync_report: BibleSyncReport | None = None
     if commit:
-        eff_target_lang = target_lang or eff_builder.target_lang
-        sync_report = _sync_parsed_bible(
+        sync_report = _commit_bible_draft(
             timeline,
-            draft.to_parsed_bible(),
-            source=exported_str or "bible_builder",
-            eff_format="json",
-            reason_tag="bible_bootstrap",
+            draft,
             step=step,
             mode=mode,
-            target_lang=eff_target_lang,
+            target_lang=target_lang or eff_builder.target_lang,
             auto_inflect=auto_inflect,
             batch_size=batch_size,
             dry_run=dry_run,
+            source=exported_str or "bible_builder",
         )
 
     duplicate_candidates: list[DuplicateCandidate] = []
@@ -974,4 +451,103 @@ def bootstrap_bible(
         sync_report=sync_report,
         duplicate_candidates=duplicate_candidates,
         export_path=exported_str,
+    )
+
+
+def _resolve_builder(
+    *,
+    builder: BibleBuilder | None,
+    client: JsonCompletionClient | None,
+    source_lang: str | None,
+    target_lang: str | None,
+    allowed_kinds: Sequence[str],
+    instructions: str,
+    system_prompt: str | None,
+    prompt_builder: Callable[[BibleSection, str, Sequence[EntityRecord]], str] | None,
+    ignore_patterns: Sequence[str | re.Pattern[str]],
+    max_notes_chars: int,
+    cache_dir: str | Path | None,
+    bypass_cache: bool,
+    max_tokens: int | None,
+    temperature: float,
+    max_retries: int,
+) -> BibleBuilder:
+    if builder is not None:
+        return builder
+    eff_client: Any = client
+    if eff_client is None:
+        raise ValueError(
+            "bootstrap_bible() requires either `builder` or a `client` implementing "
+            "JsonCompletionClient."
+        )
+    return BibleBuilder(
+        eff_client,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        allowed_kinds=allowed_kinds,
+        instructions=instructions,
+        system_prompt=system_prompt,
+        prompt_builder=prompt_builder,
+        ignore_patterns=ignore_patterns,
+        max_notes_chars=max_notes_chars,
+        cache_dir=cache_dir,
+        bypass_cache=bypass_cache,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        max_retries=max_retries,
+    )
+
+
+def _initial_bible_state(
+    timeline: Timeline, step: int, *, inherit_existing: bool
+) -> tuple[list[EntityRecord], list[AliasRecord]]:
+    if not inherit_existing:
+        return [], []
+    snap = timeline.snapshot(step)
+    return list(snap.entities), list(snap.aliases)
+
+
+def _export_draft(
+    draft: BibleDraft,
+    *,
+    export_path: str | Path | None,
+    export_format: Literal["auto", "csv", "json"],
+    timeline_id: str,
+    step: int,
+) -> str | None:
+    if export_path is None:
+        return None
+    written = draft.export(
+        export_path,
+        format=export_format,
+        timeline_id=timeline_id,
+        at_step=step,
+    )
+    return str(written)
+
+
+def _commit_bible_draft(
+    timeline: Timeline,
+    draft: BibleDraft,
+    *,
+    step: int,
+    mode: BibleSyncMode,
+    target_lang: str | None,
+    auto_inflect: bool,
+    batch_size: int,
+    dry_run: bool,
+    source: str,
+) -> BibleSyncReport:
+    return _sync_parsed_bible(
+        timeline,
+        draft.to_parsed_bible(),
+        source=source,
+        eff_format="json",
+        reason_tag="bible_bootstrap",
+        step=step,
+        mode=mode,
+        target_lang=target_lang,
+        auto_inflect=auto_inflect,
+        batch_size=batch_size,
+        dry_run=dry_run,
     )
