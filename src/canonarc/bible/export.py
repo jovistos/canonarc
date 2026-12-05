@@ -74,6 +74,69 @@ def _resolve_entity_provenance(
     return provenance
 
 
+def _select_export_entities(
+    snapshot: Any, kinds: Sequence[str] | None
+) -> tuple[list[EntityRecord], set[str] | None]:
+    entities = list(snapshot.entities)
+    kind_filter = {k.strip().lower() for k in kinds if k.strip()} if kinds else None
+    if kind_filter is not None:
+        entities = [e for e in entities if e.kind.lower() in kind_filter]
+    entities.sort(key=lambda e: (e.kind.lower(), e.entity_id))
+    return entities, kind_filter
+
+
+def _collect_export_aliases(
+    snapshot: Any,
+    entities: Sequence[EntityRecord],
+    *,
+    include_aliases: bool,
+    include_inflections: bool,
+    lang: str | None,
+) -> tuple[dict[str, list[AliasRecord]], int]:
+    kept_entity_ids = {e.entity_id for e in entities}
+    aliases_by_entity: dict[str, list[AliasRecord]] = {e.entity_id: [] for e in entities}
+    total_aliases = 0
+    if not include_aliases:
+        return aliases_by_entity, total_aliases
+
+    lang_filter = lang.strip().lower() if lang and lang.strip() else None
+    for a in list(snapshot.aliases):
+        if a.entity_id not in kept_entity_ids:
+            continue
+        if not include_inflections and a.kind == "inflection":
+            continue
+        if lang_filter is not None and (a.lang or "").lower() != lang_filter:
+            continue
+        aliases_by_entity[a.entity_id].append(a)
+    for al_list in aliases_by_entity.values():
+        al_list.sort(key=lambda a: (a.alias.lower(), a.kind, a.lang or ""))
+        total_aliases += len(al_list)
+    return aliases_by_entity, total_aliases
+
+
+def _collect_export_edges(
+    snapshot: Any,
+    kept_entity_ids: set[str],
+    *,
+    include_edges: bool,
+    format: BibleExportFormat,
+    kind_filter: set[str] | None,
+) -> list[DirectedEdgeRecord]:
+    if not (include_edges and format in ("json", "md")):
+        return []
+    raw_edges = list(snapshot.edges)
+    if kind_filter is not None:
+        edges = [
+            ed
+            for ed in raw_edges
+            if ed.source_id in kept_entity_ids and ed.target_id in kept_entity_ids
+        ]
+    else:
+        edges = list(raw_edges)
+    edges.sort(key=lambda ed: (ed.source_id, ed.relation_type, ed.target_id))
+    return edges
+
+
 def render_bible(
     timeline: Timeline,
     *,
@@ -99,42 +162,23 @@ def render_bible(
     eff_step = tl_info.head_step if at_step is None else at_step
 
     snapshot = timeline.snapshot(eff_step, include_edges=eff_include_edges)
-    entities = list(snapshot.entities)
-    kind_filter = {k.strip().lower() for k in kinds if k.strip()} if kinds else None
-    if kind_filter is not None:
-        entities = [e for e in entities if e.kind.lower() in kind_filter]
-    entities.sort(key=lambda e: (e.kind.lower(), e.entity_id))
+    entities, kind_filter = _select_export_entities(snapshot, kinds)
     kept_entity_ids = {e.entity_id for e in entities}
 
-    aliases_by_entity: dict[str, list[AliasRecord]] = {e.entity_id: [] for e in entities}
-    total_aliases = 0
-    if include_aliases:
-        raw_aliases = list(snapshot.aliases)
-        lang_filter = lang.strip().lower() if lang and lang.strip() else None
-        for a in raw_aliases:
-            if a.entity_id not in kept_entity_ids:
-                continue
-            if not eff_include_inflections and a.kind == "inflection":
-                continue
-            if lang_filter is not None and (a.lang or "").lower() != lang_filter:
-                continue
-            aliases_by_entity[a.entity_id].append(a)
-        for al_list in aliases_by_entity.values():
-            al_list.sort(key=lambda a: (a.alias.lower(), a.kind, a.lang or ""))
-            total_aliases += len(al_list)
-
-    edges: list[DirectedEdgeRecord] = []
-    if eff_include_edges and format in ("json", "md"):
-        raw_edges = list(snapshot.edges)
-        if kind_filter is not None:
-            edges = [
-                ed
-                for ed in raw_edges
-                if ed.source_id in kept_entity_ids and ed.target_id in kept_entity_ids
-            ]
-        else:
-            edges = list(raw_edges)
-        edges.sort(key=lambda ed: (ed.source_id, ed.relation_type, ed.target_id))
+    aliases_by_entity, total_aliases = _collect_export_aliases(
+        snapshot,
+        entities,
+        include_aliases=include_aliases,
+        include_inflections=eff_include_inflections,
+        lang=lang,
+    )
+    edges = _collect_export_edges(
+        snapshot,
+        kept_entity_ids,
+        include_edges=eff_include_edges,
+        format=format,
+        kind_filter=kind_filter,
+    )
 
     provenance_by_entity: dict[str, tuple[int | None, str | None]] = (
         _resolve_entity_provenance(
