@@ -5,7 +5,7 @@ import io
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -18,7 +18,7 @@ from ..models import (
     EpisodeRecord,
     ResolvedMention,
 )
-from ..presets import DEFAULT_SCHEMA_POLICY, SchemaPolicy
+from ..policy import WorldPolicy
 from ..text_masking import TextNormalizer, apply_text_masking
 
 AuditSeverity = Literal["info", "warning", "error"]
@@ -367,7 +367,7 @@ class AuditContext:
     episodes: tuple[EpisodeRecord, ...] = ()
     all_episode_ids: frozenset[str] = frozenset()
     resolved_mentions: tuple[ResolvedMention, ...] = ()
-    policy: SchemaPolicy = DEFAULT_SCHEMA_POLICY
+    config: WorldPolicy = field(default_factory=WorldPolicy)
     lang: str | None = None
     ignore_patterns: tuple[re.Pattern[str], ...] = ()
     text_normalizer: TextNormalizer | None = None

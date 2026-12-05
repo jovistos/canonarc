@@ -10,8 +10,6 @@ from ..models import (
     EpisodeRecord,
     StepContext,
 )
-from ..presets import DomainPreset
-from ..store.protocols import fetch_active_graph_state
 from .models import (
     _SEVERITY_RANK,
     AuditContext,
@@ -32,12 +30,11 @@ from .rules_continuity import (
 from .rules_translation import ExonymLeakRule, TargetTermComplianceRule
 
 if TYPE_CHECKING:
-    from ..engine import CanonArcEngine
+    from ..engine import Timeline
 
 
-def default_audit_rules(preset: DomainPreset | None = None) -> list[AuditRule]:
+def default_audit_rules() -> list[AuditRule]:
     """Returns the default built-in AuditRule suite."""
-    _ = preset
     return [
         ExonymLeakRule(),
         TargetTermComplianceRule(),
@@ -48,51 +45,59 @@ def default_audit_rules(preset: DomainPreset | None = None) -> list[AuditRule]:
 
 
 def _load_graph_state(
-    engine: CanonArcEngine,
-    timeline_id: str,
+    timeline: Timeline,
     step: int,
 ) -> tuple[list[EntityRecord], list[AliasRecord], list[DirectedEdgeRecord]]:
-    return fetch_active_graph_state(engine.store, timeline_id, step)
+    snapshot = timeline.snapshot(step)
+    return list(snapshot.entities), list(snapshot.aliases), list(snapshot.edges)
 
 
 def build_audit_context(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     step: int,
     *,
     source_text: str = "",
     target_text: str = "",
-    timeline_id: str | None = None,
     lang: str | None = None,
     load_episodes: bool | None = None,
     load_episodes_if_edge_refs: bool = False,
 ) -> AuditContext:
-    """Constructs a read-only AuditContext snapshot for a single step."""
-    tl = timeline_id or engine.active_timeline
-    entities, aliases, edges = _load_graph_state(engine, tl, step)
+    """Constructs a read-only AuditContext snapshot for a single step.
+
+    The common path uses **one** ``timeline.snapshot(...)`` call. The only
+    exception is the lazy dangling-reference case, where graph state must be
+    inspected before deciding whether episode rows are worth loading.
+    """
+    tl = timeline.timeline_id
+    tier6 = timeline.policy.graph.has_tier(6)
+    wants_episodes = bool(tier6 and load_episodes is not False)
+    snapshot = timeline.snapshot(step, include_episodes=wants_episodes)
+    entities, aliases, edges = (
+        list(snapshot.entities),
+        list(snapshot.aliases),
+        list(snapshot.edges),
+    )
     new_entities = tuple(
         e for e in entities if e.valid_from_step == step and e.revision_count <= 1
     )
     mutated_edges = tuple(e for e in edges if e.valid_from_step == step)
 
+    if (
+        not wants_episodes
+        and tier6
+        and load_episodes_if_edge_refs
+        and any(e.caused_by_episode_id for e in mutated_edges)
+    ):
+        snapshot = timeline.snapshot(step, include_episodes=True)
+        wants_episodes = True
+
     episodes_at_step: tuple[EpisodeRecord, ...] = ()
     all_episode_ids: frozenset[str] = frozenset()
-    if engine._policy.has_tier(6):
-        if load_episodes is None or load_episodes:
-            should_load_episodes = True
-        else:
-            should_load_episodes = bool(
-                load_episodes_if_edge_refs
-                and any(
-                    e.caused_by_episode_id and e.caused_by_episode_id.strip()
-                    for e in mutated_edges
-                )
-            )
-        if should_load_episodes:
-            ep_rows = engine.store.get_lineage_episodes(tl, step)
-            all_eps = [ep for ep, _ in ep_rows]
-            all_episode_ids = frozenset(ep.episode_id for ep in all_eps if ep.episode_id)
-            episodes_at_step = tuple(ep for ep in all_eps if ep.step == step)
+    if wants_episodes:
+        all_episode_ids = frozenset(ep.episode_id for ep in snapshot.episodes if ep.episode_id)
+        episodes_at_step = tuple(ep for ep in snapshot.episodes if ep.step == step)
 
+    text_processor = snapshot.text_processor or timeline.text_processor
     return AuditContext(
         timeline_id=tl,
         step=step,
@@ -105,26 +110,27 @@ def build_audit_context(
         mutated_edges=mutated_edges,
         episodes=episodes_at_step,
         all_episode_ids=all_episode_ids,
-        policy=engine._policy,
+        config=snapshot.policy or timeline.policy,
         lang=lang,
-        ignore_patterns=engine.ignore_patterns,
-        text_normalizer=engine.text_normalizer,
+        ignore_patterns=text_processor.ignore_patterns,
+        text_normalizer=text_processor.normalizer,
     )
 
 
 def _select_rules(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     rules: Sequence[AuditRule] | None,
     *,
+    default_rules: Sequence[AuditRule] | None = None,
     include_rules: Sequence[str] | None = None,
     exclude_rules: Sequence[str] | None = None,
 ) -> list[AuditRule]:
     if rules is not None:
         selected = list(rules)
-    elif engine.audit_rules is not None:
-        selected = list(engine.audit_rules)
+    elif default_rules is not None:
+        selected = list(default_rules)
     else:
-        selected = default_audit_rules(engine.preset)
+        selected = default_audit_rules()
 
     if include_rules is not None:
         allowed = {r.strip() for r in include_rules if r.strip()}
@@ -133,7 +139,7 @@ def _select_rules(
         blocked = {r.strip() for r in exclude_rules if r.strip()}
         selected = [r for r in selected if r.name not in blocked]
 
-    active_tiers = engine._policy.active_tiers
+    active_tiers = timeline.policy.graph.active_tiers
     return [r for r in selected if r.required_tiers.issubset(active_tiers)]
 
 
@@ -154,12 +160,11 @@ def _episode_loading_flags(active_rules: Sequence[AuditRule]) -> tuple[bool, boo
 
 
 def run_audit_step(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     step: int,
     *,
     source_text: str = "",
     target_text: str = "",
-    timeline_id: str | None = None,
     rules: Sequence[AuditRule] | None = None,
     include_rules: Sequence[str] | None = None,
     exclude_rules: Sequence[str] | None = None,
@@ -167,17 +172,16 @@ def run_audit_step(
     lang: str | None = None,
 ) -> AuditReport:
     """Runs all applicable AuditRules against a single timeline step."""
-    tl = timeline_id or engine.active_timeline
+    tl = timeline.timeline_id
     active_rules = _select_rules(
-        engine, rules, include_rules=include_rules, exclude_rules=exclude_rules
+        timeline, rules, include_rules=include_rules, exclude_rules=exclude_rules
     )
     needs_episodes, needs_edge_ep_refs = _episode_loading_flags(active_rules)
     ctx = build_audit_context(
-        engine,
+        timeline,
         step,
         source_text=source_text,
         target_text=target_text,
-        timeline_id=tl,
         lang=lang,
         load_episodes=needs_episodes,
         load_episodes_if_edge_refs=needs_edge_ep_refs,
@@ -199,13 +203,12 @@ def run_audit_step(
 
 
 def run_audit_draft(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     step: int,
     *,
     source_text: str = "",
     target_text: str = "",
     context: StepContext | None = None,
-    timeline_id: str | None = None,
     rules: Sequence[AuditRule] | None = None,
     include_rules: Sequence[str] | None = None,
     exclude_rules: Sequence[str] | None = None,
@@ -214,9 +217,9 @@ def run_audit_draft(
     include_all_timeline_entities: bool = False,
 ) -> AuditReport:
     """Audits a pre-commit draft translation against the pre-commit state (step - 1 / StepContext)."""
-    tl = timeline_id or (context.timeline_id if context is not None else engine.active_timeline)
+    tl = timeline.timeline_id
     cutoff_step = max(0, step - 1)
-    all_entities, all_aliases, all_edges = _load_graph_state(engine, tl, cutoff_step)
+    all_entities, all_aliases, all_edges = _load_graph_state(timeline, cutoff_step)
 
     if context is not None and not include_all_timeline_entities:
         ctx_entity_map: dict[str, EntityRecord] = {e.entity_id: e for e in context.entities}
@@ -248,13 +251,13 @@ def run_audit_draft(
             ep.episode_id for ep in (context.episodes if context is not None else ()) if ep.episode_id
         ),
         resolved_mentions=resolved_mentions,
-        policy=engine._policy,
+        config=timeline.policy,
         lang=lang,
-        ignore_patterns=engine.ignore_patterns,
-        text_normalizer=engine.text_normalizer,
+        ignore_patterns=timeline.text_processor.ignore_patterns,
+        text_normalizer=timeline.text_processor.normalizer,
     )
     active_rules = _select_rules(
-        engine, rules, include_rules=include_rules, exclude_rules=exclude_rules
+        timeline, rules, include_rules=include_rules, exclude_rules=exclude_rules
     )
     min_rank = _SEVERITY_RANK[min_severity]
 
@@ -273,9 +276,8 @@ def run_audit_draft(
 
 
 def run_audit_timeline(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     *,
-    timeline_id: str | None = None,
     from_step: int = 0,
     to_step: int | None = None,
     texts: Mapping[int, StepTextEntry] | None = None,
@@ -286,18 +288,12 @@ def run_audit_timeline(
     min_severity: AuditSeverity = "info",
     lang: str | None = None,
 ) -> AuditReport:
-    """Audits every step in [from_step..to_step] on a timeline and aggregates issues.
-
-    Per-step prose can be supplied either as an in-memory ``texts`` mapping or lazily via
-    ``text_provider(step) -> target_text | (source_text, target_text) | None``.
-    """
+    """Audits every step in [from_step..to_step] on a timeline and aggregates issues."""
     if texts is not None and text_provider is not None:
         raise ValueError("Pass either 'texts' or 'text_provider', not both.")
 
-    tl = timeline_id or engine.active_timeline
-    tl_info = engine.store.get_timeline(tl)
-    if tl_info is None:
-        raise ValueError(f"Timeline '{tl}' does not exist.")
+    tl = timeline.timeline_id
+    tl_info = timeline.info()
 
     end_step = tl_info.head_step if to_step is None else to_step
     if texts:
@@ -307,7 +303,7 @@ def run_audit_timeline(
 
     steps = list(range(max(0, from_step), end_step + 1))
     active_rules = _select_rules(
-        engine, rules, include_rules=include_rules, exclude_rules=exclude_rules
+        timeline, rules, include_rules=include_rules, exclude_rules=exclude_rules
     )
     needs_episodes, needs_edge_ep_refs = _episode_loading_flags(active_rules)
     min_rank = _SEVERITY_RANK[min_severity]
@@ -324,11 +320,10 @@ def run_audit_timeline(
             src, tgt = "", ""
 
         ctx = build_audit_context(
-            engine,
+            timeline,
             s,
             source_text=src,
             target_text=tgt,
-            timeline_id=tl,
             lang=lang,
             load_episodes=needs_episodes,
             load_episodes_if_edge_refs=needs_edge_ep_refs,
@@ -353,23 +348,19 @@ def run_audit_timeline(
 
 
 def find_duplicate_candidates(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     *,
     at_step: int | None = None,
-    timeline_id: str | None = None,
     fuzzy_threshold: float = 88.0,
     same_kind_only: bool = True,
 ) -> list[DuplicateCandidate]:
-    """Finds all near-duplicate entity pairs active at (timeline_id, at_step)."""
-    tl = timeline_id or engine.active_timeline
-    tl_info = engine.store.get_timeline(tl)
-    if tl_info is None:
-        raise ValueError(f"Timeline '{tl}' does not exist.")
+    """Finds all near-duplicate entity pairs active at (timeline, at_step)."""
+    tl_info = timeline.info()
     eff_step = tl_info.head_step if at_step is None else at_step
     if eff_step < 0:
         raise ValueError(f"at_step must be non-negative, got {eff_step}.")
 
-    ctx = build_audit_context(engine, eff_step, timeline_id=tl)
+    ctx = build_audit_context(timeline, eff_step)
     rule = NearDuplicateEntityRule(
         fuzzy_threshold=fuzzy_threshold,
         same_kind_only=same_kind_only,
@@ -381,3 +372,113 @@ def find_duplicate_candidates(
     ]
     candidates.sort(key=lambda c: (-c.score, c.duplicate_id, c.canonical_id))
     return candidates
+
+
+class AuditService:
+    """Layer 3 QA & continuity audit service consuming a Timeline."""
+
+    def __init__(
+        self,
+        timeline: Timeline,
+        *,
+        rules: Sequence[AuditRule] | None = None,
+    ) -> None:
+        self.timeline = timeline
+        self.rules: list[AuditRule] | None = list(rules) if rules is not None else None
+
+    def audit_step(
+        self,
+        step: int,
+        source_text: str = "",
+        target_text: str = "",
+        *,
+        rules: Sequence[AuditRule] | None = None,
+        include_rules: Sequence[str] | None = None,
+        exclude_rules: Sequence[str] | None = None,
+        min_severity: AuditSeverity = "info",
+        lang: str | None = None,
+    ) -> AuditReport:
+        return run_audit_step(
+            self.timeline,
+            step,
+            source_text=source_text,
+            target_text=target_text,
+            rules=rules if rules is not None else self.rules,
+            include_rules=include_rules,
+            exclude_rules=exclude_rules,
+            min_severity=min_severity,
+            lang=lang,
+        )
+
+    def audit_draft(
+        self,
+        ctx: StepContext,
+        target_text: str,
+        *,
+        source_text: str | None = None,
+        rules: Sequence[AuditRule] | None = None,
+        include_rules: Sequence[str] | None = None,
+        exclude_rules: Sequence[str] | None = None,
+        min_severity: AuditSeverity = "info",
+        lang: str | None = None,
+        include_all_timeline_entities: bool = False,
+        label: str | None = None,
+    ) -> AuditReport:
+        """Pure pre-commit draft audit against a ``StepContext`` (never mutates a transaction).
+
+        ``label`` is accepted for backward-compatible call sites but is only meaningful to
+        the caller's own trace bookkeeping (``StepRunner`` records the returned report).
+        """
+        return run_audit_draft(
+            self.timeline,
+            ctx.step,
+            source_text=source_text or "",
+            target_text=target_text,
+            context=ctx,
+            rules=rules if rules is not None else self.rules,
+            include_rules=include_rules,
+            exclude_rules=exclude_rules,
+            min_severity=min_severity,
+            lang=lang,
+            include_all_timeline_entities=include_all_timeline_entities,
+        )
+
+    def audit_timeline(
+        self,
+        *,
+        from_step: int = 0,
+        to_step: int | None = None,
+        texts: Mapping[int, StepTextEntry] | None = None,
+        text_provider: StepTextProvider | None = None,
+        rules: Sequence[AuditRule] | None = None,
+        include_rules: Sequence[str] | None = None,
+        exclude_rules: Sequence[str] | None = None,
+        min_severity: AuditSeverity = "info",
+        lang: str | None = None,
+    ) -> AuditReport:
+        return run_audit_timeline(
+            self.timeline,
+            from_step=from_step,
+            to_step=to_step,
+            texts=texts,
+            text_provider=text_provider,
+            rules=rules if rules is not None else self.rules,
+            include_rules=include_rules,
+            exclude_rules=exclude_rules,
+            min_severity=min_severity,
+            lang=lang,
+        )
+
+    def find_duplicate_candidates(
+        self,
+        *,
+        at_step: int | None = None,
+        fuzzy_threshold: float = 88.0,
+        same_kind_only: bool = True,
+    ) -> list[DuplicateCandidate]:
+        return find_duplicate_candidates(
+            self.timeline,
+            at_step=at_step,
+            fuzzy_threshold=fuzzy_threshold,
+            same_kind_only=same_kind_only,
+        )
