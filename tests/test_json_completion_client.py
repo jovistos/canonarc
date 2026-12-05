@@ -7,25 +7,26 @@ from unittest.mock import patch
 
 import pytest
 
-from canonarc import (
+from canonarc import StepDelta
+from canonarc.extractors import (
     CachedDeltaExtractor,
     CallableExtractor,
-    DialogueCandidate,
-    HeuristicVoiceQualityScorer,
-    InflectionRequest,
     JsonCompletionClient,
-    LLMInflectionGenerator,
-    LLMVoiceQualityScorer,
     OpenAICompatibleExtractor,
-    StepDelta,
     TokenUsage,
 )
+from canonarc.inflections import InflectionRequest
+from canonarc.models import DialogueCandidate
+from canonarc.voice import HeuristicVoiceQualityScorer
+from canonarc.workflows.extraction import build_extraction_schema
+from canonarc.workflows.inflection import LLMInflectionGenerator
+from canonarc.workflows.voice import LLMVoiceQualityScorer
 
 
 class _DeltaOnlyExtractor:
     """Minimal DeltaExtractor that does NOT implement call_json_api."""
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         return StepDelta()
 
 
@@ -291,10 +292,11 @@ def test_unified_callable_extractor_across_all_three_subsystems(tmp_path: Path) 
         messages_fn=unified_router,
         model="unified-sdk-model",
         on_usage=usage_events.append,
+        schema_builder=build_extraction_schema,
     )
 
     # 1. StepDelta extraction
-    delta = client.extract_delta_messages("Extract state", "Kael enters.", "Kael enters.")
+    delta = client.extract_delta("Extract state", "Kael enters.", "Kael enters.")
     assert isinstance(delta, StepDelta)
 
     # 2. Inflections

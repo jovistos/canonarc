@@ -6,12 +6,14 @@ from typing import Self
 
 import pytest
 
-from canonarc import (
+from canonarc import StepDelta
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import (
     CachedDeltaExtractor,
     OpenAICompatibleExtractor,
-    StepDelta,
     TokenUsage,
     load_dotenv,
+    record_usage,
     resolve_lmstudio_model,
 )
 from synthetic_story_harness import (
@@ -148,7 +150,7 @@ def test_mode1_heuristic_text_only_extractor_e2e() -> None:
 
     Demonstrates the difference between oracle extraction and single-chunk text extraction:
     - Surface names ('Elena', 'Marcus', 'Julian', 'Obsidian Signet') are normalized to canonical IDs
-      by engine.normalize_delta() inside StepTransaction.extract_and_commit().
+      by normalize_delta_for_timeline(engine, ) inside extract_and_commit(tl, StepTransaction,).
     - In Chunk 4, because Lyra sits silently in the Council Chamber and is not mentioned in Chunk 4's
       sentences, a text-only extractor omits her from ep_step4_seal_accusation.witnesses!
     """
@@ -166,10 +168,9 @@ def test_mode1_heuristic_text_only_extractor_e2e() -> None:
     assert heuristic_extractor.call_count == 10
 
     # Verify normalize_delta mapped surface names ("Elena", "Julian") to canonical IDs ("char_elena", "char_julian")
-    ctx_final = runner.engine.retrieve_context(
-        step=10,
-        location_id="loc_council",
-        inclusive=True,
+    ctx_final = runner.timeline.retrieve_context(
+        10,
+        RetrievalQuery(location_id="loc_council", inclusive=True),
     )
     mood_by_id = {e.entity_id: e.state.get("mood") for e in ctx_final.entities}
     assert mood_by_id["char_elena"] == "furious"
@@ -190,9 +191,9 @@ def test_mode2_llm_closed_loop_e2e_with_retry_and_normalization() -> None:
 
     Tests the full LLM pipeline:
     1. Builds a story generation prompt from SynthStoryParams and parses Markdown-fenced JSON chunks.
-    2. Runs StepTransaction.extract_and_commit() using CallableExtractor.
+    2. Runs extract_and_commit(tl, StepTransaction,) using CallableExtractor.
     3. Exercises automatic JSON validation retry when the LLM returns malformed JSON on Step 4 (attempt 1 -> 2).
-    4. Exercises engine.normalize_delta() when the LLM uses canonical names ('Elena', 'Marcus') and
+    4. Exercises normalize_delta_for_timeline(engine, ) when the LLM uses canonical names ('Elena', 'Marcus') and
        epithet aliases ('the young treasurer') instead of internal entity_ids.
     5. Verifies 100% pass rate against the starting SynthStoryParams scorecard.
     """
@@ -239,17 +240,18 @@ def test_cached_delta_extractor_keying_and_zero_redo(tmp_path: Path) -> None:
             self.system_prompt = "Extract StepDelta JSON."
             self.total_usage = TokenUsage()
 
-        def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
-            raw_calls.append((prompt, scene_text))
+        def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
+            raw_calls.append((user_prompt, scene_text))
             step_usage = TokenUsage(prompt_tokens=600, completion_tokens=200, total_tokens=800, api_calls=1)
             self.total_usage.add(step_usage)
+            record_usage(step_usage, model=self.model)
             return StepDelta(scene_id="s1", story_time="day_1")
 
     inner = _CountingExtractor(model="deepseek-flash")
     cached = CachedDeltaExtractor(inner, cache_dir=tmp_path / "extractions")
 
     # 1st call: cache miss -> invokes inner extractor and writes cache file
-    d1 = cached.extract_delta("Prompt A", "Chunk 1 text")
+    d1 = cached.extract_delta("SYS", "Prompt A", "Chunk 1 text")
     assert d1.scene_id == "s1"
     assert len(raw_calls) == 1
     assert cached.cache_misses == 1
@@ -257,7 +259,7 @@ def test_cached_delta_extractor_keying_and_zero_redo(tmp_path: Path) -> None:
     assert cached.billable_usage.total_tokens == 800
 
     # 2nd call with identical (chunk, prompt, model): cache hit -> zero inner calls, zero new billable tokens!
-    d2 = cached.extract_delta("Prompt A", "Chunk 1 text")
+    d2 = cached.extract_delta("SYS", "Prompt A", "Chunk 1 text")
     assert d2.scene_id == "s1"
     assert len(raw_calls) == 1
     assert cached.cache_misses == 1
@@ -266,7 +268,7 @@ def test_cached_delta_extractor_keying_and_zero_redo(tmp_path: Path) -> None:
     assert cached.historical_usage.total_tokens == 1600
 
     # 3rd call with different prompt: cache miss
-    cached.extract_delta("Prompt B", "Chunk 1 text")
+    cached.extract_delta("SYS", "Prompt B", "Chunk 1 text")
     assert len(raw_calls) == 2
     assert cached.cache_misses == 2
 
@@ -275,7 +277,7 @@ def test_cached_delta_extractor_keying_and_zero_redo(tmp_path: Path) -> None:
         _CountingExtractor(model="deepseek-v4-pro"),
         cache_dir=tmp_path / "extractions",
     )
-    cached_other_model.extract_delta("Prompt A", "Chunk 1 text")
+    cached_other_model.extract_delta("SYS", "Prompt A", "Chunk 1 text")
     assert len(raw_calls) == 3
     assert cached_other_model.cache_misses == 1
 
@@ -497,7 +499,7 @@ def test_lmstudio_default_model_discovery_and_extractor(monkeypatch: pytest.Monk
 
     ext = OpenAICompatibleExtractor.from_lmstudio()
     assert ext.model == "qwen/qwen3.8-27b"
-    delta = ext.extract_delta("Extract scene delta", "The night was silent.")
+    delta = ext.extract_delta("SYS", "Extract scene delta", "The night was silent.")
     assert delta.scene_id == "s_lm"
     assert delta.story_time == "night"
     assert ext.total_usage.total_tokens == 150
@@ -573,11 +575,17 @@ def test_gemini_hydrogen_and_model_comparison_3k_e2e() -> None:
             extractors.append(OpenAICompatibleExtractor.from_lmstudio(model=qwen_model))
 
     for mode in ("full_hints", "none"):
-        report = mgr.compare_models(
-            "obsidian_signet_3k",
-            extractors=extractors,
-            guidance_mode=mode,
-        )
+        try:
+            report = mgr.compare_models(
+                "obsidian_signet_3k",
+                extractors=extractors,
+                guidance_mode=mode,
+            )
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "429" in msg or "quota" in msg.lower():
+                pytest.skip(f"Gemini API quota exhausted in this environment: {msg[:200]}")
+            raise
         print(f"\n{report.to_markdown_table()}")
         gemini_res = next(r for r in report.results if r.extraction_model == OpenAICompatibleExtractor.from_gemini().model)
         assert len(gemini_res.story.chunks) == 6

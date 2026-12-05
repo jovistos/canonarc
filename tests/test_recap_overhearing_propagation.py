@@ -3,27 +3,26 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from canonarc import (
-    CanonArcEngine,
-    CoLocationObservabilityPolicy,
-    ConversationalPreset,
-    EntityDelta,
-    EpisodeRecord,
-    EpistemicUpdate,
-    StepDelta,
-    TokenUsage,
+from canonarc import EpisodeRecord, EpistemicUpdate, POVSpec, StepDelta, Timeline, World, WorldPlugins
+from canonarc.analysis import (
     build_recap_overhearing_prompt,
     detect_joining_participants,
     find_unobserved_episodes,
     link_recap_or_overhearing,
 )
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import TokenUsage
+from canonarc.models import EntityDelta
+from canonarc.observability import CoLocationObservabilityPolicy
+from canonarc.presets import ConversationalAdapter, conversational_config
 
 
-def _seed_conversation_engine() -> CanonArcEngine:
-    engine = CanonArcEngine(":memory:", preset=ConversationalPreset())
-    engine.commit_step(
+def _seed_conversation_timeline() -> Timeline:
+    world = World(":memory:", policy=conversational_config())
+    tl = world.timeline("main")
+    tl.commit_step(
         1,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="alice",
@@ -46,9 +45,9 @@ def _seed_conversation_engine() -> CanonArcEngine:
             ]
         ),
     )
-    engine.commit_step(
+    tl.commit_step(
         2,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_vault",
@@ -71,7 +70,7 @@ def _seed_conversation_engine() -> CanonArcEngine:
             ]
         ),
     )
-    return engine
+    return tl
 
 
 class _StubJsonClient:
@@ -101,12 +100,12 @@ class _StubJsonClient:
 
 
 # ---------------------------------------------------------------------------
-# 1. ConversationalPreset.extraction_instructions()
+# 1. ConversationalAdapter.extraction_instructions()
 # ---------------------------------------------------------------------------
 
 
 def test_conversational_preset_extraction_instructions_cover_overhearing_and_recaps() -> None:
-    preset = ConversationalPreset()
+    preset = ConversationalAdapter()
     instructions = preset.extraction_instructions()
 
     # Recaps / briefings
@@ -129,15 +128,15 @@ def test_conversational_preset_extraction_instructions_cover_overhearing_and_rec
 
 
 # ---------------------------------------------------------------------------
-# 2. engine.propagate_episode_awareness & TimelineSession mirror
+# 2. tl.epistemics.propagate_episode_awareness & Timeline handles
 # ---------------------------------------------------------------------------
 
 
 def test_propagate_episode_awareness_common_knowledge_and_private_overhearing() -> None:
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
 
     # Step 3: Bob recaps ep_vault to Charlie in front of Alice (common knowledge)
-    ids_recap = engine.propagate_episode_awareness(
+    ids_recap = tl.epistemics.propagate_episode_awareness(
         3,
         episode_ids=["ep_vault", "ep_vault"],  # deduplicated
         listeners=["charlie"],
@@ -149,23 +148,23 @@ def test_propagate_episode_awareness_common_knowledge_and_private_overhearing() 
 
     # Charlie knows ep_vault, and Alice knows Charlie knows ep_vault
     charlie_eps = {
-        b.target_key for b in engine.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
+        b.target_key for b in tl.epistemics.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
     }
     alice_about_charlie_eps = {
         b.target_key
-        for b in engine.resolve_pov(["alice", "charlie"], at_step=3)
+        for b in tl.epistemics.resolve_pov(["alice", "charlie"], at_step=3)
         if b.target_type == "episode"
     }
     assert charlie_eps == {"ep_vault"}
     assert alice_about_charlie_eps == {"ep_vault"}
 
     # ep_distrust remains hidden from Charlie
-    distrust_aw = engine.query_awareness("episode", "ep_distrust", at_step=3)
+    distrust_aw = tl.epistemics.query_awareness("episode", "ep_distrust", at_step=3)
     assert distrust_aw.aware == ["alice", "bob"]
     assert distrust_aw.ignorant == ["charlie"]
 
     # Step 4: Charlie secretly overhears ep_distrust (common_knowledge=False, source="perception")
-    ids_overhear = engine.propagate_episode_awareness(
+    ids_overhear = tl.epistemics.propagate_episode_awareness(
         4,
         episode_ids=["ep_distrust"],
         listeners=["charlie"],
@@ -175,11 +174,11 @@ def test_propagate_episode_awareness_common_knowledge_and_private_overhearing() 
     assert len(ids_overhear) == 1
 
     charlie_s4 = {
-        b.target_key for b in engine.resolve_pov(["charlie"], at_step=4) if b.target_type == "episode"
+        b.target_key for b in tl.epistemics.resolve_pov(["charlie"], at_step=4) if b.target_type == "episode"
     }
     alice_about_charlie_s4 = {
         b.target_key
-        for b in engine.resolve_pov(["alice", "charlie"], at_step=4)
+        for b in tl.epistemics.resolve_pov(["alice", "charlie"], at_step=4)
         if b.target_type == "episode"
     }
     assert charlie_s4 == {"ep_vault", "ep_distrust"}
@@ -188,15 +187,15 @@ def test_propagate_episode_awareness_common_knowledge_and_private_overhearing() 
 
 
 def test_propagate_episode_awareness_deceived_payload_empty_and_session() -> None:
-    engine = _seed_conversation_engine()
-    session = engine.session()
+    tl = _seed_conversation_timeline()
+    tl2 = tl.clone()
 
     # Empty inputs are no-ops
-    assert session.propagate_episode_awareness(3, episode_ids=[], listeners=["charlie"]) == []
-    assert session.propagate_episode_awareness(3, episode_ids=["ep_vault"], listeners=[]) == []
+    assert tl2.epistemics.propagate_episode_awareness(3, episode_ids=[], listeners=["charlie"]) == []
+    assert tl2.epistemics.propagate_episode_awareness(3, episode_ids=["ep_vault"], listeners=[]) == []
 
-    # False recap via TimelineSession mirror
-    row_ids = session.propagate_episode_awareness(
+    # False recap via second Timeline handle
+    row_ids = tl2.epistemics.propagate_episode_awareness(
         3,
         episode_ids=["ep_vault"],
         listeners=["charlie"],
@@ -207,7 +206,7 @@ def test_propagate_episode_awareness_deceived_payload_empty_and_session() -> Non
     )
     assert len(row_ids) == 1
 
-    aw = session.query_awareness("episode", "ep_vault", at_step=3)
+    aw = tl2.epistemics.query_awareness("episode", "ep_vault", at_step=3)
     assert aw.aware == ["alice", "bob"]
     assert aw.deceived == ["charlie"]
     assert aw.ignorant == []
@@ -219,15 +218,15 @@ def test_propagate_episode_awareness_deceived_payload_empty_and_session() -> Non
 
 
 def test_detect_joining_and_find_unobserved_episodes() -> None:
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
 
     # No one joined at step 2
-    assert detect_joining_participants(engine, 2, location_id="room") == []
+    assert detect_joining_participants(tl, 2, location_id="room") == []
 
     # Step 3: Charlie enters the room
-    engine.commit_step(
+    tl.commit_step(
         3,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="charlie",
@@ -238,17 +237,17 @@ def test_detect_joining_and_find_unobserved_episodes() -> None:
             ]
         ),
     )
-    assert detect_joining_participants(engine, 3, location_id="room") == ["charlie"]
+    assert detect_joining_participants(tl, 3, location_id="room") == ["charlie"]
 
-    unobserved = find_unobserved_episodes(engine, "charlie", before_step=3)
+    unobserved = find_unobserved_episodes(tl, "charlie", before_step=3)
     assert [ep.episode_id for ep in unobserved] == ["ep_vault", "ep_distrust"]
 
     # Alice already observed both episodes at step 2
-    assert find_unobserved_episodes(engine, "alice", before_step=3) == []
+    assert find_unobserved_episodes(tl, "alice", before_step=3) == []
 
 
 def test_link_recap_or_overhearing_skips_llm_when_no_join_turn() -> None:
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
     calls = 0
 
     def _fail_if_called(prompt: str) -> str:
@@ -257,9 +256,9 @@ def test_link_recap_or_overhearing_skips_llm_when_no_join_turn() -> None:
         raise AssertionError("LLM should not be invoked when nobody joined")
 
     # Step 3: normal turn, Charlie is still away
-    engine.commit_step(3, StepDelta())
+    tl.commit_step(3, delta=StepDelta())
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         3,
         "Bob: Let's double-check the schedule.",
         _fail_if_called,
@@ -269,11 +268,11 @@ def test_link_recap_or_overhearing_skips_llm_when_no_join_turn() -> None:
 
 
 def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> None:
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
     # Step 3: Charlie walks in
-    engine.commit_step(
+    tl.commit_step(
         3,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="charlie",
@@ -308,7 +307,7 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
     )
 
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         3,
         "Bob: Hey Charlie, quick catch-up—the vault code is 4815.",
         stub,
@@ -333,17 +332,17 @@ def test_link_recap_or_overhearing_partial_recap_and_hallucination_guard() -> No
     assert upd.is_deceptive is False
 
     # Verify committed state
-    vault_aw = engine.query_awareness("episode", "ep_vault", at_step=3)
-    distrust_aw = engine.query_awareness("episode", "ep_distrust", at_step=3)
+    vault_aw = tl.epistemics.query_awareness("episode", "ep_vault", at_step=3)
+    distrust_aw = tl.epistemics.query_awareness("episode", "ep_distrust", at_step=3)
     assert vault_aw.aware == ["alice", "bob", "charlie"]
     assert distrust_aw.aware == ["alice", "bob"]
     assert distrust_aw.ignorant == ["charlie"]
 
 
 def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
     # Step 3: Charlie speaks from outside (not yet in room state), secretly overhears ep_vault
-    engine.commit_step(3, StepDelta())
+    tl.commit_step(3, delta=StepDelta())
 
     def _secret_overhear_callable(prompt: str) -> dict[str, Any]:
         return {
@@ -359,7 +358,7 @@ def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
         }
 
     updates_secret = link_recap_or_overhearing(
-        engine,
+        tl,
         3,
         "(Charlie listens silently from the hallway and catches the vault code.)",
         _secret_overhear_callable,
@@ -373,18 +372,18 @@ def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
 
     # Charlie knows ep_vault, Alice does NOT know Charlie knows it
     assert {
-        b.target_key for b in engine.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
+        b.target_key for b in tl.epistemics.resolve_pov(["charlie"], at_step=3) if b.target_type == "episode"
     } == {"ep_vault"}
     assert {
         b.target_key
-        for b in engine.resolve_pov(["alice", "charlie"], at_step=3)
+        for b in tl.epistemics.resolve_pov(["alice", "charlie"], at_step=3)
         if b.target_type == "episode"
     } == set()
 
     # Step 4: Charlie enters room and acknowledges overhearing ep_distrust
-    engine.commit_step(
+    tl.commit_step(
         4,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="charlie",
@@ -414,7 +413,7 @@ def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
         )
 
     updates_ack = link_recap_or_overhearing(
-        engine,
+        tl,
         4,
         "Charlie: Sorry, I couldn't help but overhear you saying you don't trust me.",
         _ack_overhear_callable,
@@ -427,7 +426,7 @@ def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
 
     assert {
         b.target_key
-        for b in engine.resolve_pov(["alice", "charlie"], at_step=4)
+        for b in tl.epistemics.resolve_pov(["alice", "charlie"], at_step=4)
         if b.target_type == "episode"
     } == {"ep_distrust"}
 
@@ -455,7 +454,7 @@ def test_build_recap_overhearing_prompt_format() -> None:
     assert "sounds like a great plan" in prompt.lower()
     assert '"relayed_summary"' in prompt
 
-    from canonarc.presets.conversational_helpers import _LINKER_SYSTEM_PROMPT
+    from canonarc.analysis.conversational import _LINKER_SYSTEM_PROMPT
 
     assert "substantive claim" in _LINKER_SYSTEM_PROMPT.lower()
     assert "bare topic mention" in _LINKER_SYSTEM_PROMPT.lower()
@@ -465,14 +464,11 @@ def test_build_recap_overhearing_prompt_format() -> None:
 def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> None:
     """Regression: testimony links with believed_payload=None must be dropped by default
     so opaque/off-by-one join turns never leak raw missed turns verbatim."""
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=ConversationalPreset(),
-        observability_policy=CoLocationObservabilityPolicy(),
-    )
-    engine.commit_step(
+    world = World(":memory:", policy=conversational_config(), plugins=WorldPlugins(observability=CoLocationObservabilityPolicy()))
+    tl = world.timeline("main")
+    tl.commit_step(
         0,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(entity_id="room", canonical_name="Room", kind="location"),
                 EntityDelta(entity_id="away", canonical_name="Away", kind="location"),
@@ -497,9 +493,9 @@ def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> 
             ]
         ),
     )
-    engine.commit_step(
+    tl.commit_step(
         20,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="turn_20",
@@ -512,9 +508,9 @@ def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> 
         ),
     )
     # Presence segmentation places Amber's arrival 1 turn early on an opaque line
-    engine.commit_step(
+    tl.commit_step(
         21,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="amber",
@@ -552,7 +548,7 @@ def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> 
         }
     )
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         21,
         "Bethany: Sounds like a great plan!",
         bad_stub,
@@ -561,22 +557,19 @@ def test_link_recap_or_overhearing_drops_testimony_without_relayed_summary() -> 
     assert updates == []
 
     # Amber must NOT receive turn_20 (Settlers of Catan) in her POV context
-    ctx_amber = engine.retrieve_context(22, text="Settlers of Catan", pov_entity_ids=["amber"])
+    ctx_amber = tl.retrieve_context(22, RetrievalQuery(text="Settlers of Catan", pov=POVSpec.single("amber")))
     assert all(ep.episode_id != "turn_20" for ep in ctx_amber.episodes)
-    assert "Settlers of Catan" not in engine.format_context(ctx_amber)
+    assert "Settlers of Catan" not in ConversationalAdapter().render(ctx_amber)
 
 
 def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_pov() -> None:
     """Regression: on a multi-sentence missed turn, partial recap via relayed_summary must
     expose ONLY the recapped claim to both first-order POV and nested ToM chains."""
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=ConversationalPreset(),
-        observability_policy=CoLocationObservabilityPolicy(),
-    )
-    engine.commit_step(
+    world = World(":memory:", policy=conversational_config(), plugins=WorldPlugins(observability=CoLocationObservabilityPolicy()))
+    tl = world.timeline("main")
+    tl.commit_step(
         0,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(entity_id="room", canonical_name="Room", kind="location"),
                 EntityDelta(entity_id="away", canonical_name="Away", kind="location"),
@@ -601,9 +594,9 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
             ]
         ),
     )
-    engine.commit_step(
+    tl.commit_step(
         4,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="turn_4",
@@ -615,9 +608,9 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
             ]
         ),
     )
-    engine.commit_step(
+    tl.commit_step(
         12,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(
                     entity_id="natasha",
@@ -653,7 +646,7 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
         }
     )
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         12,
         "Marvin: Welcome Natasha! I was just saying my personal goal was to run a 10K.",
         stub,
@@ -666,15 +659,15 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
     assert updates[0].is_deceptive is False
 
     # Natasha's first-order POV sees Marvin's goal, NOT Kira's improvement
-    ctx_natasha = engine.retrieve_context(13, pov_entity_ids=["natasha"], top_k_episodes=10)
-    rendered_natasha = engine.format_context(ctx_natasha)
+    ctx_natasha = tl.retrieve_context(13, RetrievalQuery(pov=POVSpec.single("natasha"), top_k_episodes=10))
+    rendered_natasha = ConversationalAdapter().render(ctx_natasha)
     assert "run a 10K" in rendered_natasha
     assert "Kira" not in rendered_natasha
     assert "improvement" not in rendered_natasha
 
     # Nested ToM chain [marvin, natasha] ("what Marvin knows Natasha knows") also must not leak Kira
-    ctx_nested = engine.retrieve_context(13, pov_chain=["marvin", "natasha"], top_k_episodes=10)
-    rendered_nested = engine.format_context(ctx_nested)
+    ctx_nested = tl.retrieve_context(13, RetrievalQuery(pov=POVSpec.nested("marvin", "natasha"), top_k_episodes=10))
+    rendered_nested = ConversationalAdapter().render(ctx_nested)
     assert "run a 10K" in rendered_nested
     assert "Kira" not in rendered_nested
     assert "improvement" not in rendered_nested
@@ -682,10 +675,10 @@ def test_partial_recap_relayed_summary_prevents_subturn_leakage_across_nested_po
 
 def test_link_recap_completeness_metadata_and_default_partial() -> None:
     """Linker persists recap_completeness in EpistemicUpdate.metadata and defaults missing testimony completeness to 'partial'."""
-    engine = _seed_conversation_engine()
-    engine.commit_step(
+    tl = _seed_conversation_timeline()
+    tl.commit_step(
         3,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(entity_id="charlie", state={"location_id": "room"}),
             ],
@@ -728,7 +721,7 @@ def test_link_recap_completeness_metadata_and_default_partial() -> None:
         }
     )
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         3,
         "Alice: The vault code is 4815, and I had some reservations earlier.",
         stub,
@@ -739,12 +732,16 @@ def test_link_recap_completeness_metadata_and_default_partial() -> None:
     assert by_ep["ep_vault"].metadata["recap_completeness"] == "full"
     assert by_ep["ep_distrust"].metadata["recap_completeness"] == "partial"
 
-    ctx = engine.retrieve_context(
-        4, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    ctx = tl.retrieve_context(
+        4,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
-    assert ctx.episode_provenance["ep_vault"].recap_completeness == "full"
-    assert ctx.episode_provenance["ep_distrust"].recap_completeness == "partial"
-    rendered = engine.format_context(ctx)
+    assert ctx.view.episode_provenance["ep_vault"].recap_completeness == "full"
+    assert ctx.view.episode_provenance["ep_distrust"].recap_completeness == "partial"
+    rendered = ConversationalAdapter().render(ctx)
     assert (
         "[Turn 2: 1 turn occurred while absent/unobserved; reported at Turn 3 (1 full, 1 partial)]"
         in rendered
@@ -758,13 +755,13 @@ def test_link_recap_completeness_metadata_and_default_partial() -> None:
 
 def test_link_recap_multi_turn_window_and_prior_turns() -> None:
     """Configurable recap_window_steps detects delayed recaps on post-join turns and passes prior_turns context."""
-    from canonarc import detect_recently_joined_participants
+    from canonarc.analysis import detect_recently_joined_participants
 
-    engine = _seed_conversation_engine()
+    tl = _seed_conversation_timeline()
     # Turn 3: Charlie joins and asks what he missed (no recap yet).
-    engine.commit_step(
+    tl.commit_step(
         3,
-        StepDelta(
+        delta=StepDelta(
             entities=[EntityDelta(entity_id="charlie", state={"location_id": "room"})],
             episodes=[
                 EpisodeRecord(
@@ -780,9 +777,9 @@ def test_link_recap_multi_turn_window_and_prior_turns() -> None:
         ),
     )
     # Turn 4: Charlie is still in the room; Alice answers with the recap.
-    engine.commit_step(
+    tl.commit_step(
         4,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="turn_4",
@@ -797,9 +794,9 @@ def test_link_recap_multi_turn_window_and_prior_turns() -> None:
         ),
     )
     # Turn 5: Still in room, now outside window_steps=2 (joined at 3, 5 - 3 = 2 >= 2).
-    engine.commit_step(
+    tl.commit_step(
         5,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="turn_5",
@@ -814,10 +811,10 @@ def test_link_recap_multi_turn_window_and_prior_turns() -> None:
         ),
     )
 
-    assert detect_recently_joined_participants(engine, 4, window_steps=1) == []
-    assert detect_recently_joined_participants(engine, 4, window_steps=2) == ["charlie"]
-    assert detect_recently_joined_participants(engine, 5, window_steps=2) == []
-    assert detect_recently_joined_participants(engine, 5, window_steps=3) == ["charlie"]
+    assert detect_recently_joined_participants(tl, 4, window_steps=1) == []
+    assert detect_recently_joined_participants(tl, 4, window_steps=2) == ["charlie"]
+    assert detect_recently_joined_participants(tl, 5, window_steps=2) == []
+    assert detect_recently_joined_participants(tl, 5, window_steps=3) == ["charlie"]
 
     stub = _StubJsonClient(
         {
@@ -835,7 +832,7 @@ def test_link_recap_multi_turn_window_and_prior_turns() -> None:
         }
     )
     updates = link_recap_or_overhearing(
-        engine,
+        tl,
         4,
         "Alice: The vault code is 4815.",
         stub,
@@ -852,7 +849,7 @@ def test_link_recap_multi_turn_window_and_prior_turns() -> None:
     # Turn 5 with window_steps=2 makes ZERO LLM calls
     stub_after = _StubJsonClient({"links": []})
     updates_after = link_recap_or_overhearing(
-        engine,
+        tl,
         5,
         "Bob: Let's grab coffee.",
         stub_after,

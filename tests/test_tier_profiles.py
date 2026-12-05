@@ -7,23 +7,26 @@ import numpy as np
 import pytest
 
 from canonarc import (
-    ALL_TIERS,
-    PROFILE_TIERS,
     AliasRecord,
-    CallableExtractor,
-    CanonArcEngine,
-    EdgeDelta,
-    EntityDelta,
     EntityRecord,
     EpisodeRecord,
     EpistemicUpdate,
-    SchemaPolicy,
     StepDelta,
-    TierProfile,
-    TranslationPreset,
     VoiceExemplar,
-    compute_step_hash,
+    World,
+    WorldPlugins,
+    WorldPolicy,
 )
+from canonarc.bible import BibleService
+from canonarc.engine import RetrievalQuery, compute_step_hash
+from canonarc.extractors import CallableExtractor
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.policy import ALL_TIERS, PROFILE_TIERS, GraphPolicy, TierProfile
+from canonarc.presets import TranslationAdapter
+from canonarc.workflows.extraction import (
+    build_extraction_messages_for_timeline,
+)
+from compat import apply_delta, extract_and_commit
 
 
 class _SpyEmbedder:
@@ -43,23 +46,23 @@ class _SpyEmbedder:
 
 
 def test_schema_policy_tier_profiles_and_validation() -> None:
-    assert SchemaPolicy().profile == TierProfile.FULL
-    assert SchemaPolicy().active_tiers == ALL_TIERS
-    assert SchemaPolicy.lexicon_only().active_tiers == frozenset({1, 4})
-    assert SchemaPolicy.state_only().active_tiers == frozenset({1, 2, 3, 4})
-    assert SchemaPolicy.full().active_tiers == ALL_TIERS
-    assert SchemaPolicy(profile="lexicon_only").profile is TierProfile.LEXICON_ONLY  # type: ignore[arg-type]
+    assert GraphPolicy().profile == TierProfile.FULL
+    assert GraphPolicy().active_tiers == ALL_TIERS
+    assert GraphPolicy.lexicon_only().active_tiers == frozenset({1, 4})
+    assert GraphPolicy.state_only().active_tiers == frozenset({1, 2, 3, 4})
+    assert GraphPolicy.full().active_tiers == ALL_TIERS
+    assert GraphPolicy(profile="lexicon_only").profile is TierProfile.LEXICON_ONLY  # type: ignore[arg-type]
     assert PROFILE_TIERS[TierProfile.LEXICON_ONLY] == frozenset({1, 4})
 
-    custom = SchemaPolicy.with_tiers({1, 2, 3, 4, 5})
+    custom = GraphPolicy.with_tiers({1, 2, 3, 4, 5})
     assert custom.has_tier(5) is True
     assert custom.has_tier(6) is False
 
     with pytest.raises(ValueError, match="Tier 1"):
-        SchemaPolicy.with_tiers({2, 3, 4})
+        GraphPolicy.with_tiers({2, 3, 4})
 
     with pytest.raises(ValueError, match="Invalid tier"):
-        SchemaPolicy.with_tiers({1, 7})
+        GraphPolicy.with_tiers({1, 7})
 
 
 def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_path: Path) -> None:
@@ -71,16 +74,12 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
         extractor_calls += 1
         raise AssertionError("Extractor must not be called in LEXICON_ONLY profile")
 
-    preset = TranslationPreset(policy=SchemaPolicy.lexicon_only())
     db_path = tmp_path / "nonfiction.sqlite"
+    extractor = CallableExtractor(_fail_if_called)
 
-    with CanonArcEngine(
-        db_path,
-        preset=preset,
-        embedder=spy_embedder,
-        extractor=CallableExtractor(_fail_if_called),
-    ) as engine:
-        engine.register_entity(
+    with World(db_path, policy=WorldPolicy.lexicon_only(), plugins=WorldPlugins(embedder=spy_embedder)) as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(
                 entity_id="term_gradient_descent",
                 kind="term",
@@ -100,7 +99,7 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
                 )
             ],
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="term_backprop",
                 kind="term",
@@ -113,10 +112,12 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
         # LEXICON_ONLY must skip the character-halo pass over prev_text.
         chunk_text = "We optimize the loss using gradient descent."
         chunk_hash = compute_step_hash(chunk_text, model="test-model")
-        with engine.step_transaction(
+        with tl.step(
             1,
-            text=chunk_text,
-            prev_text="Earlier we introduced backpropagation.",
+            RetrievalQuery(
+                text=chunk_text,
+                prev_text="Earlier we introduced backpropagation.",
+            ),
             content_hash=chunk_hash,
         ) as tx:
             ctx = tx.context
@@ -127,25 +128,25 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
             assert ctx.voice_exemplars == []
             assert ctx.episodes == []
 
-            formatted = engine.format_context(ctx)
+            formatted = TranslationAdapter(lexicon_only=True).render(ctx)
             assert "## Terminology & glossary — binding" in formatted
             assert "target='gradijentni spust'" in formatted
             assert "[mood:" not in formatted
 
             # extract_and_commit must be a zero-LLM no-op that still commits the checkpoint
-            delta = tx.extract_and_commit(chunk_text)
+            delta = extract_and_commit(tl, tx, chunk_text, extractor=extractor)
             assert delta == StepDelta()
 
         assert extractor_calls == 0
         assert spy_embedder.calls == 0
-        assert engine.is_step_committed(1, content_hash=chunk_hash) is True
-        assert engine.last_committed_step() == 1
+        assert tl.checkpoints.is_committed(1, content_hash=chunk_hash) is True
+        assert tl.checkpoints.last_step() == 1
 
         # Explicit calls to disabled tier writers are safe no-ops with zero embeddings
-        assert engine.index_episodes(
+        assert tl.episodes.index(
             2, [EpisodeRecord(summary="ignored", predicate="note")]
         ) == []
-        assert engine.index_voice_exemplars(
+        assert tl.voice.index(
             2,
             [
                 VoiceExemplar(
@@ -159,7 +160,7 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
         assert spy_embedder.calls == 0
 
         # apply_delta strips Tier 2/3/6 payloads while keeping Tier 1/4 glossary updates
-        engine.apply_delta(
+        apply_delta(tl, 
             2,
             StepDelta(
                 entities=[
@@ -189,15 +190,15 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
             ),
         )
         assert spy_embedder.calls == 0
-        ctx2 = engine.retrieve_context(3, text="GD converges quickly.")
+        ctx2 = tl.retrieve_context(3, RetrievalQuery(text="GD converges quickly."))
         assert len(ctx2.entities) == 1
         assert ctx2.entities[0].entity_id == "term_gradient_descent"
         assert ctx2.entities[0].state == {}
         assert ctx2.active_edges == []
         assert ctx2.episodes == []
 
-        # render_bible defaults include_edges=False in LEXICON_ONLY
-        bible_json, res = engine.render_bible(format="json")
+        # BibleService.render defaults include_edges=False in LEXICON_ONLY
+        bible_json, res = BibleService(tl).render(format="json")
         parsed = json.loads(bible_json)
         assert "edges" not in parsed
         assert res.edge_count == 0
@@ -205,12 +206,12 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
 
 def test_lexicon_only_requires_no_extractor() -> None:
     """extract_and_commit works in LEXICON_ONLY even when extractor=None."""
-    preset = TranslationPreset(policy=SchemaPolicy.lexicon_only())
-    with CanonArcEngine(preset=preset) as engine:
-        with engine.step_transaction(1, text="Intro paragraph.", content_hash="h1") as tx:
-            delta = tx.extract_and_commit("Intro paragraph.")
+    with World(policy=WorldPolicy.lexicon_only()) as world:
+        tl = world.timeline("main")
+        with tl.step(1, RetrievalQuery(text="Intro paragraph."), content_hash="h1") as tx:
+            delta = extract_and_commit(tl, tx,"Intro paragraph.")
             assert delta == StepDelta()
-        assert engine.is_step_committed(1, content_hash="h1") is True
+        assert tl.checkpoints.is_committed(1, content_hash="h1") is True
 
 
 def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
@@ -235,13 +236,10 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
             episodes=[EpisodeRecord(summary="Arthur shouted at Merlin")],
         )
 
-    preset = TranslationPreset(policy=SchemaPolicy.state_only())
-    with CanonArcEngine(
-        preset=preset,
-        embedder=spy_embedder,
-        extractor=CallableExtractor(_extractor),
-    ) as engine:
-        engine.seed_entities(
+    extractor = CallableExtractor(_extractor)
+    with World(policy=WorldPolicy.state_only(), plugins=WorldPlugins(embedder=spy_embedder)) as world:
+        tl = world.timeline("main")
+        tl.entities.seed(
             [
                 EntityRecord(entity_id="char_arthur", canonical_name="Arthur"),
                 EntityRecord(entity_id="char_merlin", canonical_name="Merlin"),
@@ -249,8 +247,8 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
         )
 
         # build_extraction_messages prunes Tier 6 fields from JSON schema
-        ctx0 = engine.retrieve_context(1, text="Arthur faced Merlin.")
-        sys_prompt, user_prompt = engine.build_extraction_messages(ctx0, "Arthur faced Merlin.")
+        ctx0 = tl.retrieve_context(1, RetrievalQuery(text="Arthur faced Merlin."))
+        sys_prompt, user_prompt = build_extraction_messages_for_timeline(tl, ctx0, "Arthur faced Merlin.")
         schema_section = sys_prompt.split("### Target StepDelta JSON Schema:\n\n", 1)[1]
         schema = json.loads(schema_section)
         assert "entities" in schema["properties"]
@@ -262,9 +260,10 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
         assert "EpistemicUpdate" not in schema.get("$defs", {})
         assert "### Recent Episode IDs" not in user_prompt
 
-        with engine.step_transaction(1, text="Arthur shouted at Merlin.") as tx:
-            tx.extract_and_commit(
+        with tl.step(1, RetrievalQuery(text="Arthur shouted at Merlin.")) as tx:
+            extract_and_commit(tl, tx,
                 "Arthur shouted at Merlin.",
+                extractor=extractor,
                 exemplars=[
                     VoiceExemplar(
                         step=1,
@@ -279,7 +278,7 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
         assert spy_embedder.calls == 0
 
         # Next step retrieves Tier 2 edges and Tier 3 mood, but zero voice/episodes
-        ctx2 = engine.retrieve_context(2, text="Arthur looked at Merlin.")
+        ctx2 = tl.retrieve_context(2, RetrievalQuery(text="Arthur looked at Merlin."))
         arthur = next(e for e in ctx2.entities if e.entity_id == "char_arthur")
         assert arthur.state["mood"] == "furious"
         assert len(ctx2.active_edges) == 1
@@ -287,8 +286,8 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
         assert ctx2.voice_exemplars == []
         assert ctx2.episodes == []
 
-        # render_bible defaults include_edges=True in STATE_ONLY
-        bible_json, res = engine.render_bible(format="json")
+        # BibleService.render defaults include_edges=True in STATE_ONLY
+        bible_json, res = BibleService(tl).render(format="json")
         parsed = json.loads(bible_json)
         assert "edges" in parsed
         assert res.edge_count == 1
@@ -299,28 +298,24 @@ def test_unified_pipeline_and_mid_project_upgrade_lexicon_to_full(tmp_path: Path
     db_path = tmp_path / "book.sqlite"
 
     # Phase 1: Start in LEXICON_ONLY
-    with CanonArcEngine(
-        db_path,
-        preset=TranslationPreset(policy=SchemaPolicy.lexicon_only()),
-    ) as engine:
-        engine.register_entity(
+    with World(db_path, policy=WorldPolicy.lexicon_only()) as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_lyra",
                 canonical_name="Lyra",
                 base_attributes={"target_name": "Lira", "gender": "feminine"},
             )
         )
-        with engine.step_transaction(1, text="Lyra enters.", content_hash="s1") as tx:
-            tx.extract_and_commit("Lyra enters.")
-        assert engine.is_step_committed(1, content_hash="s1") is True
+        with tl.step(1, RetrievalQuery(text="Lyra enters."), content_hash="s1") as tx:
+            extract_and_commit(tl, tx,"Lyra enters.")
+        assert tl.checkpoints.is_committed(1, content_hash="s1") is True
 
     # Phase 2: Reopen same SQLite DB in FULL profile without migration
-    with CanonArcEngine(
-        db_path,
-        preset=TranslationPreset(policy=SchemaPolicy.full()),
-    ) as engine:
-        assert engine.is_step_committed(1, content_hash="s1") is True
-        engine.commit_step(
+    with World(db_path, policy=WorldPolicy.full()) as world:
+        tl = world.timeline("main")
+        assert tl.checkpoints.is_committed(1, content_hash="s1") is True
+        tl.commit_step(
             2,
             delta=StepDelta(
                 entities=[EntityDelta(entity_id="char_lyra", state={"mood": "determined"})],
@@ -344,7 +339,7 @@ def test_unified_pipeline_and_mid_project_upgrade_lexicon_to_full(tmp_path: Path
             ],
             bypass_gate=True,
         )
-        ctx = engine.retrieve_context(3, text="Lyra checked the hidden key.")
+        ctx = tl.retrieve_context(3, RetrievalQuery(text="Lyra checked the hidden key."))
         assert ctx.entities[0].state["mood"] == "determined"
         assert len(ctx.episodes) == 1
         assert ctx.episodes[0].episode_id == "ep_vault"

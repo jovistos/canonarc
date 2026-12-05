@@ -1,25 +1,18 @@
 from __future__ import annotations
 
-from canonarc import (
-    CanonArcEngine,
-    ConversationalPreset,
-    EntityDelta,
-    EpisodeGap,
-    EpisodeRecord,
-    EpistemicUpdate,
-    StepDelta,
-)
+from canonarc import EpisodeRecord, EpistemicUpdate, POVSpec, StepDelta, Timeline, World, WorldPolicy
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EntityDelta, EpisodeGap
+from canonarc.presets import ConversationalAdapter
 
 
-def _seed_dialogue_engine(*, preset: ConversationalPreset | None = None) -> CanonArcEngine:
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=preset or ConversationalPreset(),
-        epistemic_default="closed",
-    )
-    engine.commit_step(
+def _seed_dialogue_timeline(*, preset: ConversationalAdapter | None = None) -> Timeline:
+    _ = preset
+    world = World(":memory:", policy=WorldPolicy(epistemic_default="closed"))
+    tl = world.timeline("main")
+    tl.commit_step(
         1,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(entity_id="alice", canonical_name="Alice", kind="character", state={"location_id": "room"}),
                 EntityDelta(entity_id="bob", canonical_name="Bob", kind="character", state={"location_id": "room"}),
@@ -28,7 +21,7 @@ def _seed_dialogue_engine(*, preset: ConversationalPreset | None = None) -> Cano
             ]
         ),
     )
-    return engine
+    return tl
 
 
 # ---------------------------------------------------------------------------
@@ -37,10 +30,10 @@ def _seed_dialogue_engine(*, preset: ConversationalPreset | None = None) -> Cano
 
 
 def test_epistemic_gaps_opt_in_default_is_empty() -> None:
-    engine = _seed_dialogue_engine()
-    engine.commit_step(
+    tl = _seed_dialogue_timeline()
+    tl.commit_step(
         2,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_2",
@@ -55,24 +48,26 @@ def test_epistemic_gaps_opt_in_default_is_empty() -> None:
         ),
     )
 
-    ctx_default = engine.retrieve_context(3, pov_entity_ids=["charlie"], top_k_episodes=10)
-    assert ctx_default.episode_gaps == []
-    assert ctx_default.pov_entity_ids == ["charlie"]
-    assert ctx_default.pov_chain == []
+    ctx_default = tl.retrieve_context(
+        3, RetrievalQuery(pov=POVSpec.single("charlie"), top_k_episodes=10)
+    )
+    assert ctx_default.view.episode_gaps == []
+    assert ctx_default.view.pov_entity_ids == ["charlie"]
+    assert ctx_default.view.pov_chain == []
 
-    rendered = engine.preset.format_prompt_context(ctx_default)
+    rendered = ConversationalAdapter().render(ctx_default)
     assert "absent/unobserved" not in rendered
     assert "7742" not in rendered
 
 
 def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
-    engine = _seed_dialogue_engine()
+    tl = _seed_dialogue_timeline()
 
     # Turns 2-4: Alice & Bob talk while Charlie is away (3 unobserved turns).
     for s in (2, 3, 4):
-        engine.commit_step(
+        tl.commit_step(
             s,
-            StepDelta(
+            delta=StepDelta(
                 episodes=[
                     EpisodeRecord(
                         episode_id=f"ep_{s}",
@@ -88,9 +83,9 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
         )
 
     # Turn 5: Charlie arrives and witnesses turn 5.
-    engine.commit_step(
+    tl.commit_step(
         5,
-        StepDelta(
+        delta=StepDelta(
             entities=[EntityDelta(entity_id="charlie", state={"location_id": "room"})],
             episodes=[
                 EpisodeRecord(
@@ -107,9 +102,9 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
     )
 
     # Turn 6: Charlie steps out for 1 turn.
-    engine.commit_step(
+    tl.commit_step(
         6,
-        StepDelta(
+        delta=StepDelta(
             entities=[EntityDelta(entity_id="charlie", state={"location_id": "away"})],
             episodes=[
                 EpisodeRecord(
@@ -126,9 +121,9 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
     )
 
     # Turn 7: Charlie returns and hears turn 7.
-    engine.commit_step(
+    tl.commit_step(
         7,
-        StepDelta(
+        delta=StepDelta(
             entities=[EntityDelta(entity_id="charlie", state={"location_id": "room"})],
             episodes=[
                 EpisodeRecord(
@@ -144,19 +139,20 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
         ),
     )
 
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         8,
-        pov_entity_ids=["charlie"],
-        top_k_episodes=10,
-        include_epistemic_gaps=True,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
-    assert ctx.episode_gaps == [
+    assert ctx.view.episode_gaps == [
         EpisodeGap(start_step=2, end_step=4, count=3),
         EpisodeGap(start_step=6, end_step=6, count=1),
     ]
     assert [ep.episode_id for ep in sorted(ctx.episodes, key=lambda e: e.step)] == ["ep_5", "ep_7"]
 
-    rendered = engine.preset.format_prompt_context(ctx)
+    rendered = ConversationalAdapter().render(ctx)
     # Chronological interleaving check
     idx_gap1 = rendered.index("[Turns 2\u20134: 3 turns occurred while absent/unobserved]")
     idx_ep5 = rendered.index("[Turn 5 |")
@@ -174,11 +170,11 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
 
 
 def test_epistemic_gaps_total_absence_still_renders_history_section() -> None:
-    engine = _seed_dialogue_engine()
+    tl = _seed_dialogue_timeline()
     for s in (2, 3):
-        engine.commit_step(
+        tl.commit_step(
             s,
-            StepDelta(
+            delta=StepDelta(
                 episodes=[
                     EpisodeRecord(
                         episode_id=f"ep_{s}",
@@ -192,29 +188,29 @@ def test_epistemic_gaps_total_absence_still_renders_history_section() -> None:
             ),
         )
 
-    session = engine.session("main")
-    ctx = session.retrieve_context(
+    ctx = tl.retrieve_context(
         4,
-        pov_entity_ids=["charlie"],
-        top_k_episodes=10,
-        include_epistemic_gaps=True,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
     assert ctx.episodes == []
-    assert ctx.episode_gaps == [EpisodeGap(start_step=2, end_step=3, count=2)]
+    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=3, count=2)]
 
-    rendered = engine.preset.format_prompt_context(ctx)
+    rendered = ConversationalAdapter().render(ctx)
     assert "#### Conversation History:" in rendered
     assert "[Turns 2\u20133: 2 turns occurred while absent/unobserved]" in rendered
     assert "Private turn" not in rendered
 
 
 def test_epistemic_gaps_not_falsely_triggered_by_top_k_truncation() -> None:
-    engine = _seed_dialogue_engine()
+    tl = _seed_dialogue_timeline()
     # Alice witnesses all 12 turns (steps 2..13).
     for s in range(2, 14):
-        engine.commit_step(
+        tl.commit_step(
             s,
-            StepDelta(
+            delta=StepDelta(
                 episodes=[
                     EpisodeRecord(
                         episode_id=f"ep_{s}",
@@ -230,23 +226,24 @@ def test_epistemic_gaps_not_falsely_triggered_by_top_k_truncation() -> None:
         )
 
     # Retrieve only top 3 episodes for Alice, with gaps enabled.
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         14,
-        pov_entity_ids=["alice"],
-        top_k_episodes=3,
-        include_epistemic_gaps=True,
+        RetrievalQuery(
+            pov=POVSpec.single("alice", include_epistemic_gaps=True),
+            top_k_episodes=3,
+        ),
     )
     assert len(ctx.episodes) == 3
     # Key invariant: truncated episodes MUST NOT be labeled as epistemic absences.
-    assert ctx.episode_gaps == []
+    assert ctx.view.episode_gaps == []
 
 
 def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
-    preset = ConversationalPreset(order_episodes_by="score")
-    engine = _seed_dialogue_engine(preset=preset)
-    engine.commit_step(
+    preset = ConversationalAdapter(order_episodes_by="score")
+    tl = _seed_dialogue_timeline(preset=preset)
+    tl.commit_step(
         2,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_2",
@@ -259,18 +256,20 @@ def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
             ]
         ),
     )
-    ctx = engine.retrieve_context(3, pov_entity_ids=["charlie"], include_epistemic_gaps=True)
-    assert ctx.episode_gaps == [EpisodeGap(start_step=2, end_step=2, count=1)]
-    rendered = preset.format_prompt_context(ctx)
+    ctx = tl.retrieve_context(
+        3, RetrievalQuery(pov=POVSpec.single("charlie", include_epistemic_gaps=True))
+    )
+    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=2, count=1)]
+    rendered = preset.render(ctx)
     assert "absent/unobserved" not in rendered
 
 
 def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None:
     """Gap banners cross-reference partial/full/mixed recaps, upgrade partial->full, and survive top_k truncation."""
-    from canonarc import GapRecapRef
+    from canonarc.models import GapRecapRef
 
-    preset = ConversationalPreset(order_episodes_by="step")
-    engine = _seed_dialogue_engine(preset=preset)
+    preset = ConversationalAdapter(order_episodes_by="step")
+    tl = _seed_dialogue_timeline(preset=preset)
 
     # Charlie misses Turns 2, 3, 4.
     for s, summary in [
@@ -278,9 +277,9 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
         (3, "Bob revokes Dave's admin key."),
         (4, "Alice and Bob agree not to announce yet."),
     ]:
-        engine.commit_step(
+        tl.commit_step(
             s,
-            StepDelta(
+            delta=StepDelta(
                 episodes=[
                     EpisodeRecord(
                         episode_id=f"ep_{s}",
@@ -296,9 +295,9 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
         )
 
     # Turn 5: Charlie arrives and gets a PARTIAL recap of ep_2.
-    engine.commit_step(
+    tl.commit_step(
         5,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_5",
@@ -325,10 +324,14 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
         ),
     )
 
-    ctx_partial = engine.retrieve_context(
-        6, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    ctx_partial = tl.retrieve_context(
+        6,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
-    assert ctx_partial.episode_gaps == [
+    assert ctx_partial.view.episode_gaps == [
         EpisodeGap(
             start_step=2,
             end_step=4,
@@ -344,7 +347,7 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
             ],
         )
     ]
-    rendered_partial = preset.format_prompt_context(ctx_partial)
+    rendered_partial = preset.render(ctx_partial)
     assert (
         "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 1 of 3 partially reported at Turn 5]"
         in rendered_partial
@@ -352,17 +355,21 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
     assert "[Turn 2 | partially reported at Turn 5 (secondhand)] Migration is set to Friday." in rendered_partial
 
     # Truncation resilience: top_k_episodes=1 drops ep_2 from ctx.episodes, but gap still cross-references it.
-    ctx_trunc = engine.retrieve_context(
-        6, pov_entity_ids=["charlie"], top_k_episodes=1, include_epistemic_gaps=True
+    ctx_trunc = tl.retrieve_context(
+        6,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=1,
+        ),
     )
-    assert len(ctx_trunc.episode_gaps) == 1
-    assert len(ctx_trunc.episode_gaps[0].reported_episodes) == 1
-    assert ctx_trunc.episode_gaps[0].reported_episodes[0].completeness == "partial"
+    assert len(ctx_trunc.view.episode_gaps) == 1
+    assert len(ctx_trunc.view.episode_gaps[0].reported_episodes) == 1
+    assert ctx_trunc.view.episode_gaps[0].reported_episodes[0].completeness == "partial"
 
     # Turn 6: Alice gives the FULL recap of ep_2 (upgrades partial -> full) AND a deceptive recap of ep_3.
-    engine.commit_step(
+    tl.commit_step(
         6,
-        StepDelta(
+        delta=StepDelta(
             epistemic_updates=[
                 EpistemicUpdate(
                     scope="chain",
@@ -391,11 +398,15 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
         ),
     )
 
-    ctx_upgraded = engine.retrieve_context(
-        7, pov_entity_ids=["charlie"], top_k_episodes=10, include_epistemic_gaps=True
+    ctx_upgraded = tl.retrieve_context(
+        7,
+        RetrievalQuery(
+            pov=POVSpec.single("charlie", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
-    assert ctx_upgraded.episode_provenance["ep_2"].recap_completeness == "full"
-    rendered_upgraded = preset.format_prompt_context(ctx_upgraded)
+    assert ctx_upgraded.view.episode_provenance["ep_2"].recap_completeness == "full"
+    rendered_upgraded = preset.render(ctx_upgraded)
     assert (
         "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 2 of 3 reported at Turn 6 (1 full, 1 partial)]"
         in rendered_upgraded
@@ -411,13 +422,13 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
 
 
 def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> None:
-    preset = ConversationalPreset(show_awareness=False, show_ignorant=False)
-    engine = _seed_dialogue_engine(preset=preset)
+    preset = ConversationalAdapter(show_awareness=False, show_ignorant=False)
+    tl = _seed_dialogue_timeline(preset=preset)
 
     # Step 2: Alice and Bob co-witness ep_shared (group common knowledge).
-    engine.commit_step(
+    tl.commit_step(
         2,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_shared",
@@ -434,9 +445,9 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
 
     # Step 3: Charlie alone does something (ep_private); then Alice is told that Bob knows about it
     # via a 2nd-order chain belief (scope="chain"), NOT group co-witnessing.
-    engine.commit_step(
+    tl.commit_step(
         3,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_private",
@@ -464,25 +475,26 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
         ),
     )
 
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         4,
-        pov_chain=["alice", "bob"],
-        top_k_episodes=10,
-        include_epistemic_gaps=True,
+        RetrievalQuery(
+            pov=POVSpec.nested("alice", "bob", include_epistemic_gaps=True),
+            top_k_episodes=10,
+        ),
     )
-    assert ctx.pov_chain == ["alice", "bob"]
-    assert ctx.pov_entity_ids == []
-    assert ctx.pov_mode == "all"
+    assert ctx.view.pov_chain == ["alice", "bob"]
+    assert ctx.view.pov_entity_ids == []
+    assert ctx.view.pov_mode == "all"
     assert ctx.entity_names["alice"] == "Alice"
     assert ctx.entity_names["bob"] == "Bob"
 
     returned_ids = {ep.episode_id for ep in ctx.episodes}
     assert returned_ids == {"ep_shared", "ep_private"}
     # Only ep_shared is group/public common knowledge; ep_private is scope="chain" testimony.
-    assert ctx.common_knowledge_episode_ids == ["ep_shared"]
+    assert ctx.view.common_knowledge_episode_ids == ["ep_shared"]
     assert ctx.to_summary().counts["common_knowledge_episodes"] == 1
 
-    rendered = preset.format_prompt_context(ctx)
+    rendered = preset.render(ctx)
     assert "Perspective: What Alice knows about Bob's knowledge" in rendered
     assert "Co-presence: Alice and Bob were co-present and directly heard the turns marked `co-present` together." in rendered
     assert "witnessed by:" not in rendered  # show_awareness=False still respected
@@ -496,12 +508,12 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
 
 
 def test_nested_pov_all_co_present_header_and_third_order_chain() -> None:
-    preset = ConversationalPreset(show_awareness=False)
-    engine = _seed_dialogue_engine(preset=preset)
+    preset = ConversationalAdapter(show_awareness=False)
+    tl = _seed_dialogue_timeline(preset=preset)
 
-    engine.commit_step(
+    tl.commit_step(
         2,
-        StepDelta(
+        delta=StepDelta(
             episodes=[
                 EpisodeRecord(
                     episode_id="ep_all",
@@ -516,10 +528,16 @@ def test_nested_pov_all_co_present_header_and_third_order_chain() -> None:
         ),
     )
 
-    ctx = engine.retrieve_context(3, pov_chain=["alice", "bob", "charlie"], top_k_episodes=10)
-    assert ctx.pov_chain == ["alice", "bob", "charlie"]
-    assert ctx.common_knowledge_episode_ids == ["ep_all"]
+    ctx = tl.retrieve_context(
+        3,
+        RetrievalQuery(
+            pov=POVSpec.nested("alice", "bob", "charlie"),
+            top_k_episodes=10,
+        ),
+    )
+    assert ctx.view.pov_chain == ["alice", "bob", "charlie"]
+    assert ctx.view.common_knowledge_episode_ids == ["ep_all"]
 
-    rendered = preset.format_prompt_context(ctx)
+    rendered = preset.render(ctx)
     assert "Perspective: What Alice knows about what Bob knows about Charlie's knowledge" in rendered
     assert "Co-presence: Alice, Bob, and Charlie were co-present and directly heard the turns below together." in rendered

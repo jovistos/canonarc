@@ -6,24 +6,17 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from canonarc import (
-    AliasRecord,
-    CanonArcEngine,
-    DialogueCandidate,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    InteractiveFictionPreset,
-    StepDelta,
-    VoiceExemplar,
-)
+from canonarc import AliasRecord, EntityRecord, EpisodeRecord, POVSpec, StepDelta, Timeline, VoiceExemplar, World
+from canonarc.engine import RetrievalQuery
 from canonarc.extractors import (
     CallableExtractor,
     DeltaExtractor,
     OpenAICompatibleExtractor,
     _strip_json_fences,
 )
+from canonarc.models import DialogueCandidate, EdgeDelta, EntityDelta
+from canonarc.presets import InteractiveFictionAdapter, interactive_fiction_config
+from canonarc.workflows import StepRunner
 from synthetic_epistemics import (
     EpisodeInform,
     SeedAlias,
@@ -858,16 +851,16 @@ class DeterministicStoryCompiler:
 
 
 class BlueprintOracleExtractor:
-    """Mode 1A Extractor: Returns the ground-truth StepDelta for each chunk via StepTransaction.extract_and_commit()."""
+    """Mode 1A Extractor: Returns the ground-truth StepDelta for each chunk via extract_and_commit(tl, StepTransaction,)."""
 
     def __init__(self, chunks: Sequence[SyntheticChunkSpec]) -> None:
         self._by_text: dict[str, StepDelta] = {c.text.strip(): c.oracle_delta for c in chunks}
         self.call_count: int = 0
         self.last_prompt: str = ""
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         self.call_count += 1
-        self.last_prompt = prompt
+        self.last_prompt = user_prompt
         delta = self._by_text.get(scene_text.strip())
         if delta is None:
             return StepDelta()
@@ -882,7 +875,7 @@ class HeuristicNarrativeExtractor:
     def __init__(self) -> None:
         self.call_count: int = 0
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         self.call_count += 1
         text_lower = scene_text.lower()
         entities: list[EntityDelta] = []
@@ -1106,7 +1099,7 @@ class LLMStoryClosedLoopHarness:
     """Mode 2 Harness:
     1. Builds a structured LLM prompt from SynthStoryParams to generate a multi-chunk short story.
     2. Slices or parses the LLM story into small chunks (1-3 sentences each).
-    3. Runs StepTransaction.extract_and_commit() using CallableExtractor / OpenAICompatibleExtractor
+    3. Runs extract_and_commit(tl, StepTransaction,) using CallableExtractor / OpenAICompatibleExtractor
        (including Markdown fence stripping, schema validation retry, and entity name normalization).
     """
 
@@ -1327,19 +1320,14 @@ class SyntheticStoryE2ERunner:
         self,
         params: SynthStoryParams,
         *,
-        engine: CanonArcEngine | None = None,
+        world: World | None = None,
     ) -> None:
         self.params = params
-        self.engine = engine or CanonArcEngine(
-            ":memory:",
-            preset=InteractiveFictionPreset(include_background_edges=True),
-        )
         self.gate_rejections: list[tuple[str, str, str]] = []
 
-        class _GateAuditHook:
-            def __init__(self, outer: SyntheticStoryE2ERunner) -> None:
-                self.outer = outer
+        gate_rejections = self.gate_rejections
 
+        class _GateAuditHook:
             def on_before_commit(self, *args: Any) -> None:
                 pass
 
@@ -1355,14 +1343,17 @@ class SyntheticStoryE2ERunner:
             def on_gate_rejected(
                 self, stage: Literal["gate1", "gate2"], text: str, reason: str, metadata: dict[str, Any]
             ) -> None:
-                self.outer.gate_rejections.append((stage, text, reason))
+                gate_rejections.append((stage, text, reason))
 
-        self.engine.add_hook(_GateAuditHook(self))
+        hook = _GateAuditHook()
+        base_world = world or World(":memory:", policy=interactive_fiction_config())
+        self.world = base_world.with_plugins(hooks=(*base_world.plugins.hooks, hook))
+        self.timeline: Timeline = self.world.timeline("main")
 
     def seed_world(self) -> None:
         """Seeds Step 0 entities, locations, artifacts, aliases, and initial edges from SynthStoryParams."""
         for loc in self.params.locations:
-            self.engine.register_entity(
+            self.timeline.entities.register(
                 EntityRecord(
                     entity_id=loc.entity_id,
                     kind="location",
@@ -1373,7 +1364,7 @@ class SyntheticStoryE2ERunner:
             )
 
         for art in self.params.artifacts:
-            self.engine.register_entity(
+            self.timeline.entities.register(
                 EntityRecord(
                     entity_id=art.entity_id,
                     kind="artifact",
@@ -1384,7 +1375,7 @@ class SyntheticStoryE2ERunner:
             )
 
         for char in self.params.characters:
-            self.engine.register_entity(
+            self.timeline.entities.register(
                 EntityRecord(
                     entity_id=char.entity_id,
                     kind="character",
@@ -1396,9 +1387,9 @@ class SyntheticStoryE2ERunner:
                 aliases=char.aliases,
                 step=0,
             )
-            seed_alias_beliefs(self.engine, char.aliases, step=0)
+            seed_alias_beliefs(self.timeline.epistemics, char.aliases, step=0)
 
-        self.engine.commit_step(
+        self.timeline.commit_step(
             step=0,
             delta=StepDelta(
                 edges=[
@@ -1422,7 +1413,6 @@ class SyntheticStoryE2ERunner:
         use_sliding_window: bool = False,
     ) -> E2ERunReport:
         self.seed_world()
-        self.engine.extractor = extractor
 
         word_counts = [len(re.findall(r"\w+", c.text)) for c in chunks]
         report = E2ERunReport(
@@ -1446,7 +1436,7 @@ class SyntheticStoryE2ERunner:
             )
 
             # 1. Extract dialogue candidates deterministically (Tier 5 Gate 1)
-            candidates: list[DialogueCandidate] = self.engine.extract_dialogue_candidates(
+            candidates: list[DialogueCandidate] = self.timeline.voice.extract_candidates(
                 chunk.text,
                 step=chunk.step - 1,
                 prev_text=prev_text,
@@ -1472,19 +1462,28 @@ class SyntheticStoryE2ERunner:
                     )
 
             # 2. Execute transactional step (retrieve point-in-time context -> extract & commit)
-            with self.engine.step_transaction(
+            runner = StepRunner(
+                self.timeline,
+                adapter=InteractiveFictionAdapter(include_background_edges=True),
+                extractor=extractor,
+            )
+            with self.timeline.step(
                 step=chunk.step,
-                text=chunk.text,
-                prev_text=prev_text,
-                next_text=next_text,
-                location_id=chunk.location_id,
+                query=RetrievalQuery(
+                    text=chunk.text,
+                    prev_text=prev_text,
+                    location_id=chunk.location_id,
+                ),
                 rerun_clean=True,
             ) as tx:
-                tx.extract_and_commit(
+                outcome = runner.extract_delta(
+                    tx.context,
                     chunk.text,
-                    extractor=extractor,
-                    exemplars=exemplars_to_stage,
+                    prev_text=prev_text,
+                    next_text=next_text,
                 )
+                tx.stage_delta(outcome.normalized_delta)
+                tx.stage_exemplars(exemplars_to_stage)
 
             gate2_rejected_now = sum(
                 1 for stage, _, _ in self.gate_rejections[before_rejections:] if stage == "gate2"
@@ -1527,11 +1526,13 @@ class SyntheticStoryE2ERunner:
 
         # B. Verify Room Occupancy via location_id co-presence
         for room_id, expected_occupants in chunk.expected_room_occupants.items():
-            room_ctx = self.engine.retrieve_context(
+            room_ctx = self.timeline.retrieve_context(
                 step=step,
-                location_id=room_id,
-                inclusive=True,
-                fallback_on_empty_mentions="none",
+                query=RetrievalQuery(
+                    location_id=room_id,
+                    inclusive=True,
+                    fallback_on_empty_mentions="none",
+                ),
             )
             actual_chars_in_room = {
                 e.entity_id for e in room_ctx.entities if e.kind == "character"
@@ -1544,7 +1545,7 @@ class SyntheticStoryE2ERunner:
         # C. Verify Character Moods against SynthParams
         all_entities = {
             e.entity_id: e
-            for e in self.engine.store.get_all_active_entities(self.engine.active_timeline, step)
+            for e in self.world.store.graph.get_all_entities(self.timeline.timeline_id, step)
         }
         for cid, exp_mood in chunk.expected_moods.items():
             actual_mood = all_entities[cid].state.get("mood")
@@ -1556,17 +1557,21 @@ class SyntheticStoryE2ERunner:
         # D. Step-specific deep Tier 1-6 checks
         if step == 2:
             # Disguise check: Marcus is fooled by "the hooded courier", Elena pierces it!
-            ctx_marcus = self.engine.retrieve_context(
+            ctx_marcus = self.timeline.retrieve_context(
                 step=2,
-                text="The hooded courier waited near the table.",
-                pov_entity_ids=["char_marcus"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="The hooded courier waited near the table.",
+                    pov=POVSpec.single("char_marcus"),
+                    inclusive=True,
+                ),
             )
-            ctx_elena = self.engine.retrieve_context(
+            ctx_elena = self.timeline.retrieve_context(
                 step=2,
-                text="The hooded courier waited near the table.",
-                pov_entity_ids=["char_elena"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="The hooded courier waited near the table.",
+                    pov=POVSpec.single("char_elena"),
+                    inclusive=True,
+                ),
             )
             marcus_seen_ids = {e.entity_id for e in ctx_marcus.entities}
             elena_seen_ids = {e.entity_id for e in ctx_elena.entities}
@@ -1581,11 +1586,13 @@ class SyntheticStoryE2ERunner:
 
         elif step == 4:
             # Marcus was on the balcony during Step 4 -> Marcus MUST NOT see ep_step4_seal_accusation!
-            ctx_marcus_ep = self.engine.retrieve_context(
+            ctx_marcus_ep = self.timeline.retrieve_context(
                 step=4,
-                text="Elena and Julian argued about the Obsidian Signet.",
-                pov_entity_ids=["char_marcus"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="Elena and Julian argued about the Obsidian Signet.",
+                    pov=POVSpec.single("char_marcus"),
+                    inclusive=True,
+                ),
             )
             marcus_ep_ids = {ep.episode_id for ep in ctx_marcus_ep.episodes}
             _check(
@@ -1593,11 +1600,13 @@ class SyntheticStoryE2ERunner:
                 "Step 4: Absent character Marcus leaked secret episode ep_step4_seal_accusation!",
             )
             # Voice Bank register shift check: Elena -> Julian is now 'ti' / 'furious'
-            ctx_elena_voice = self.engine.retrieve_context(
+            ctx_elena_voice = self.timeline.retrieve_context(
                 step=4,
-                text="Elena addressed Julian in the chamber.",
-                mentions=["Elena", "Julian"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="Elena addressed Julian in the chamber.",
+                    mentions=("Elena", "Julian"),
+                    inclusive=True,
+                ),
             )
             elena_ex = [ex for ex in ctx_elena_voice.voice_exemplars if ex.speaker_id == "char_elena"]
             _check(
@@ -1614,11 +1623,13 @@ class SyntheticStoryE2ERunner:
 
         elif step == 8:
             # Disguise unmasking check: Julian now pierces "the hooded courier", Marcus still does not!
-            ctx_julian = self.engine.retrieve_context(
+            ctx_julian = self.timeline.retrieve_context(
                 step=8,
-                text="The hooded courier spoke in the Archive Vault.",
-                pov_entity_ids=["char_julian"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="The hooded courier spoke in the Archive Vault.",
+                    pov=POVSpec.single("char_julian"),
+                    inclusive=True,
+                ),
             )
             _check(
                 any(e.entity_id == "char_lyra" and e.disguised_as == "Courier" for e in ctx_julian.entities),
@@ -1627,11 +1638,13 @@ class SyntheticStoryE2ERunner:
 
         elif step == 9:
             # Deceived POV check: Marcus believes northern raiders stole the signet!
-            ctx_marcus_deceived = self.engine.retrieve_context(
+            ctx_marcus_deceived = self.timeline.retrieve_context(
                 step=9,
-                text="Northern raiders broke into the annex and stole the Obsidian Signet.",
-                pov_entity_ids=["char_marcus"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="Northern raiders broke into the annex and stole the Obsidian Signet.",
+                    pov=POVSpec.single("char_marcus"),
+                    inclusive=True,
+                ),
             )
             ep4_for_marcus = next(
                 (ep for ep in ctx_marcus_deceived.episodes if ep.episode_id == "ep_step4_seal_accusation"),
@@ -1644,11 +1657,13 @@ class SyntheticStoryE2ERunner:
 
         elif step == 10:
             # Truth told check: Marcus now sees the true summary of ep_step4_seal_accusation
-            ctx_marcus_truth = self.engine.retrieve_context(
+            ctx_marcus_truth = self.timeline.retrieve_context(
                 step=10,
-                text="Elena accused Julian of stealing the Obsidian Signet.",
-                pov_entity_ids=["char_marcus"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="Elena accused Julian of stealing the Obsidian Signet.",
+                    pov=POVSpec.single("char_marcus"),
+                    inclusive=True,
+                ),
             )
             ep4_truth = next(
                 (ep for ep in ctx_marcus_truth.episodes if ep.episode_id == "ep_step4_seal_accusation"),
@@ -1659,11 +1674,13 @@ class SyntheticStoryE2ERunner:
                 "Step 10: Marcus should see ground-truth episode summary after being informed ('told').",
             )
             # Forgotten check: Julian no longer recalls ep_step7_siege_memory
-            ctx_julian_mem = self.engine.retrieve_context(
+            ctx_julian_mem = self.timeline.retrieve_context(
                 step=10,
-                text="Ten years ago during the winter siege treaty signing.",
-                pov_entity_ids=["char_julian"],
-                inclusive=True,
+                query=RetrievalQuery(
+                    text="Ten years ago during the winter siege treaty signing.",
+                    pov=POVSpec.single("char_julian"),
+                    inclusive=True,
+                ),
             )
             _check(
                 all(ep.episode_id != "ep_step7_siege_memory" for ep in ctx_julian_mem.episodes),
@@ -1681,26 +1698,28 @@ class SyntheticStoryE2ERunner:
         prev_text: str = "",
     ) -> None:
         step = chunk.step
-        tl = self.engine.active_timeline
+        tl = self.timeline.timeline_id
 
         for tag in chunk.boundary_tags:
             if tag == "implicit_room_witness_unmentioned_in_text":
                 # In Chunk 4, Lyra is in loc_council, but her name/alias is not in Chunk 4's text.
                 # If we query retrieve_context WITH location_id="loc_council", is she present?
                 # And if we query WITHOUT location_id (text-only), is she present?
-                ctx_with_loc = self.engine.retrieve_context(
-                    step=step, text=chunk.text, location_id="loc_council", inclusive=True
+                ctx_with_loc = self.timeline.retrieve_context(
+                    step=step,
+                    query=RetrievalQuery(text=chunk.text, location_id="loc_council", inclusive=True),
                 )
-                ctx_text_only = self.engine.retrieve_context(
-                    step=step, text=chunk.text, inclusive=True
+                ctx_text_only = self.timeline.retrieve_context(
+                    step=step,
+                    query=RetrievalQuery(text=chunk.text, inclusive=True),
                 )
                 in_with_loc = any(e.entity_id == "char_lyra" for e in ctx_with_loc.entities)
                 in_text_only = any(e.entity_id == "char_lyra" for e in ctx_text_only.entities)
-                ep4_list = self.engine.query_episodes(cutoff_step=step)
+                ep4_list = self.timeline.episodes.query(cutoff_step=step)
                 ep4 = next((e for e in ep4_list if e.episode_id == "ep_step4_seal_accusation"), None)
                 lyra_beliefs = {
                     b.target_key
-                    for b in self.engine.resolve_pov(["char_lyra"], at_step=step)
+                    for b in self.timeline.epistemics.resolve_pov(["char_lyra"], at_step=step)
                     if b.target_type == "episode"
                 }
                 lyra_witnessed = bool(ep4 and "ep_step4_seal_accusation" in lyra_beliefs)
@@ -1723,12 +1742,14 @@ class SyntheticStoryE2ERunner:
 
             elif tag == "cross_chunk_pronoun_coreference":
                 # Chunk 5 uses only "she", "her", "he", "his" with no character names.
-                ctx_pronoun = self.engine.retrieve_context(
+                ctx_pronoun = self.timeline.retrieve_context(
                     step=step,
-                    text=chunk.text,
-                    prev_text=prev_text,
-                    inclusive=True,
-                    fallback_on_empty_mentions="none",
+                    query=RetrievalQuery(
+                        text=chunk.text,
+                        prev_text=prev_text,
+                        inclusive=True,
+                        fallback_on_empty_mentions="none",
+                    ),
                 )
                 resolved_ids = {m.entity_id for m in ctx_pronoun.resolved_mentions}
                 report.boundary_diagnostics.append(
@@ -1751,7 +1772,7 @@ class SyntheticStoryE2ERunner:
                 # Chunk 5 re-emits mood='furious' because she is still angry in the next small chunk.
                 elena_ent = next(
                     e
-                    for e in self.engine.store.get_all_active_entities(tl, step)
+                    for e in self.world.store.graph.get_all_entities(tl, step)
                     if e.entity_id == "char_elena"
                 )
                 prior_mood = (elena_ent.prior_state or {}).get("mood")
@@ -1773,7 +1794,7 @@ class SyntheticStoryE2ERunner:
 
             elif tag == "exclusive_inventory_transfer":
                 # In Chunk 6, Julian hands item_signet to Lyra without explicit remove=True on Julian's edge.
-                active_edges = self.engine.store.get_all_active_edges(tl, step)
+                active_edges = self.world.store.graph.get_all_edges(tl, step)
                 holders = [
                     e.source_id
                     for e in active_edges
@@ -1798,7 +1819,7 @@ class SyntheticStoryE2ERunner:
                 # In Chunk 9, Elena says a sarcastic polite line while her true mood is 'furious'.
                 elena_ent = next(
                     e
-                    for e in self.engine.store.get_all_active_entities(tl, step)
+                    for e in self.world.store.graph.get_all_entities(tl, step)
                     if e.entity_id == "char_elena"
                 )
                 report.boundary_diagnostics.append(
@@ -1818,10 +1839,9 @@ class SyntheticStoryE2ERunner:
         _check: Callable[[bool, str], None],
     ) -> None:
         # 1. Consolidate low-salience Act 1 episodes (< step 4, salience <= 4.0)
-        consolidated = self.engine.consolidate_episodes(
+        consolidated = self.timeline.episodes.consolidate(
             step=11,
             before_step=4,
-            max_salience=4.0,
             summary="Act 1 Opening: Elena briefed Marcus, the courier delivered dispatches, and Marcus stepped out.",
             chapter_id="ch_1",
         )
@@ -1831,11 +1851,11 @@ class SyntheticStoryE2ERunner:
         )
 
         # 2. Branch at Step 8 into an alternate timeline ("julian_confesses_route")
-        branch_session = self.engine.session("main").branch(
+        branch_tl = self.timeline.branch(
             at_step=8,
             name="julian_confesses_route",
         )
-        branch_session.commit_step(
+        branch_tl.commit_step(
             step=9,
             delta=StepDelta(
                 entities=[
@@ -1847,16 +1867,19 @@ class SyntheticStoryE2ERunner:
                 ]
             ),
         )
-        diff = self.engine.diff_timelines("main", "julian_confesses_route", at_step=10)
-        changed_keys = {item["subject_key"] for item in diff.get("changed", [])}
+        diff = self.world.diff_timelines("main", "julian_confesses_route", at_step=10)
+        changed_keys = {item.subject_key for item in diff.changed}
         _check(
             "char_julian" in changed_keys,
             f"Timeline diff at step 10 should show char_julian diverging, got {changed_keys}.",
         )
 
         # 3. Rollback the branch to Step 8 and verify clean state restoration
-        branch_session.rollback_to(8)
-        ctx_branch_rb = branch_session.retrieve_context(step=8, mentions=["Julian"], inclusive=True)
+        branch_tl.rollback_to(8)
+        ctx_branch_rb = branch_tl.retrieve_context(
+            step=8,
+            query=RetrievalQuery(mentions=("Julian",), inclusive=True),
+        )
         _check(
             ctx_branch_rb.entities[0].state.get("mood") == "shocked",
             "Rollback of 'julian_confesses_route' to step 8 should restore Julian's mood to 'shocked'.",

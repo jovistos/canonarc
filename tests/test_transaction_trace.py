@@ -7,28 +7,28 @@ import pytest
 
 from canonarc import (
     AliasRecord,
-    CachedDeltaExtractor,
-    CallableExtractor,
-    CallableVoiceQualityScorer,
-    CanonArcEngine,
-    DraftAuditTrace,
-    EdgeDelta,
-    EntityDelta,
     EntityRecord,
     EpisodeRecord,
-    LLMVoiceQualityScorer,
-    SchemaPolicy,
-    StageUsageSummary,
-    StepContextSummary,
     StepDelta,
-    StepTransactionTrace,
-    TokenUsage,
-    TransactionUsageSummary,
-    TranslationPreset,
     VoiceExemplar,
-    VoiceHarvestTrace,
-    VoiceScoreResult,
+    World,
+    WorldPlugins,
+    WorldPolicy,
 )
+from canonarc.audit import AuditService
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import CachedDeltaExtractor, CallableExtractor, TokenUsage
+from canonarc.models import (
+    EdgeDelta,
+    EntityDelta,
+    StepContextSummary,
+)
+from canonarc.presets import translation_config
+from canonarc.voice import CallableVoiceQualityScorer, VoiceScoreResult
+from canonarc.workflows import DraftAuditTrace, StepTrace
+from canonarc.workflows.traces import StageUsageSummary, TransactionUsageSummary, VoiceHarvestTrace
+from canonarc.workflows.voice import LLMVoiceQualityScorer
+from compat import extract_and_commit, harvest_voice, to_trace_dict, trace
 
 
 class _StubVoiceJsonClient:
@@ -62,8 +62,9 @@ class _StubVoiceJsonClient:
 
 def test_step_context_to_summary_and_alias_provenance() -> None:
     """StepContext.to_summary() captures compact IDs, counts, and alias_kind/lang provenance."""
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_arthur",
                 canonical_name="Arthur",
@@ -75,11 +76,11 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
             ],
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_merlin", canonical_name="Merlin"),
             step=0,
         )
-        engine.commit_step(
+        tl.commit_step(
             step=1,
             delta=StepDelta(
                 edges=[
@@ -111,7 +112,7 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
             ],
         )
 
-        ctx = engine.retrieve_context(2, text="Arture spoke with Merlin.", lang="sr")
+        ctx = tl.retrieve_context(2, RetrievalQuery(text="Arture spoke with Merlin.", lang="sr"))
         summary = ctx.to_summary()
 
         assert isinstance(summary, StepContextSummary)
@@ -130,7 +131,7 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
             "background_edges": len(ctx.background_edges),
             "episodes": len(ctx.episodes),
             "voice_exemplars": len(ctx.voice_exemplars),
-            "episode_awareness": len(ctx.episode_awareness),
+            "episode_awareness": len(ctx.view.episode_awareness),
         }
 
         arthur_mentions = [m for m in summary.resolved_mentions if m.entity_id == "char_arthur"]
@@ -166,13 +167,10 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
         )
     )
 
-    with CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        extractor=extractor,
-        voice_scorer=scorer,
-    ) as engine:
-        engine.register_entity(
+    with World(":memory:", policy=translation_config(), plugins=WorldPlugins(voice_scorer=scorer)) as world:
+        tl = world.timeline("main")
+        audit = AuditService(tl)
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_arthur",
                 canonical_name="Arthur",
@@ -180,7 +178,7 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
             ),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_merlin",
                 canonical_name="Merlin",
@@ -190,98 +188,119 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
         )
 
         source_text = 'Arthur looked at Merlin. "We ride at dawn!" he said. "Okay." said someone.'
-        with engine.step_transaction(
+        with tl.step(
             1,
-            text=source_text,
-            lang="sr",
+            RetrievalQuery(text=source_text, lang="sr"),
             content_hash="abc123",
             checkpoint_metadata={"chunk_id": "ch01_001"},
         ) as tx:
             # Draft 1 leaks English exonym "Arthur" instead of Serbian "Artur"
-            r1 = tx.audit_draft("Arthur pogleda Merlina.", label="initial")
+            r1 = audit.audit_draft(tx.context, "Arthur pogleda Merlina.", label="initial", source_text=tx.text)
             assert not r1.passed
+            tx.compat_audits = getattr(tx, "compat_audits", []) + [
+                DraftAuditTrace(
+                    attempt=1,
+                    label="initial",
+                    passed=r1.passed,
+                    error_count=r1.error_count,
+                    warning_count=r1.warning_count,
+                    info_count=r1.info_count,
+                    report=r1,
+                )
+            ]
 
             # Draft 2 fixes exonym
-            r2 = tx.audit_draft("Artur pogleda Merlina.", label="repair_1")
+            r2 = audit.audit_draft(tx.context, "Artur pogleda Merlina.", label="repair_1", source_text=tx.text)
             assert r2.passed
+            tx.compat_audits.append(
+                DraftAuditTrace(
+                    attempt=2,
+                    label="repair_1",
+                    passed=r2.passed,
+                    error_count=r2.error_count,
+                    warning_count=r2.warning_count,
+                    info_count=r2.info_count,
+                    report=r2,
+                )
+            )
 
-            tx.extract_and_commit(source_text)
-            tx.harvest_voice(
+            extract_and_commit(tl, tx, source_text, extractor=extractor)
+            harvest_voice(tl, tx,
                 'Arthur said, "We ride at dawn, Merlin, before the river mist lifts over the valley!" '
                 'Arthur muttered, "Very well, we shall leave the courtyard whenever the horses are ready." '
                 'A stranger whispered, "Watch the eastern gate carefully until the bells ring twice at midnight!"',
                 source_text=source_text,
             )
 
-            mid_trace = tx.trace()
+            mid_trace = trace(tx)
             assert mid_trace.status == "open"
             assert mid_trace.duration_ms is not None and mid_trace.duration_ms >= 0.0
             assert mid_trace.raw_delta is None  # omitted by default
 
         # Post-exit trace captures committed state & final IDs
-        trace = tx.trace()
-        assert isinstance(trace, StepTransactionTrace)
-        assert trace.status == "committed"
-        assert trace.step == 1
-        assert trace.timeline_id == "main"
-        assert trace.lang == "sr"
-        assert trace.content_hash == "abc123"
-        assert trace.checkpoint_metadata == {"chunk_id": "ch01_001"}
-        assert trace.error is None
-        assert trace.duration_ms is not None and trace.duration_ms >= 0.0
+        final_trace = trace(tx)
+        assert isinstance(final_trace, StepTrace)
+        assert final_trace.status == "committed"
+        assert final_trace.step == 1
+        assert final_trace.timeline_id == "main"
+        assert final_trace.lang == "sr"
+        assert final_trace.content_hash == "abc123"
+        assert final_trace.checkpoint_metadata == {"chunk_id": "ch01_001"}
+        assert final_trace.error is None
+        assert final_trace.duration_ms is not None and final_trace.duration_ms >= 0.0
 
         # Audits recorded in attempt order
-        assert len(trace.audit_reports) == 2
-        assert isinstance(trace.audit_reports[0], DraftAuditTrace)
-        assert trace.audit_reports[0].attempt == 1
-        assert trace.audit_reports[0].label == "initial"
-        assert trace.audit_reports[0].passed is False
-        assert trace.audit_reports[0].error_count >= 1
-        assert trace.audit_reports[1].attempt == 2
-        assert trace.audit_reports[1].label == "repair_1"
-        assert trace.audit_reports[1].passed is True
+        assert len(final_trace.audit_reports) == 2
+        assert isinstance(final_trace.audit_reports[0], DraftAuditTrace)
+        assert final_trace.audit_reports[0].attempt == 1
+        assert final_trace.audit_reports[0].label == "initial"
+        assert final_trace.audit_reports[0].passed is False
+        assert final_trace.audit_reports[0].error_count >= 1
+        assert final_trace.audit_reports[1].attempt == 2
+        assert final_trace.audit_reports[1].label == "repair_1"
+        assert final_trace.audit_reports[1].passed is True
 
         # Delta normalized and committed
-        assert trace.raw_delta is None
-        assert trace.staged_delta is not None
-        assert trace.staged_delta.entities[0].entity_id == "char_arthur"
-        assert trace.delta_counts == {
+        assert final_trace.raw_delta is None
+        assert final_trace.staged_delta is not None
+        assert final_trace.staged_delta.entities[0].entity_id == "char_arthur"
+        assert final_trace.delta_counts == {
             "entities": 1,
             "edges": 0,
             "episodes": 1,
             "epistemic_updates": 0,
         }
-        assert len(trace.committed_episode_ids) == 1
+        assert len(final_trace.committed_episode_ids) == 1
 
         # Opt-in raw_delta preserves pre-normalization entity_id
-        raw_trace = tx.trace(include_raw_delta=True)
+        raw_trace = trace(tx, include_raw_delta=True)
         assert raw_trace.raw_delta is not None
         assert raw_trace.raw_delta.entities[0].entity_id == "Arthur"
 
         # Voice harvesting counts & indexed IDs
-        assert isinstance(trace.voice_harvest, VoiceHarvestTrace)
-        assert trace.voice_harvest.candidates_extracted >= 2
-        assert trace.voice_harvest.gate1_rejected >= 1
-        assert trace.voice_harvest.gate2_rejected >= 1
-        assert trace.voice_harvest.staged_count == 1
-        assert trace.harvested_voice_count == 1
-        assert len(trace.indexed_exemplar_ids) == 1
-        assert trace.voice_harvest.staged_exemplar_ids == trace.indexed_exemplar_ids
+        assert isinstance(final_trace.voice_harvest, VoiceHarvestTrace)
+        assert final_trace.voice_harvest.candidates_extracted >= 2
+        assert final_trace.voice_harvest.gate1_rejected >= 1
+        assert final_trace.voice_harvest.gate2_rejected >= 1
+        assert final_trace.voice_harvest.staged_count == 1
+        assert final_trace.harvested_voice_count == 1
+        assert len(final_trace.indexed_exemplar_ids) == 1
+        assert final_trace.voice_harvest.staged_exemplar_ids == final_trace.indexed_exemplar_ids
 
         # Usage captured for extraction
-        assert "extraction" in trace.usage.stages
-        ext_usage = trace.usage.stages["extraction"]
+        assert "extraction" in final_trace.usage.stages
+        ext_usage = final_trace.usage.stages["extraction"]
         assert ext_usage.model == "deepseek-chat"
         assert ext_usage.prompt_tokens == 1000
         assert ext_usage.completion_tokens == 200
         assert ext_usage.api_calls == 1
-        assert trace.usage.total_tokens == 1200
-        assert trace.usage.estimated_cost_usd == ext_usage.estimated_cost_usd
+        assert final_trace.usage.total_tokens == 1200
+        assert final_trace.usage.estimated_cost_usd == ext_usage.estimated_cost_usd
 
         # Plain JSON serialization round-trip
-        trace_dict = tx.to_trace_dict()
+        trace_dict = to_trace_dict(tx)
         dumped = json.dumps(trace_dict, ensure_ascii=False)
-        reloaded = StepTransactionTrace.model_validate(json.loads(dumped))
+        reloaded = StepTrace.model_validate(json.loads(dumped))
         assert reloaded.status == "committed"
         assert reloaded.step == 1
         assert len(reloaded.audit_reports) == 2
@@ -290,43 +309,46 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
 
 def test_transaction_trace_skipped_rolled_back_and_unentered() -> None:
     """Verifies skipped transactions, rolled-back transactions on exception, and unentered guard."""
-    with CanonArcEngine(":memory:") as engine:
-        unentered = engine.step_transaction(1, text="Hello")
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        unentered = tl.step(1, RetrievalQuery(text="Hello"))
         with pytest.raises(RuntimeError, match="has not been entered"):
-            unentered.trace()
+            trace(unentered)
 
         # Skipped: no commit() or staged mutations
-        with engine.step_transaction(1, text="Pure read-only lookup") as tx_skip:
+        with tl.step(1, RetrievalQuery(text="Pure read-only lookup")) as tx_skip:
             pass
-        skip_trace = tx_skip.trace()
+        skip_trace = trace(tx_skip)
         assert skip_trace.status == "skipped"
         assert skip_trace.committed_episode_ids == []
         assert skip_trace.indexed_exemplar_ids == []
         assert skip_trace.error is None
 
         # Rolled back: exception raised inside block
-        with pytest.raises(ValueError, match="boom"), engine.step_transaction(2, text="Failing step") as tx_err:
-            tx_err.commit(StepDelta())
+        with pytest.raises(ValueError, match="boom"), tl.step(2, RetrievalQuery(text="Failing step")) as tx_err:
+            tx_err.stage_delta(StepDelta())
             raise ValueError("boom")
-        err_trace = tx_err.trace()
+        err_trace = trace(tx_err)
         assert err_trace.status == "rolled_back"
         assert err_trace.error == "ValueError: boom"
         assert err_trace.duration_ms is not None
-        assert json.dumps(tx_err.to_trace_dict())
+        assert json.dumps(to_trace_dict(tx_err))
 
 
 def test_transaction_trace_lexicon_only_policy_and_manual_commit_exemplars() -> None:
     """TierProfile.LEXICON_ONLY marks extraction_skipped_by_policy; manual exemplars don't pollute voice_harvest."""
-    with CanonArcEngine(":memory:", preset=TranslationPreset(policy=SchemaPolicy.lexicon_only())) as engine:
-        with engine.step_transaction(1, text="Technical manual section.") as tx:
-            tx.extract_and_commit("Technical manual section.")
-        tr = tx.trace()
+    with World(":memory:", policy=WorldPolicy.lexicon_only()) as world:
+        tl = world.timeline("main")
+        with tl.step(1, RetrievalQuery(text="Technical manual section.")) as tx:
+            extract_and_commit(tl, tx,"Technical manual section.")
+        tr = trace(tx)
         assert tr.status == "committed"
         assert tr.extraction_skipped_by_policy is True
         assert tr.usage.api_calls == 0
 
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(EntityRecord(entity_id="char_a", canonical_name="Alice"), step=0)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_a", canonical_name="Alice"), step=0)
         manual_ex = VoiceExemplar(
             exemplar_id="vx_manual",
             step=1,
@@ -334,9 +356,10 @@ def test_transaction_trace_lexicon_only_policy_and_manual_commit_exemplars() -> 
             text="A manually staged exemplar line with distinctive cadence.",
             quality_score=9.5,
         )
-        with engine.step_transaction(1, text="Alice spoke.") as tx2:
-            tx2.commit(StepDelta(), exemplars=[manual_ex])
-        tr2 = tx2.trace()
+        with tl.step(1, RetrievalQuery(text="Alice spoke.")) as tx2:
+            tx2.stage_delta(StepDelta())
+            tx2.stage_exemplars([manual_ex])
+        tr2 = trace(tx2)
         assert tr2.status == "committed"
         assert tr2.staged_extra_exemplars == 1
         assert tr2.indexed_exemplar_ids == ["vx_manual"]
@@ -369,19 +392,16 @@ def test_transaction_trace_heterogeneous_model_usage_and_cache_hits(tmp_path: Pa
     dialogue_line = (
         'Arthur said, "Hold the northern bridge until sunrise, and let no rider cross without my royal seal!"'
     )
-    with CanonArcEngine(
-        ":memory:",
-        extractor=cached_ext,
-        voice_scorer=voice_scorer,
-    ) as engine:
-        engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    with World(":memory:", plugins=WorldPlugins(voice_scorer=voice_scorer)) as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
 
         # First run: cache miss on extraction ($1.25) + voice scoring ($0.14) = $1.39 exact
-        with engine.step_transaction(1, text=dialogue_line) as tx1:
-            tx1.extract_and_commit(dialogue_line)
-            tx1.harvest_voice(dialogue_line)
+        with tl.step(1, RetrievalQuery(text=dialogue_line)) as tx1:
+            extract_and_commit(tl, tx1, dialogue_line, extractor=cached_ext)
+            harvest_voice(tl, tx1,dialogue_line)
 
-        t1 = tx1.trace()
+        t1 = trace(tx1)
         assert isinstance(t1.usage, TransactionUsageSummary)
         assert isinstance(t1.usage.stages["extraction"], StageUsageSummary)
         assert t1.usage.stages["extraction"].model == "gemini-2.5-pro"
@@ -396,10 +416,10 @@ def test_transaction_trace_heterogeneous_model_usage_and_cache_hits(tmp_path: Pa
         assert t1.usage.estimated_cost_usd == pytest.approx(1.39, abs=1e-6)
 
         # Second run (same step/text): CachedDeltaExtractor serves cache hit ($0.00 billable)
-        with engine.step_transaction(1, text=dialogue_line) as tx2:
-            tx2.extract_and_commit(dialogue_line)
+        with tl.step(1, RetrievalQuery(text=dialogue_line)) as tx2:
+            extract_and_commit(tl, tx2, dialogue_line, extractor=cached_ext)
 
-        t2 = tx2.trace()
+        t2 = trace(tx2)
         assert "extraction" in t2.usage.stages
         assert t2.usage.stages["extraction"].cache_hits == 1
         assert t2.usage.stages["extraction"].api_calls == 0
