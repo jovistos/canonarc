@@ -1,180 +1,272 @@
 # API Reference
 
-## `CanonArcEngine`
+`canonarc` is organized in layers. Import order in this reference mirrors that
+architecture:
 
-The central facade for state tracking, episodic memory, voice retrieval, mutation, and causal time travel.
+| Layer | Package | Responsibility |
+| :--- | :--- | :--- |
+| **Layer 0** | `canonarc.policy`, `canonarc.models` | Pure, serializable policy values and Input / Record / Projected Pydantic schemas. No I/O. |
+| **Layer 1** | `canonarc.store` | `StorageBackend` protocol with typed repositories and the SQLite implementation. Never imports `World`/`Timeline`. |
+| **Layer 2** | `canonarc.engine`, `canonarc.epistemics` | Immutable `World` composition root, `Timeline` handles and services, retrieval, the two-phase `WritePipeline`, snapshot API, and the POV/epistemic subsystem. |
+| **Layer 3** | `canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.audit`, `canonarc.analysis` | Prompt adapters, LLM orchestration (`StepRunner`), Series Bible I/O, deterministic QA, and conversational analysis toolkits. |
+
+A minimal current entrypoint:
 
 ```python
-class CanonArcEngine:
-    def __init__(
-        self,
-        db_path: str | Path = ":memory:",
-        *,
-        store: MemoryStore | None = None,
-        timeline_id: str = "main",
-        embedder: Embedder | None = None,
-        gate: IngestionGate | None = None,
-        preset: DomainPreset | None = None,
-        mention_resolver: MentionResolver | None = None,
-        extractor: DeltaExtractor | None = None,
-        episode_ranker: EpisodeRanker | None = None,
-        episode_consolidator: EpisodeConsolidator | None = None,
-        inflection_generator: InflectionGenerator | None = None,
-        voice_scorer: VoiceQualityScorer | None = None,
-        hooks: Sequence[EngineHooks] = (),
-        audit_rules: Sequence[AuditRule] | None = None,
-        on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn",
-        epistemic_default: Literal["closed", "open"] = "open",
-        observability_policy: ObservabilityPolicy | None = None,
-        ignore_patterns: Sequence[str | re.Pattern[str]] = (),
-        text_normalizer: TextNormalizer | None = None,
-    ) -> None: ...
+from canonarc import POVSpec, RetrievalQuery, World
+
+with World("story_save.sqlite") as world:
+    timeline = world.timeline("main")
+    ctx = timeline.retrieve_context(
+        85,
+        RetrievalQuery(text=scene_text, pov=POVSpec.single("char_arthur")),
+    )
+    timeline.commit_step(85, delta=my_step_delta)
 ```
-
-Supports Python context management (`with CanonArcEngine("save.sqlite") as engine:`) as well as concurrency-safe timeline isolation via `engine.session(timeline_id)` (`TimelineSession`) and `with engine.use_timeline(timeline_id):`.
-
-### Seeding Methods
-- `register_entity(entity: EntityRecord, aliases: Sequence[str | AliasRecord] = (), step: int = 0, timeline_id: str | None = None, target_lang: str | None = None, auto_inflect: bool = True) -> None`: Registers an entity and its aliases at `step`. Auto-registers `base_attributes["target_name"]` as `kind="permanent"` and any generated inflected/possessive forms as `kind="inflection"`.
-- `seed_entities(entities: Sequence[EntityRecord], step: int = 0, timeline_id: str | None = None, target_lang: str | None = None, auto_inflect: bool = True, batch_size: int = 25) -> None`: Batch-registers entities in a single store transaction and generates inflections via `generate_inflections_batch(..., batch_size=batch_size)`.
-
-### Series Bible Bootstrapping, Import/Export & Sync (`canonarc.bible`)
-- `BibleBuilder(client: JsonCompletionClient, *, source_lang: str | None = None, target_lang: str | None = None, allowed_kinds: Sequence[str] = DEFAULT_ALLOWED_KINDS, instructions: str = "", system_prompt: str | None = None, prompt_builder: Callable[[BibleSection, str, Sequence[EntityRecord]], str] | None = None, ignore_patterns: Sequence[str | re.Pattern[str]] = (), max_notes_chars: int = 300, cache_dir: str | Path | None = None, bypass_cache: bool = False, max_tokens: int | None = None, temperature: float = 0.0, max_retries: int = 1)`: Domain-agnostic sequential Series Bible accumulator backed by any `JsonCompletionClient`. `build(sections, *, initial_entities=(), initial_aliases=()) -> BibleDraft` feeds ordered `BibleSection`s (or plain strings) in reading order, propagates a compact locked-entity ledger forward, enforces immutable locks on `canonical_name`/`kind`/`target_name` while logging `BibleConflict`s, enriches empty attributes (`gender`, `declension`, notes) and additive `aliases`/`alias_updates`, tracks `TokenUsage`, and caches per-section LLM outputs in `cache_dir` (content-addressed on the locked ledger so upstream edits invalidate downstream sections automatically). `BibleDraft` supports `.export(path)` / `.render_json()` / `.render_csv()` round-trip compatible with `sync_bible()`.
-- `bootstrap_bible(sections: Sequence[BibleSection | Mapping[str, Any] | str], *, client: JsonCompletionClient | None = None, builder: BibleBuilder | None = None, source_lang: str | None = None, target_lang: str | None = None, allowed_kinds: Sequence[str] = DEFAULT_ALLOWED_KINDS, instructions: str = "", system_prompt: str | None = None, ignore_patterns: Sequence[str | re.Pattern[str]] = (), max_notes_chars: int = 300, cache_dir: str | Path | None = None, bypass_cache: bool = False, step: int = 0, timeline_id: str | None = None, mode: BibleSyncMode = "upsert", inherit_existing: bool = True, auto_inflect: bool = True, batch_size: int = 25, commit: bool = True, dry_run: bool = False, export_path: str | Path | None = None, export_format: Literal["auto", "csv", "json"] = "auto", check_duplicates: bool = True, fuzzy_threshold: float = 88.0, same_kind_only: bool = True) -> BibleBootstrapReport`: End-to-end helper that optionally inherits existing active entities at `(timeline_id, step)` as locked seeds (`inherit_existing=True`), runs `BibleBuilder.build()`, optionally writes a human-reviewable checkpoint (`export_path`), commits via the shared `sync_bible` diff/upsert + batched inflection path when `commit=True`, and runs `find_duplicate_candidates()` to surface near-duplicates on `report.duplicate_candidates` without blind auto-merging.
-- `export_bible(path: str | Path, *, format: Literal["auto", "csv", "json", "md"] = "auto", at_step: int | None = None, timeline_id: str | None = None, kinds: Sequence[str] | None = None, include_state: bool = False, include_edges: bool | None = None, include_aliases: bool = True, include_inflections: bool | None = None, include_provenance: bool = False, lang: str | None = None, excel_bom: bool = False) -> BibleExportResult`: Exports the active Series Bible at `(timeline_id, at_step)` (defaults to timeline head when `at_step=None`) to JSON (lossless entities + aliases + edges), CSV (spreadsheet-friendly entities + `;`-separated aliases + flattened `base_attributes`), or Markdown (export-only human reference doc). When `include_edges=None`, defaults to `policy.has_tier(2)` (`False` in `LEXICON_ONLY`, `True` in `STATE_ONLY`/`FULL`). When `include_inflections=None`, defaults to `True` for `json` and `False` for `csv`/`md` (hiding `kind="inflection"` grammar forms from human spreadsheets while keeping them in JSON backups and lexical resolution). When `include_provenance=True`, appends read-only provenance metadata (`first_seen_step`, `first_seen_source` in CSV; `First Seen` column in Markdown; `provenance` object in JSON) bulk-resolved from `step_checkpoints` metadata (`source_ref`/`chapter_id`/`filename`/`source_file`/`label`) with fallback to `episodes.chapter_id`.
-- `render_bible(*, format: Literal["csv", "json", "md"] = "md", at_step: int | None = None, timeline_id: str | None = None, kinds: Sequence[str] | None = None, include_state: bool = False, include_edges: bool | None = None, include_aliases: bool = True, include_inflections: bool | None = None, include_provenance: bool = False, lang: str | None = None) -> tuple[str, BibleExportResult]`: Renders the Series Bible to a string without writing to disk.
-- `sync_bible(path: str | Path, *, format: Literal["auto", "csv", "json"] = "auto", step: int = 0, timeline_id: str | None = None, mode: Literal["upsert", "merge", "replace"] = "upsert", target_lang: str | None = None, auto_inflect: bool = True, batch_size: int = 25, dry_run: bool = False, column_map: dict[str, str] | None = None, ignore_columns: Sequence[str] | None = None) -> BibleSyncReport`: Diffs a CSV or JSON Series Bible against active state at `(timeline_id, step)` and atomically applies only changed revisions (idempotent re-syncs emit zero revisions). Supports `merge` (non-destructive), `upsert` (default, row-authoritative without tombstoning absent entities), and `replace` (strict mirror with tombstones). Automatically ignores read-only provenance columns (`first_seen_step`, `first_seen_source`) and any user-specified `ignore_columns` during CSV diffs. Emits warnings for alias collisions, auto-generated IDs, and shadowed revisions when `step < head_step`. Only invokes `inflection_generator` when `target_name`/`target_lang`/`gender`/`declension`/`kind` change, batches needed entities via `generate_inflections_batch(..., batch_size=batch_size)`, and preserves existing `kind="inflection"` aliases on unchanged CSV rows.
-- `sync_bible_if_changed(path: str | Path, *, format: Literal["auto", "csv", "json"] = "auto", step: int = 0, timeline_id: str | None = None, mode: Literal["upsert", "merge", "replace"] = "upsert", target_lang: str | None = None, auto_inflect: bool = True, batch_size: int = 25, dry_run: bool = False, column_map: dict[str, str] | None = None, ignore_columns: Sequence[str] | None = None, force: bool = False) -> BibleSyncReport`: Change-aware wrapper around `sync_bible()` that stores the source file's SHA-256 and sync parameter fingerprint in `store_metadata` and short-circuits in `< 1 ms` (`report.skipped=True`) when the file and parameters have not changed since the last non-dry-run sync. Automatically invalidated on `rollback_to()`, `delete_steps()`, and `delete_timeline()`. Note: detects source-file edits rather than out-of-band DB mutations; pass `force=True` to bypass the cache.
-
-*(All five engine methods — `bootstrap_bible`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed` — are also available on `TimelineSession`.)*
-
-### Pluggable QA & Continuity Audit (`canonarc.audit`)
-- `audit_step(step: int, source_text: str = "", target_text: str = "", *, timeline_id: str | None = None, rules: Sequence[AuditRule] | None = None, include_rules: Sequence[str] | None = None, exclude_rules: Sequence[str] | None = None, min_severity: AuditSeverity = "info", lang: str | None = None) -> AuditReport`: Runs deterministic, zero-LLM continuity and localization QA rules against a single committed step (and optional source/target text pair). Automatically skips rules whose `required_tiers` are disabled by the active `SchemaPolicy`, and only loads Tier 6 episodes when an active rule requires Tier 6 or a mutated edge references `caused_by_episode_id`.
-- `audit_timeline(*, timeline_id: str | None = None, from_step: int = 0, to_step: int | None = None, texts: Mapping[int, StepTextEntry] | None = None, text_provider: StepTextProvider | None = None, rules: Sequence[AuditRule] | None = None, include_rules: Sequence[str] | None = None, exclude_rules: Sequence[str] | None = None, min_severity: AuditSeverity = "info", lang: str | None = None) -> AuditReport`: Audits every step in `[from_step..to_step]` on a timeline. Supply per-step `target_text` or `(source_text, target_text)` pairs either via an in-memory `texts` mapping or lazily via a `text_provider(step) -> str | tuple[str, str] | None` callback (mutually exclusive with `texts`).
-- `find_duplicate_candidates(*, at_step: int | None = None, timeline_id: str | None = None, fuzzy_threshold: float = 88.0, same_kind_only: bool = True) -> list[DuplicateCandidate]`: Read-only discovery helper that scans the entire active entity roster at `(timeline_id, at_step)` (defaulting to the timeline's `head_step`; pass `at_step=0` for post-glossary checks) using `NearDuplicateEntityRule(check_all_entities=True)` and returns typed `DuplicateCandidate` records sorted by descending score, ready for review or explicit `merge_entities(cand.duplicate_id, cand.canonical_id)` calls. Also available on `TimelineSession`.
-
-*(All three methods are also available on `TimelineSession`.)*
-
-### Retrieval & Query Methods
-- `retrieve_context(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_chain: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", epistemic_default: Literal["closed", "open"] | None = None, edge_types: Sequence[str] | None = None, location_id: str | None = None, inclusive: bool = False, timeline_id: str | None = None, fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only", voice_constraints: dict[str, str] | None = None, include_epistemic_gaps: bool = False) -> StepContext`: Executes unified retrieval for all active tiers in `SchemaPolicy` at `step` (`top_k_voice` defaults to `3` when Tier 5 is enabled or `0` when disabled; `top_k_episodes` defaults to `5` when Tier 6 is enabled or `0` when disabled). Supports arbitrary-depth nested belief projection via `pov_chain` (e.g., `["char_bob", "char_alice"]`) alongside 1st-order `pov_entity_ids`, and per-call `epistemic_default` (`"open"` or `"closed"`). Co-present scene entities (matched in text/mentions, sharing the active `location_id`, or POV fallback) and edges between them populate `entities` and `active_edges`, while 1-hop off-screen social graph neighbors populate `related_entities` and `background_edges`. Optional `voice_constraints` merge on top of edge-derived attributes for Tier 5 hard-filter/soft-boost ranking (e.g., `{"channel": "radio", "urgency": "high"}`). When `include_epistemic_gaps=True` and a POV is active, populates `StepContext.episode_gaps` with non-leaking `EpisodeGap(start_step, end_step, count)` ranges computed from all lineage episodes up to the cutoff step prior to `top_k_episodes` truncation. Also populates `pov_chain`, `pov_entity_ids`, `pov_mode`, `common_knowledge_episode_ids` (returned episodes backed by active `scope in ("group", "public")` beliefs), and `episode_provenance` (`dict[str, EpisodeEpistemicMeta]` distinguishing direct witnessing from secondhand testimony).
-- `resolve_pov(observer_chain: Sequence[str], *, at_step: int | None = None, epistemic_default: Literal["closed", "open"] | None = None, include_ground_truth: bool = False, timeline_id: str | None = None) -> list[ResolvedBelief]`: Resolves the unified epistemic world view for an arbitrary-depth `observer_chain` at `at_step` (defaults to timeline head), returning `ResolvedBelief` objects with deterministically derived `truth_status` (`"aligned" | "stale" | "deceived" | "false" | "unknown"`). Also available on `TimelineSession`.
-- `epistemic_diff(observer_a: str, observer_b: str, *, at_step: int | None = None, perspective: Literal["subjective", "omniscient"] = "subjective", target_types: Sequence[TargetType] | None = None, epistemic_default: Literal["closed", "open"] | None = None, timeline_id: str | None = None) -> EpistemicDiffReport`: Compares epistemic beliefs between `observer_a` and `observer_b` at `at_step` (defaults to timeline head). In `"subjective"` mode (anti-metagaming), compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_a, observer_b])` without exposing ground truth; in `"omniscient"` mode, compares `resolve_pov([observer_a])` vs. `resolve_pov([observer_b])` with `ground_truth_value` attached. Also available on `TimelineSession`.
-- `query_episodes(cutoff_step: int = 999999999, participants: Sequence[str] = (), match_all_participants: bool = False, predicate: str | None = None, location_id: str | None = None, known_to: Sequence[str] = (), min_salience: float = 0.0, step_range: tuple[int, int] | None = None, timeline_id: str | None = None) -> list[EpisodeRecord]`: Queries episodic ledger by participants, predicate, location, and epistemic visibility.
-- `format_context(ctx: StepContext) -> str`: Formats `StepContext` using the configured `DomainPreset`.
-
-### Extraction & Normalization Methods
-- `build_extraction_messages(ctx: StepContext, scene_text: str, *, prev_text: str = "", next_text: str = "", compact_schema: bool = False, known_entity_scope: KnownEntityScope = "scene", max_roster_entities: int | None = None) -> tuple[str, str]`: Builds a prefix-cache-friendly `(system_prompt, user_prompt)` pair with static extraction rules and `StepDelta` JSON schema in `system_prompt` (automatically pruning disabled Tier 2/6 fields when using e.g. `TierProfile.STATE_ONLY`) and dynamic per-step context in `user_prompt`. `known_entity_scope` controls which known IDs are shown: `"scene"` (default: `ctx.entities` + `ctx.related_entities`), `"characters_compact"` (appends a terse 1-line `id=Name/TargetName` cast roster of all other active characters on `ctx.timeline_id` at `max(0, ctx.step - 1)`), or `"all_compact"` (all other active entities grouped by `kind`). Use `max_roster_entities` to cap the compact roster size on very large corpora.
-- `build_extraction_prompt(ctx: StepContext, scene_text: str, *, prev_text: str = "", next_text: str = "", compact_schema: bool = False, known_entity_scope: KnownEntityScope = "scene", max_roster_entities: int | None = None) -> str`: Single-string wrapper around `build_extraction_messages()` preserving static-prefix-first ordering.
-- `normalize_delta(delta: StepDelta, step: int | None = None, timeline_id: str | None = None) -> StepDelta`: Normalizes canonical names, aliases, and retired IDs recorded in `base_attributes["merged_from"]` into canonical `entity_id`s, and resolves intra-step symbolic `episode_id` references.
-
-*(Extraction and normalization methods are also available on `TimelineSession`.)*
-
-### Transaction & Mutation Methods
-- `step_transaction(step: int, text: str = "", mentions: Sequence[str] = (), top_k_voice: int | None = None, top_k_episodes: int | None = None, pov_entity_ids: Sequence[str] | None = None, pov_mode: Literal["any", "all"] = "any", edge_types: Sequence[str] | None = None, location_id: str | None = None, timeline_id: str | None = None, rerun_clean: bool = True) -> StepTransaction`: Context manager for clean read-and-commit workflows. Supports:
-  - `tx.audit_draft(target_text, *, source_text=None, rules=None, include_rules=None, exclude_rules=None, min_severity="info", lang=None, include_all_timeline_entities=False, label=None) -> AuditReport`: Audits a pre-commit draft translation against the pre-commit state (`tx.context` / `step - 1`) before `tx.commit()` or `tx.extract_and_commit()`, enabling deterministic retry loops via `report.format_repair_instructions()`. Every call is appended to the transaction's audit trace in attempt order (tagged with optional `label`, e.g. `"initial"`, `"repair_1"`).
-  - `tx.extract_and_commit(scene_text, *, compact_schema=False, known_entity_scope="scene", max_roster_entities=None, ...)`: Runs the configured `DeltaExtractor`, normalizes IDs, and stages the `StepDelta` (zero-LLM-call no-op when Tier 3 is disabled, e.g., `TierProfile.LEXICON_ONLY`).
-  - `tx.harvest_voice(text, *, source_text="", lang=None, prev_text=None, next_text=None, scorer=None, min_quality=None, require_speaker=True, infer_addressee=True, extra_metadata=None, stage=True) -> list[VoiceExemplar]`: Runs Gate-1 extraction, attaches active dyadic edge/persona metadata (overlaying any staged `StepDelta` in the same transaction), scores candidates with Gate-2 `VoiceQualityScorer`, emits `on_gate_rejected("gate2", ...)` for rejections, and stages passing `VoiceExemplar`s for atomic commit (zero-work no-op when Tier 5 is disabled).
-  - `tx.trace(*, include_raw_delta=False) -> StepTransactionTrace` & `tx.to_trace_dict(*, include_raw_delta=False, exclude_none=True) -> dict[str, Any]`: Builds a standardized, JSON-ready provenance snapshot capturing `StepContextSummary` (resolved mentions, injected entity/edge/episode/voice IDs & counts), all `audit_draft()` reports, `staged_delta` & `delta_counts` (plus opt-in pre-normalization `raw_delta`), `VoiceHarvestTrace` counts, post-commit status/IDs (`committed_episode_ids`, `indexed_exemplar_ids`), and per-stage model-specific `TransactionUsageSummary`. Safe to call inside the `with` block (`status="open"`) or after exit (`status="committed" | "skipped" | "rolled_back"`; call after exit for final committed IDs and `duration_ms`).
-- `apply_delta(step: int, delta: StepDelta, timeline_id: str | None = None) -> list[EpisodeRecord]`: Directly applies state deltas, episodes, and inform actions. When `delta.is_flashback=True`, skips overwriting existing entities/edges while still indexing episodes and new entities.
-- `merge_entities(duplicate_id: str, canonical_id: str, *, step: int | None = None, timeline_id: str | None = None, merge_attributes: bool = True, migrate_edges: bool = True, migrate_voice: bool = True, migrate_episodes: bool = True, conflict_strategy: Literal["canonical_wins", "duplicate_wins"] = "canonical_wins", allow_kind_mismatch: bool = False, reason: str | None = None, dry_run: bool = False) -> EntityMergeReport`: Atomically merges `duplicate_id` into `canonical_id` at `(timeline_id, step)` (defaults to timeline head). Promotes `duplicate_id`'s `canonical_name`, `base_attributes["target_name"]`, and active `AliasRecord`s onto `canonical_id`, tombstones `duplicate_id` and its old aliases, backfills `base_attributes`/`state`/`private_state` (recording `base_attributes["merged_from"]` for `normalize_delta()` redirects), and optionally migrates active edges (dropping self-loops and warning on `hard_filter_keys` collisions), location references, Tier 5 voice exemplars, and Tier 6 episodes/epistemics lineage-safely. Also available on `TimelineSession`.
-- `index_episodes(step: int, episodes: Sequence[EpisodeRecord], timeline_id: str | None = None) -> list[EpisodeRecord]`: Embeds (using `embed_batch()` when available) and indexes episodes into Tier 6.
-- `count_consolidatable_episodes(step: int, *, before_step: int, max_salience: float = 4.0, predicate: str = "consolidated_summary", chapter_id: str | None = None, preserve_provenance: bool = True, preserve_deceived: bool = True, timeline_id: str | None = None) -> int`: Zero-LLM readiness check returning how many episodes match consolidation criteria (excluding episodes pinned by active `caused_by_episode_id` or `"deceived"` epistemics when enabled). Returns `0` when Tier 6 is disabled. Also available on `TimelineSession`.
-- `consolidate_episodes(step: int, *, before_step: int, summary: str, max_salience: float = 4.0, predicate: str = "consolidated_summary", episode_id: str | None = None, chapter_id: str | None = None, salience: float = 7.5, location_id: str | None = None, key_participant_ids: Sequence[str] | None = None, max_participants: int | None = None, preserve_provenance: bool = True, preserve_deceived: bool = True, epistemic_merge: Literal["union", "intersection"] = "union", anchor_step: Literal["current", "last_target"] = "current", force: bool = False, timeline_id: str | None = None) -> EpisodeRecord | None`: Low-level primitive that compacts older low-salience episodes (`< before_step`) into a single summary episode. Protects active causal provenance (`caused_by_episode_id`), `"deceived"` POV records, and child branches (raising `TimelineBranchConflictError` unless `force=True`), and returns `None` when Tier 6 is disabled. Also available on `TimelineSession`.
-- `consolidate_episodes_auto(step: int, *, before_step: int, consolidator: EpisodeConsolidator | None = None, client: JsonCompletionClient | None = None, max_salience: float = 4.0, min_episodes: int = 3, max_episodes_per_batch: int = 30, predicate: str = "consolidated_summary", chapter_id: str | None = None, salience: float | None = None, default_salience: float = 6.0, max_participants: int | None = 5, preserve_provenance: bool = True, preserve_deceived: bool = True, epistemic_merge: Literal["union", "intersection"] = "union", anchor_step: Literal["last_target", "current"] = "last_target", force: bool = False, timeline_id: str | None = None) -> list[EpisodeRecord]`: High-level one-call consolidation helper that queries eligible episodes, resolves canonical entity names, summarizes them in bounded batches via `consolidator` / `client` / `engine.episode_consolidator` / `engine.extractor`, and commits compacted episodes atomically. Skips LLM calls when fewer than `min_episodes` match or Tier 6 is disabled, and verifies child-branch safety before calling the LLM. Also available on `TimelineSession`.
-- `consolidate_chapter(step: int, chapter_id: str, *, before_step: int | None = None, ...) -> list[EpisodeRecord]`: Convenience wrapper around `consolidate_episodes_auto()` scoped to a single `chapter_id` (`before_step` defaults to `step + 1`). Also available on `TimelineSession`.
-- `reindex_embeddings(batch_size: int = 128) -> dict[str, int]`: Re-embeds all stored episodes and voice exemplars in batches using the active embedder and updates `store_metadata` (`embedder_id`, `embedding_dim`). Returns `{"episodes": n_ep, "voice_exemplars": n_vo}`.
-- `record_belief(step: int, *, observer_chain: Sequence[str], target_type: TargetType, target_key: str, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, is_deceptive: bool = False, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records a private or higher-order (`scope="chain"`) epistemic belief update (automatically computing `believed_embedding` when `target_type="episode"` and `believed_payload` contains `"summary"`). Also available on `TimelineSession`.
-- `record_common_knowledge(step: int, *, group_members: Sequence[str] = (), target_type: TargetType, target_key: str, public: bool = False, status: EpistemicStatus = "active", source: EpistemicSource = "perception", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, is_deceptive: bool = False, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Records shared common knowledge (`scope="group"` or `scope="public"` when `public=True`). Also available on `TimelineSession`.
-- `record_epistemics(step: int, updates: Sequence[EpistemicUpdate], *, timeline_id: str | None = None) -> list[int]`: Batch-records `EpistemicUpdate` items atomically (with batch `believed_embedding` computation for overridden episodes). Also available on `TimelineSession`.
-- `propagate_episode_awareness(step: int, *, episode_ids: Sequence[str], listeners: Sequence[str], source: EpistemicSource = "testimony", common_knowledge: bool = True, co_present: Sequence[str] = (), status: EpistemicStatus = "active", representation: EpistemicRepresentation = "explicit", as_of_step: int | None = None, believed_payload: dict[str, Any] | None = None, is_deceptive: bool = False, metadata: dict[str, Any] | None = None, timeline_id: str | None = None) -> list[int]`: Ergonomic wrapper over `record_epistemics()` for propagating awareness of earlier episodes to listeners (e.g., recaps with `source="testimony"` or overhearing with `source="perception"`). Emits `scope="group"` updates when `common_knowledge=True` (combining `listeners` and `co_present` when 2+ distinct participants exist) or private `scope="chain"` updates per `(episode_id, listener)` when `common_knowledge=False`. Also available on `TimelineSession`.
-- Conversational Presence, Cohort & Join/Re-Entry Helpers (`canonarc.presets.conversational_helpers`, re-exported from `canonarc`):
-  - `detect_joining_participants(engine, step, *, location_id="room", speakers=(), agent_kinds=("character", "agent"), timeline_id=None) -> list[str]`: Pure graph-state check identifying participants who entered/re-entered `location_id` at `step` (or spoke while previously away).
-  - `find_unobserved_episodes(engine, participant_id, *, before_step, limit=20, timeline_id=None) -> list[EpisodeRecord]`: Returns prior lineage episodes before `before_step` not yet active in `participant_id`'s POV.
-  - `get_presence_segments(engine, entity_id, *, start_step=None, end_step=None, location_id="room", agent_kinds=("character", "agent"), source="combined", timeline_id=None) -> list[PresenceSegment]`: Returns contiguous physical presence spans (`entity_id`, `start_step`, `end_step`, `location_id`) computed purely from committed `location_id` state and/or episode witnesses.
-  - `get_absence_intervals(engine, entity_id, *, start_step=None, end_step=None, location_id="room", agent_kinds=("character", "agent"), source="combined", include_leading=False, include_trailing=True, timeline_id=None) -> list[AbsenceInterval]`: Returns contiguous physical absence spans (`start_step`, `end_step`, `prior_present_step`, `return_step`) computed purely from committed store state. Reflects physical absence (unaffected by later testimony/recaps).
-  - `get_segment_cohort(engine, steps, *, location_id=None, agent_kinds=("character", "agent"), source="combined", timeline_id=None) -> SegmentCohort`: Accepts an explicit step sequence, `AbsenceInterval`, or `PresenceSegment` and partitions known participants into `always_present`, `partially_present`, `always_absent`, and `per_step_present` purely from committed store state.
-  - `build_recap_overhearing_prompt(*, turn_text, joining_participants, present_participants, candidate_episodes_by_participant) -> str`: Builds a compact JSON-only prompt listing candidate missed episodes for the current turn.
-  - `link_recap_or_overhearing(engine, step, turn_text, client, *, joining_participants=None, present_participants=None, location_id="room", speakers=(), agent_kinds=("character", "agent"), max_candidate_episodes=20, apply=False, timeline_id=None, max_tokens=512, temperature=0.0) -> list[EpistemicUpdate]`: Targeted join/re-entry linker accepting any `JsonCompletionClient` or callable. Makes zero LLM calls when no participant joined/re-entered or none have unobserved episodes, strictly validates returned `episode_id`s and listeners against the candidate unobserved set, and optionally commits via `apply=True`.
-- `extract_dialogue_candidates(text: str, source_text: str = "") -> list[DialogueCandidate]`: Extracts candidate dialogue lines passing Gate 1.
-- `index_voice_exemplars(step: int, exemplars: Sequence[VoiceExemplar], bypass_gate: bool = False, timeline_id: str | None = None) -> list[VoiceExemplar]`: Indexes voice exemplars into Tier 5 Vector DB.
-- `commit_step(step: int, delta: StepDelta | None = None, exemplars: Sequence[VoiceExemplar] = (), episodes: Sequence[EpisodeRecord] = (), bypass_gate: bool = False, timeline_id: str | None = None, content_hash: str | None = None, checkpoint_metadata: dict[str, Any] | None = None) -> list[VoiceExemplar]`: Atomically commits deltas, episodes, voice exemplars, and a `step_checkpoints` row for the step (even when all mutations are empty).
-- `is_step_committed(step: int, content_hash: str | None = None, metadata_match: dict[str, Any] | None = None, timeline_id: str | None = None) -> bool`: Returns `True` if `step` is checkpointed along the timeline lineage and matches `content_hash` / `metadata_match` when provided.
-- `last_committed_step(timeline_id: str | None = None) -> int | None`: Returns the highest checkpointed step along the timeline lineage, or `None` if no step has been committed yet.
-- `get_step_checkpoint(step: int, timeline_id: str | None = None) -> StepCheckpoint | None`: Returns the lineage-resolved `StepCheckpoint` (`timeline_id`, `step`, `content_hash`, `metadata`) for `step`.
-- `list_step_checkpoints(timeline_id: str | None = None, cutoff_step: int | None = None) -> list[StepCheckpoint]`: Returns lineage-resolved checkpoints in ascending step order.
-- `plan_resume(step_hashes: Sequence[tuple[int, str]], *, causal: bool | None = None, metadata_match: Mapping[str, Any] | None = None, timeline_id: str | None = None, apply_rollback: bool = False, force: bool = False, prune_tail: bool = True) -> ResumePlan`: Evaluates an ordered sequence of `(step, content_hash)` pairs against lineage-resolved checkpoints in a single query and returns a `ResumePlan`. Defaults `causal` to `True` when any stateful tier (`2`, `3`, `5`, or `6`) is active (`STATE_ONLY` / `FULL`) and `False` for `LEXICON_ONLY`. In causal mode, the first missing or mismatched step invalidates the suffix and computes `rollback_to_step` (also detecting uncheckpointed writes via `head_step` and orphaned tail steps when `prune_tail=True`). In non-causal mode, steps are evaluated independently and `apply_rollback=True` purges only stale/orphaned steps via `store.delete_steps()`. Also available on `TimelineSession`.
-- `compute_step_hash(text: str, *, model: str | None = None, prompt_version: str | None = None, extra: dict[str, Any] | None = None) -> str`: Top-level helper producing a deterministic SHA-256 hex digest for step resumability checks.
-
-### Time-Travel Methods
-- `rollback_to(step: int, timeline_id: str | None = None, force: bool = False) -> int`: Rewinds the timeline to `step`, deleting all future graph revisions, voice exemplars, episodes, and step checkpoints. Raises `TimelineBranchConflictError` if a child branch forked at `fork_step > step` unless `force=True`.
-- `branch(at_step: int, name: str, from_timeline: str | None = None, switch: bool = False, metadata: dict | None = None) -> TimelineInfo`: Forks an alternate timeline at `at_step`.
-- `delete_timeline(timeline_id: str, cascade: bool = False) -> int`: Deletes a timeline branch (and optionally its descendants when `cascade=True`).
-- `checkout(timeline_id: str) -> None`: Switches the active timeline.
-- `use_timeline(timeline_id: str) -> Iterator[TimelineSession]`: Context manager scoping `active_timeline` via `contextvars` for concurrent requests.
-- `session(timeline_id: str | None = None) -> TimelineSession`: Returns an immutable-timeline session view bound to `timeline_id`.
-- `list_timelines() -> list[TimelineInfo]`: Lists all existing timelines.
-- `diff_timelines(timeline_a: str, timeline_b: str, at_step: int) -> dict[str, Any]`: Compares active states between two branches.
-- `export_snapshot(target_path: str | Path, at_step: int, timeline_id: str | None = None) -> Path`: Exports a standalone, flattened `.sqlite` save file preserving active state and lineage episodes.
 
 ---
 
-## Core Models
+## Package Root (`canonarc`)
 
-### `ResumePlan`
 ```python
-class ResumePlan(BaseModel):
-    timeline_id: str = "main"
-    causal: bool = True
-    reusable_steps: list[int] = []
-    pending_steps: list[int] = []
-    missing_steps: list[int] = []
-    stale_steps: list[int] = []
-    invalidated_steps: list[int] = []
-    orphaned_steps: list[int] = []
-    first_stale_step: int | None = None
-    rollback_to_step: int | None = None
-    fork_conflict_step: int | None = None
-    rollback_applied: bool = False
-    deleted_rows: int = 0
-    # Convenience properties:
-    # .steps_to_purge -> sorted(stale | invalidated | orphaned)
-    # .is_up_to_date  -> not pending_steps and rollback_to_step is None and not orphaned_steps
-    # .needs_rollback -> True when a rollback or targeted purge is pending
+from canonarc import (
+    # Layer 2 composition & timeline handles
+    World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot,
+    StepTransaction, POVSpec, RetrievalQuery, StepCoordinates, TextProcessor,
+    # Layer 1 storage
+    SQLiteStore, StorageBackend,
+    # Model surface (Layer 0)
+    AliasRecord, CommitResult, DirectedEdgeRecord, EntityRecord, EpisodeInput,
+    EpisodeRecord, EpisodeEpistemicMeta, EpistemicUpdate, FuzzyEntityMatch,
+    ResolvedBelief, StepContext, StepDelta, VoiceExemplar,
+    # Extension protocols
+    EngineHooks, ObservabilityPolicy,
+)
 ```
 
-### `EntityRecord`
+The package root intentionally exposes only Layer 0–2 entrypoints. Layer 3
+toolkits live in their subpackages (`canonarc.workflows`, `canonarc.presets`,
+`canonarc.bible`, `canonarc.audit`, `canonarc.analysis`) so importing the core
+never pulls in prompt/LLM code.
+
+---
+
+## Layer 0 — Policy (`canonarc.policy`)
+
+All policy objects are frozen dataclasses and JSON-serializable. They contain no
+runtime plugins, no I/O, and no LLM/prompting configuration.
+
 ```python
-class EntityRecord(BaseModel):
+@dataclass(frozen=True)
+class WorldPolicy:
+    graph: GraphPolicy = GraphPolicy()
+    epistemic_default: Literal["closed", "open"] = "open"
+    voice: VoicePolicy = VoicePolicy()
+    episodic: EpisodicPolicy = EpisodicPolicy()
+    fuzzy_guard: FuzzyEntityGuardConfig = FuzzyEntityGuardConfig()
+    text: TextPolicy = TextPolicy()
+    on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn"
+
+    @classmethod
+    def full(cls, **overrides) -> WorldPolicy: ...
+    @classmethod
+    def state_only(cls, **overrides) -> WorldPolicy: ...
+    @classmethod
+    def lexicon_only(cls, **overrides) -> WorldPolicy: ...
+```
+
+- **`WorldPolicy.full()`** — Tiers 1–6 (default).
+- **`WorldPolicy.state_only()`** — Tiers 1–4 (entities, aliases, edges, rolling state).
+- **`WorldPolicy.lexicon_only()`** — Tiers 1 + 4 (glossary, aliases, inflections, checkpoints).
+- Overrides are applied with `dataclasses.replace`, e.g.
+  `WorldPolicy.full(epistemic_default="closed")`.
+
+### `GraphPolicy`
+
+```python
+@dataclass(frozen=True)
+class GraphPolicy:
+    profile: TierProfile = TierProfile.FULL
+    enabled_tiers: tuple[int, ...] | None = None
+    edge_layer_order: tuple[str, ...] = ("stance", "facade")
+    facade_relation: str = "facade"
+    entity_disguise_key: str = "disguise"
+    exemplar_persona_key: str = "persona"
+    masked_entity_kind: str = "character"
+
+    @property
+    def active_tiers(self) -> frozenset[int]: ...
+    def has_tier(self, tier: int) -> bool: ...
+
+    @classmethod
+    def full(cls, **kwargs) -> GraphPolicy: ...
+    @classmethod
+    def state_only(cls, **kwargs) -> GraphPolicy: ...
+    @classmethod
+    def lexicon_only(cls, **kwargs) -> GraphPolicy: ...
+    @classmethod
+    def with_tiers(cls, tiers: Iterable[int], **kwargs) -> GraphPolicy: ...
+```
+
+`TierProfile` (`canonarc.policy`) declares the built-in tier sets:
+
+| Profile | Active tiers | Use case |
+| :--- | :--- | :--- |
+| `TierProfile.LEXICON_ONLY` | 1, 4 | Non-fiction / terminology glossaries |
+| `TierProfile.STATE_ONLY` | 1–4 | Lightweight fiction, UI/dialogue localization |
+| `TierProfile.FULL` | 1–6 | Full narrative memory |
+
+Tier 1 must always remain active; invalid tier values raise `ValueError` at
+construction time. Because the SQLite schema is unified, a database created under
+`LEXICON_ONLY` can be reopened under `FULL` with no migration.
+
+### `VoicePolicy`
+
+```python
+@dataclass(frozen=True)
+class VoicePolicy:
+    min_words: int = 12
+    max_words: int = 60
+    min_distinctiveness: float = 0.40
+    min_quality: float = 8.0
+    hard_filter_keys: tuple[str, ...] = ("register",)
+    soft_boost_weights: tuple[tuple[str, float], ...] = (("tone", 0.15),)
+    addressee_boost: float = 0.10
+    quality_weight: float = 0.05
+    fallback_on_empty_hard_filter: bool = True
+    hard_filter_mismatch_penalty: float = 0.25
+    hard_filter_fallback_note: str = "[Note: different {keys}]"
+```
+
+`soft_boost_weights` also accepts a `Mapping[str, float]` and is normalized to a
+tuple of pairs. `hard_filter_keys` is normalized to a tuple.
+
+### `EpisodicPolicy` & `EpisodicScoringPolicy`
+
+```python
+@dataclass(frozen=True)
+class EpisodicScoringPolicy:
+    provenance_bonus: float = 1.0
+    multi_entity_overlap_score: float = 0.60
+    single_entity_overlap_score: float = 0.30
+    location_bonus: float = 0.25
+    semantic_weight: float = 0.40
+    salience_weight: float = 0.25
+    recency_weight: float = 0.20
+    base_decay_rate: float = 0.04
+    salience_decay_resistance: float = 0.90
+    testimony_without_summary: Literal["verbatim", "stub", "omit"] = "omit"
+
+@dataclass(frozen=True)
+class EpisodicPolicy:
+    scoring: EpisodicScoringPolicy = EpisodicScoringPolicy()
+    consolidation: ConsolidationConfig = ConsolidationConfig()
+```
+
+`testimony_without_summary` controls how a testimony-only episode without a
+relayed summary is rendered: `"omit"` (default, drop it), `"stub"` (safe
+placeholder), or `"verbatim"` (opt back into the ground-truth summary).
+
+### `ConsolidationConfig`
+
+```python
+@dataclass(frozen=True)
+class ConsolidationConfig:
+    max_salience: float = 4.0
+    min_episodes: int = 3
+    max_episodes_per_batch: int = 30
+    predicate: str = "consolidated_summary"
+    salience: float | None = None
+    default_salience: float = 6.0
+    max_participants: int | None = 5
+    preserve_provenance: bool = True
+    preserve_deceived: bool = True
+    epistemic_merge: Literal["union", "intersection"] = "union"
+    anchor_step: Literal["last_target", "current"] = "last_target"
+    force: bool = False
+```
+
+### `TextPolicy`
+
+```python
+@dataclass(frozen=True)
+class TextPolicy:
+    ignore_patterns: tuple[str, ...] = ()
+```
+
+`ignore_patterns` accepts `str` or compiled `re.Pattern` objects and is
+normalized to regex **strings** so the policy stays serializable. The vetted
+`COMMON_MARKUP_PATTERNS` / `COMMON_PLACEHOLDER_PATTERNS` bundles live in
+`canonarc.text_masking`.
+
+### `FuzzyEntityGuardConfig`
+
+```python
+@dataclass(frozen=True, slots=True)
+class FuzzyEntityGuardConfig:
+    max_edit_distance: int = 0          # 0 disables the guard
+    mode: Literal["canonicalize", "warn"] = "canonicalize"
+    min_length: int = 5
+    same_initial: bool = True
+    same_kind: bool = True
+    record_alias: bool = True
+```
+
+### Module constants
+
+- `DEFAULT_WORLD_POLICY` — `WorldPolicy()`.
+- `DEFAULT_EPISODIC_POLICY` — `EpisodicScoringPolicy()`.
+- `ALL_TIERS`, `PROFILE_TIERS`.
+
+---
+
+## Layer 0 — Models (`canonarc.models`)
+
+Models follow an **Input / Record / Projected** split:
+
+- **`*Input`** — write-side payloads an extractor or caller may produce.
+- **`*Record`** — stored ground truth with engine-managed coordinates.
+- **`*Projected`** — POV-projected views that may carry mask/annotation metadata.
+
+Ground-truth records never carry disguise/POV mask metadata.
+
+### Entity, alias, and edge records
+
+```python
+class EntityInput(BaseModel):
     entity_id: str
-    kind: str = "character"              # Standard kinds: 'character', 'location', 'faction', 'organization', 'artifact', 'item', 'term'
+    kind: str = "character"          # 'character', 'location', 'faction', 'organization', 'artifact', 'item', 'term'
     canonical_name: str
     base_attributes: dict[str, Any] = {}
     state: dict[str, Any] = {}
     private_state: dict[str, Any] = {}
-    disguised_as: str | None = None
-    valid_from_step: int = 0
-    valid_to_step: int | None = None
     caused_by_episode_id: str | None = None
     reason: str | None = None
+
+class EntityRecord(EntityInput):
+    valid_from_step: int = 0
+    valid_to_step: int | None = None
+    first_seen_step: int | None = None
     prior_state: dict[str, Any] | None = None
     prior_step: int | None = None
     revision_count: int = 1
-```
-Standard auto-generated ID prefixes (shared across `canonarc.bible` and `canonarc.audit` via `canonarc.models.ENTITY_KIND_PREFIXES`): `char_`, `loc_`, `fac_`, `org_`, `item_` (`artifact`/`item`), and `term_`.
 
-### `AliasRecord`
-```python
-class AliasRecord(BaseModel):
+class ProjectedEntity(EntityRecord):
+    is_masked: bool = False
+    masked_real_entity_id: str | None = None
+    disguised_as: str | None = None      # set when the POV observer pierces a disguise
+
+class AliasInput(BaseModel):
     alias: str
     entity_id: str
     kind: Literal["permanent", "epithet", "disguise", "title", "inflection"] = "epithet"
-    lang: str | None = None              # Optional ISO/BCP-47 tag (e.g. 'en', 'sr'); None = universal
-    persona_name: str | None = None      # Surface identity shown to fooled observers
+    lang: str | None = None
+    persona_name: str | None = None
+
+class AliasRecord(AliasInput):
     valid_from_step: int = 0
     valid_to_step: int | None = None
-```
 
-### `DirectedEdgeRecord`
-```python
 class DirectedEdgeRecord(BaseModel):
     source_id: str
     target_id: str
@@ -182,6 +274,7 @@ class DirectedEdgeRecord(BaseModel):
     state: dict[str, Any] = {}
     valid_from_step: int = 0
     valid_to_step: int | None = None
+    first_seen_step: int | None = None
     caused_by_episode_id: str | None = None
     reason: str | None = None
     prior_state: dict[str, Any] | None = None
@@ -189,27 +282,101 @@ class DirectedEdgeRecord(BaseModel):
     revision_count: int = 1
 ```
 
-### `EpisodeRecord` (Tier 6)
+Standard ID prefixes are exported as `ENTITY_KIND_PREFIXES` / `ENTITY_KIND_HEADINGS`
+(`char_`, `loc_`, `fac_`, `org_`, `item_`, `term_`).
+
+### Episode records
+
 ```python
-class EpisodeRecord(BaseModel):
+class EpisodeInput(BaseModel):
     episode_id: str = ""
-    timeline_id: str = "main"
-    step: int = 0
     predicate: str = "event"
     summary: str
-    participants: dict[str, str] = {}    # entity_id -> semantic role
-    witnesses: list[str] = []            # compiled into group/chain EpistemicUpdate on write
+    participants: dict[str, str] = {}      # entity_id -> semantic role
+    witnesses: list[str] = []              # compiled into group/chain epistemic rows on write
     location_id: str | None = None
     story_time: int | float | str | None = None
     chapter_id: str | None = None
     scene_id: str | None = None
-    consolidated_from: list[str] = []
-    salience: float = 5.0                # 0.0 to 10.0
+    salience: float = 5.0                  # [0.0, 10.0]
     metadata: dict[str, Any] = {}
-    match_score: float = 0.0
+
+class EpisodeRecord(EpisodeInput):
+    timeline_id: str = "main"
+    step: int = 0
+    seq: int = 0                           # preserves same-step insertion order
+    consolidated_from: list[str] = []
+    match_score: float = 0.0               # retrieval-only annotation
+
+@dataclass(frozen=True)
+class ProjectedEpisode:
+    episode: EpisodeRecord                # summary/location already substituted for POV
+    embedding: bytes                      # already redacted/substituted
+    recency_anchor_step: int
+    suppress_location_bonus: bool = False
+    provenance: EpisodeEpistemicMeta | None = None
+    is_common_knowledge: bool = False
 ```
 
-### `EpistemicUpdate` & `ResolvedBelief`
+Because `ProjectedEpisode` is fully prepared before any ranker runs, custom
+`EpisodeRanker` plugins can never observe unseen ground-truth summaries,
+locations, or embeddings.
+
+### Deltas & graph patches
+
+```python
+class EntityDelta(BaseModel):
+    entity_id: str
+    canonical_name: str | None = None
+    kind: str | None = None
+    base_attributes: dict[str, Any] = {}
+    state: dict[str, Any] = {}
+    private_state: dict[str, Any] = {}
+    merge_state: bool = True
+    add_aliases: list[str | AliasInput] = []
+    remove_aliases: list[str] = []
+    remove: bool = False
+    caused_by_episode_id: str | None = None
+    reason: str | None = None
+
+class EdgeDelta(BaseModel):
+    source_id: str
+    target_id: str
+    relation_type: str = "stance"
+    state: dict[str, Any] = {}
+    merge: bool = True
+    remove: bool = False
+    caused_by_episode_id: str | None = None
+    reason: str | None = None
+
+class StepDelta(BaseModel):
+    entities: list[EntityDelta] = []
+    edges: list[EdgeDelta] = []
+    episodes: list[EpisodeInput] = []
+    epistemic_updates: list[EpistemicUpdate] = []
+    is_flashback: bool = False
+    story_time: int | float | str | None = None
+    chapter_id: str | None = None
+    scene_id: str | None = None
+
+    def to_graph_patch(self) -> GraphPatch: ...
+```
+
+`EntityPatch` / `EdgePatch` are internal engine write shapes (they add
+`replace_*` / tombstone semantics). `GraphPatch` is the backend-neutral Tier 1–4
+mutation payload:
+
+```python
+class GraphPatch(BaseModel):
+    entities: list[EntityPatch] = []
+    edges: list[EdgePatch] = []
+
+    @property
+    def is_empty(self) -> bool: ...
+```
+
+### Epistemic models
+
 ```python
 EpistemicScope = Literal["chain", "group", "public"]
 EpistemicStatus = Literal["active", "forgotten", "suppressed"]
@@ -217,11 +384,12 @@ EpistemicSource = Literal["perception", "testimony", "inference", "memory", "ima
 EpistemicRepresentation = Literal["explicit", "implicit"]
 TruthStatus = Literal["aligned", "stale", "deceived", "false", "unknown"]
 TargetType = Literal["entity", "edge", "alias", "episode"]
+RecapCompleteness = Literal["full", "partial"]
 
 class EpistemicUpdate(BaseModel):
     scope: EpistemicScope = "chain"
-    observer_chain: list[str] = []       # required when scope='chain'
-    group_members: list[str] = []        # required when scope='group'
+    observer_chain: list[str] = []       # required for scope='chain'
+    group_members: list[str] = []        # required for scope='group'
     target_type: TargetType
     target_key: str
     status: EpistemicStatus = "active"
@@ -231,7 +399,13 @@ class EpistemicUpdate(BaseModel):
     believed_payload: dict[str, Any] | None = None
     is_deceptive: bool = False
     metadata: dict[str, Any] = {}
+```
 
+`EpistemicUpdate` validates scope/field exclusivity: `chain` requires a non-empty
+`observer_chain` and no `group_members`; `group` requires `group_members` and no
+`observer_chain`; `public` requires both to be empty.
+
+```python
 class ResolvedBelief(BaseModel):
     observer_chain: list[str]
     belief_order: int
@@ -242,10 +416,10 @@ class ResolvedBelief(BaseModel):
     source: EpistemicSource
     representation: EpistemicRepresentation
     truth_status: TruthStatus
-    as_of_step: int | None = None
+    as_of_step: int | None
     formed_at_step: int
     believed_value: dict[str, Any] | str
-    ground_truth_value: dict[str, Any] | str | None = None
+    ground_truth_value: dict[str, Any] | str | None
 
 class BeliefGap(BaseModel):
     target_type: TargetType
@@ -262,25 +436,29 @@ class EpistemicDiffReport(BaseModel):
     observer_b: str
     perspective: Literal["subjective", "omniscient"]
     gaps: list[BeliefGap] = []
-```
 
-### `VoiceExemplar`
-```python
-class VoiceExemplar(BaseModel):
-    exemplar_id: str = ""
-    timeline_id: str = "main"
+class TargetAwarenessReport(BaseModel):
+    timeline_id: str
     step: int
-    speaker_id: str
-    addressee_id: str | None = None
-    text: str
-    source_text: str = ""
-    metadata: dict[str, str] = {}
-    quality_score: float = 10.0
-    distinctiveness_score: float = 0.0
-    match_score: float = 0.0
+    target_type: TargetType
+    target_key: str
+    is_public: bool = False
+    direct_aware: list[str] = []
+    indirect_aware: list[str] = []
+    aware_by_source: dict[EpistemicSource, list[str]] = {}
+    deceived: list[str] = []
+    forgotten: list[str] = []
+    suppressed: list[str] = []
+    ignorant: list[str] = []
+    has_divergent_belief: bool = False
+    # Properties: .aware, .unaware
 ```
 
-### `ResolvedMention`
+`extract_episode_override_summary(believed_payload, metadata=None) -> str | None`
+returns `believed_payload["summary"]` or `metadata["relayed_summary"]`.
+
+### Context models
+
 ```python
 class ResolvedMention(BaseModel):
     surface_text: str
@@ -291,28 +469,61 @@ class ResolvedMention(BaseModel):
     matched_phrase: str | None = None
     alias_kind: Literal["permanent", "epithet", "disguise", "title", "inflection"] | None = None
     lang: str | None = None
-```
+    is_masked: bool = False
+    masked_real_entity_id: str | None = None
 
-### `StepDelta`
-```python
-class StepDelta(BaseModel):
-    entities: list[EntityDelta] = []
-    edges: list[EdgeDelta] = []
-    episodes: list[EpisodeRecord] = []
-    epistemic_updates: list[EpistemicUpdate] = []
-    is_flashback: bool = False
+class POVView(BaseModel):
+    mode: Literal["pov"] = "pov"
+    pov_chain: list[str] = []
+    pov_entity_ids: list[str] = []
+    pov_mode: Literal["any", "all"] = "any"
+    episode_gaps: list[EpisodeGap] = []
+    common_knowledge_episode_ids: list[str] = []
+    episode_provenance: dict[str, EpisodeEpistemicMeta] = {}
+
+class OmniscientView(BaseModel):
+    mode: Literal["omniscient"] = "omniscient"
+    episode_awareness: dict[str, TargetAwarenessReport] = {}
+    epistemic_beliefs: list[ResolvedBelief] = []
+
+class StepContext(BaseModel):
+    timeline_id: str
+    step: int
     story_time: int | float | str | None = None
     chapter_id: str | None = None
     scene_id: str | None = None
+    resolved_mentions: list[ResolvedMention] = []
+    entities: list[ProjectedEntity] = []          # co-present scene entities
+    active_edges: list[DirectedEdgeRecord] = []   # edges strictly between co-present entities
+    related_entities: list[ProjectedEntity] = []  # 1-hop off-screen neighbors
+    background_edges: list[DirectedEdgeRecord] = []
+    voice_exemplars: list[VoiceExemplar] = []
+    episodes: list[EpisodeRecord] = []
+    view: POVView | OmniscientView = OmniscientView()   # discriminated on .mode
+    entity_names: dict[str, str] = {}
+
+    @property
+    def is_pov(self) -> bool: ...
+    def to_summary(self) -> StepContextSummary: ...
 ```
 
-### `StepContext`, `EpisodeGap`, `EpisodeEpistemicMeta` & `StepContextSummary`
+Orientation metadata lives exclusively on `ctx.view`: use
+`isinstance(ctx.view, POVView)` (or `ctx.is_pov`) before reading `episode_gaps`,
+`common_knowledge_episode_ids`, or `episode_provenance`.
+
 ```python
+class GapRecapRef(BaseModel):
+    episode_id: str
+    episode_step: int
+    reported_at_step: int
+    source: EpistemicSource
+    completeness: RecapCompleteness | None = None
+
 class EpisodeGap(BaseModel):
     start_step: int
     end_step: int
     count: int
-
+    reported_episodes: list[GapRecapRef] = []
 
 class EpisodeEpistemicMeta(BaseModel):
     source: EpistemicSource = "perception"
@@ -322,142 +533,67 @@ class EpisodeEpistemicMeta(BaseModel):
     is_deceived: bool = False
     is_common_knowledge: bool = False
     informed_by: str | None = None
+    recap_completeness: RecapCompleteness | None = None
 
-
-class StepContext(BaseModel):
+class StepContextSummary(BaseModel):
     timeline_id: str
     step: int
     story_time: int | float | str | None = None
     chapter_id: str | None = None
     scene_id: str | None = None
     resolved_mentions: list[ResolvedMention] = []
-    entities: list[EntityRecord] = []                    # Co-present scene entities
-    active_edges: list[DirectedEdgeRecord] = []           # Edges strictly between co-present scene entities
-    related_entities: list[EntityRecord] = []            # 1-hop off-screen social graph neighbors
-    background_edges: list[DirectedEdgeRecord] = []       # Edges from scene entities to off-screen neighbors
-    voice_exemplars: list[VoiceExemplar] = []
-    episodes: list[EpisodeRecord] = []
-    episode_gaps: list[EpisodeGap] = []                  # Opt-in non-leaking unobserved step ranges
-    pov_chain: list[str] = []                            # Requested observer chain (e.g., ["alice", "bob"])
-    pov_entity_ids: list[str] = []                       # Requested 1st-order POV entities
-    pov_mode: Literal["any", "all"] = "any"              # Effective POV aggregation mode
-    common_knowledge_episode_ids: list[str] = []         # Returned episodes with active group/public beliefs
-    episode_provenance: dict[str, EpisodeEpistemicMeta] = {}  # episode_id -> direct vs. secondhand provenance
-    entity_names: dict[str, str] = {}                    # entity_id -> canonical_name lookup (includes POV & off-screen refs)
-    # Helper: ctx.to_summary() -> StepContextSummary (compact IDs, edge keys, counts, and resolved_mentions)
-```
-
-### `StepTransactionTrace`
-```python
-class StepTransactionTrace(BaseModel):
-    schema_version: str = "1.0"
-    timeline_id: str
-    step: int
-    lang: str | None = None
-    rerun_clean: bool = True
-    status: Literal["open", "committed", "skipped", "rolled_back"] = "open"
-    content_hash: str | None = None
-    checkpoint_metadata: dict[str, Any] = {}
-    duration_ms: float | None = None
-    context: StepContextSummary                      # resolved_mentions, injected IDs, edge keys, counts
-    audit_reports: list[DraftAuditTrace] = []        # ordered pre-commit audit_draft() attempts
-    extraction_skipped_by_policy: bool = False
-    raw_delta: StepDelta | None = None               # populated when tx.trace(include_raw_delta=True)
-    staged_delta: StepDelta | None = None
-    delta_counts: dict[str, int] = {}                # entities, edges, episodes, inform
-    staged_extra_episodes: int = 0
-    staged_extra_exemplars: int = 0
-    voice_harvest: VoiceHarvestTrace                 # candidates_extracted, gate1/gate2 rejections, staged_count, IDs
-    harvested_voice_count: int = 0
-    committed_episode_ids: list[str] = []
-    indexed_exemplar_ids: list[str] = []
-    error: str | None = None
-    usage: TransactionUsageSummary                   # per-stage StageUsageSummary + summed model-specific cost
-```
-
-### `BibleExportResult` & `BibleSyncReport`
-```python
-class BibleExportResult(BaseModel):
-    path: str | None = None
-    format: Literal["csv", "json", "md"]
-    timeline_id: str
-    at_step: int
-    entity_count: int = 0
-    alias_count: int = 0
-    edge_count: int = 0
-
-class BibleSyncReport(BaseModel):
-    source: str
-    format: Literal["csv", "json"]
-    timeline_id: str
-    step: int
-    mode: Literal["upsert", "merge", "replace"]
-    dry_run: bool = False
-    skipped: bool = False
-    content_hash: str | None = None
-    created_entities: list[str] = []
-    updated_entities: list[str] = []
-    removed_entities: list[str] = []
-    unchanged_entities: list[str] = []
-    added_aliases: list[tuple[str, str]] = []
-    removed_aliases: list[tuple[str, str]] = []
-    created_edges: list[str] = []
-    updated_edges: list[str] = []
-    removed_edges: list[str] = []
-    unchanged_edges: list[str] = []
-    inflections_generated: int = 0
-    warnings: list[str] = []
-    # Properties / helpers: report.has_changes, report.summary()
-```
-
-### `AuditIssue`, `AuditReport` & `DuplicateCandidate`
-```python
-AuditSeverity = Literal["info", "warning", "error"]
-
-class DuplicateCandidate(BaseModel):
-    duplicate_id: str
-    canonical_id: str
-    score: float                         # similarity score in [0.0, 100.0]
-    reason: str                          # e.g. "canonical_name matched alias:Mr. Darcy (100.0%)"
-    duplicate_name: str = ""
-    canonical_name: str = ""
-    duplicate_kind: str = ""
-    canonical_kind: str = ""
-    candidate_field: str = ""
-    matched_against: str = ""
-    matched_value: str = ""
-    step: int = 0
-    timeline_id: str = "main"
-
-class AuditIssue(BaseModel):
-    code: str                            # e.g. "exonym_leak", "near_duplicate_entity", "unexplained_register_flip"
-    rule_name: str
-    severity: AuditSeverity = "warning"
-    step: int
-    timeline_id: str = "main"
-    message: str
-    subject_key: str | None = None
     entity_ids: list[str] = []
-    evidence: dict[str, Any] = {}
-    suggestion: str | None = None
-
-class AuditReport(BaseModel):
-    timeline_id: str
-    steps_audited: list[int] = []
-    issues: list[AuditIssue] = []
-    rules_executed: list[str] = []
-    # Properties / helpers: report.passed, report.error_count, report.warning_count,
-    # report.info_count, report.has_issues_at_or_above(min_severity),
-    # report.by_severity(sev), report.by_code(code), report.duplicate_candidates(min_score=0.0),
-    # report.summary(),
-    # report.format_repair_instructions(min_severity="error", max_issues=None, header=..., include_snippets=True),
-    # report.to_json(indent=2), report.to_jsonl(), report.to_csv(),
-    # report.render(format="text"|"json"|"jsonl"|"csv", indent=2),
-    # report.export(path, format="auto"|"text"|"json"|"jsonl"|"csv", indent=2, excel_bom=False)
+    related_entity_ids: list[str] = []
+    active_edge_keys: list[str] = []
+    background_edge_keys: list[str] = []
+    episode_ids: list[str] = []
+    voice_exemplar_ids: list[str] = []
+    counts: dict[str, int] = {}
 ```
 
-### `EntityMergeReport`
+### Operation models
+
 ```python
+class StepCheckpoint(BaseModel):
+    timeline_id: str = "main"
+    step: int
+    content_hash: str | None = None
+    metadata: dict[str, Any] = {}
+
+class CommitResult(BaseModel):
+    timeline_id: str
+    step: int
+    episodes: list[EpisodeRecord] = []
+    exemplars: list[VoiceExemplar] = []
+    checkpoint: StepCheckpoint | None = None
+
+class ResumePlan(BaseModel):
+    timeline_id: str = "main"
+    causal: bool = True
+    reusable_steps: list[int] = []
+    pending_steps: list[int] = []
+    missing_steps: list[int] = []
+    stale_steps: list[int] = []
+    invalidated_steps: list[int] = []
+    orphaned_steps: list[int] = []
+    first_stale_step: int | None = None
+    rollback_to_step: int | None = None
+    fork_conflict_step: int | None = None
+    rollback_applied: bool = False
+    deleted_rows: int = 0
+    # Properties: .steps_to_purge, .is_up_to_date, .needs_rollback
+
+class FuzzyEntityMatch(BaseModel):
+    raw_entity_id: str
+    raw_name: str | None = None
+    matched_entity_id: str
+    matched_name: str
+    matched_on: str
+    edit_distance: int
+    action: Literal["canonicalized", "warned", "ambiguous"]
+    alias_recorded: str | None = None
+    ambiguous_candidates: list[str] = []
+
 class EntityMergeReport(BaseModel):
     timeline_id: str
     step: int
@@ -477,93 +613,1191 @@ class EntityMergeReport(BaseModel):
     episodes_migrated: int = 0
     epistemics_migrated: int = 0
     warnings: list[str] = []
-    # Helper: report.summary()
+    # Helper: .summary()
+```
+
+### Voice models
+
+```python
+class DialogueCandidate(BaseModel):
+    candidate_id: str
+    text: str
+    source_text: str = ""
+    word_count: int
+    distinctiveness_score: float
+    lexical_diversity: float
+    speaker_id: str | None = None
+    addressee_id: str | None = None
+    speaker_surface: str | None = None
+    def to_voice_exemplar(self, *, step, speaker_id=None, addressee_id=None,
+                          metadata=None, quality_score=10.0, timeline_id="main") -> VoiceExemplar: ...
+
+class VoiceExemplar(BaseModel):
+    exemplar_id: str = ""
+    timeline_id: str = "main"
+    step: int
+    speaker_id: str
+    addressee_id: str | None = None
+    text: str
+    source_text: str = ""
+    metadata: dict[str, str] = {}
+    quality_score: float = 10.0          # [0.0, 10.0]
+    distinctiveness_score: float = 0.0
+    match_score: float = 0.0             # retrieval-only annotation
 ```
 
 ---
 
-## Extension Protocols, Adapters & Policies
+## Layer 1 — Storage (`canonarc.store`)
 
-- `MemoryStore`: Storage protocol implemented by `CausalStore`. Inject a custom backend via `CanonArcEngine(store=my_store)`. `CausalStore` also provides `get_known_episode_ids()` and bounded/pre-filtered `get_lineage_episodes(..., limit=..., pov_entity_ids=..., cue_entity_ids=..., pinned_episode_ids=..., query_text=...)` backed by SQLite FTS5 (`episodes_fts`).
-- `MentionResolver`: Pluggable entity/coreference resolution protocol (`resolve(text, explicit_mentions, entities, aliases) -> list[ResolvedMention]`). Defaults to `DefaultLexicalResolver(fuzzy_threshold=88.0, *, short_name_inflection=True, ignore_patterns=(), text_normalizer=None)`, which uses word-boundary matching, short-name inflection fallback, and optional `rapidfuzz` inflection matching.
-- **Markup & Placeholder Stripping (`canonarc.text_masking`)**: Configure `CanonArcEngine(..., ignore_patterns=..., text_normalizer=...)` once to automatically mask or strip non-prose tokens across lexical resolution (`retrieve_context()` + `prev_text` halo), Gate-1/Gate-2 voice harvesting (`harvest_voice()`), vector query embeddings, and text-level audit rules (`ExonymLeakRule`, `TargetTermComplianceRule`, `ScriptConsistencyRule`, plus `AuditContext.masked_source_text` / `masked_target_text` for custom rules).
-  - **Offset-preserving masking vs. prose stripping:** Audit rules and lexical resolution use `mask_ignored_spans()` (replacing matched spans with spaces of identical length while preserving `\n`, keeping `matched_spans` and `_extract_snippet()` aligned with raw text); voice harvesting and query embeddings use `strip_ignored_spans()` (removing spans and collapsing horizontal whitespace so long markup does not starve attribution windows or pollute `VoiceExemplar.text`).
-  - **Vetted built-in pattern constants:** `COMMON_MARKUP_PATTERNS` bundles `MARKUP_HTML_COMMENTS`, `MARKUP_MARKDOWN_IMAGES`, `MARKUP_MARKDOWN_LINK_URLS` (masks `(url)` while keeping visible `[anchor]` prose), `MARKUP_HTML_TAGS` (masks tags without erasing inner prose), `MARKUP_BRACKET_PLACEHOLDERS` (`[[IMG_1]]`), `MARKUP_BRACE_PLACEHOLDERS` (`{player_name}`), and `MARKUP_PRINTF_PLACEHOLDERS` (`%s`). `COMMON_PLACEHOLDER_PATTERNS` bundles only the strict verbatim placeholder patterns (`MARKUP_BRACKET_PLACEHOLDERS`, `MARKUP_BRACE_PLACEHOLDERS`, `MARKUP_PRINTF_PLACEHOLDERS`) for use with `PlaceholderPreservationRule`.
-  - **Caveat:** Prefer specific non-greedy patterns (avoid `<b>.*?</b>` which erases inner prose), and note that `text_normalizer: Callable[[str], str]` changes string length so audit snippets fall back to `AuditContext.target_snippet_text` (normalized text).
-- `EpisodeRanker` / `EpisodicScoringPolicy`: Pluggable Tier 6 episodic memory ranker (`DefaultEpisodeRanker`) decoupled from `VoiceBank`, configurable via `SchemaPolicy.episodic_policy` (including `testimony_without_summary: Literal["verbatim", "stub", "omit"] = "omit"`).
-- `extract_episode_override_summary(believed_payload: Mapping[str, Any] | None, metadata: Mapping[str, Any] | None = None) -> str | None`: Extracts an episode summary override from `believed_payload["summary"]` or `metadata["relayed_summary"]`.
-- `ObservabilityPolicy` (`canonarc.observability`): Write-side middleware protocol (`derive_epistemics(*, step, delta, active_entities, active_edges) -> list[EpistemicUpdate]`) injected via `CanonArcEngine(observability_policy=...)`. Ships with `ExplicitWitnessPolicy` (default: compiles `EpisodeRecord.participants`/`witnesses` into `scope="group"`/`"chain"` updates and passes through explicit `delta.epistemic_updates`) and `CoLocationObservabilityPolicy(*, restricted_rooms=None, hidden_triggers=None, location_state_key="location", location_relation="located_at", agent_kinds=("character", "agent"))` (opt-in spatial/embodied policy emitting common-knowledge watermarks for co-located unrestricted agents while leaving absent agents to resolve as `"stale"`).
-- `EpisodeConsolidator` / `ConsolidationSummary` (`canonarc.episodic`): Pluggable Tier 6 episode summarizer protocol used by `consolidate_episodes_auto()` and `consolidate_chapter()`. Ships with `LLMEpisodeConsolidator(client: JsonCompletionClient, max_retries=1, max_tokens=512, temperature=0.0, min_salience=4.5, max_salience=7.5)` (reuses any `OpenAICompatibleExtractor`, `CallableExtractor`, or `CachedDeltaExtractor` with unified `TokenUsage` tracking), `CallableEpisodeConsolidator(fn)`, `HeuristicEpisodeConsolidator(max_chars=600, default_salience=6.0, max_participants=5)`, and `build_consolidation_prompt(episodes, entity_names=..., chapter_id=...)`.
-- `EngineHooks` / `BaseEngineHooks`: Middleware callbacks (`on_before_commit`, `on_after_commit`, `on_rollback`, `on_branch`, `on_gate_rejected`).
-- `AuditRule` / `CallableAuditRule` (`canonarc.audit`): Pluggable QA rule protocol (`name`, `required_tiers`, `check(ctx: AuditContext) -> Sequence[AuditIssue]`). Also exposes `run_audit_draft(...)` for pre-commit draft auditing. Built-in rules (`default_audit_rules()`):
-  - `ExonymLeakRule`: Detects untranslated `canonical_name` leakage in `target_text` when `target_name != canonical_name` (case-sensitive CJK/word-boundary matching, source-mention scoping, `base_attributes["allow_source_name"]` opt-out).
-  - `TargetTermComplianceRule`: Verifies that every entity matched in `source_text` with a `target_name` appears in `target_text` via its locked `target_name`, `lang=target_lang` / `kind="inflection"` aliases, short-name stems, or conservative leading-stem fuzzy matching. Emits `target_term_mismatch` (`severity="error"` by default) when a suspected wrong spelling/transliteration is found (e.g. `"Febi"` for `"Fibi"` or `"Herkul Poaro"` for `"Erkil Poaro"`), and `target_term_missing` (`severity="warning"` by default) for pure omissions/pronominalization. Supports `base_attributes["allow_omission"]` and `kinds` filtering.
-  - `NearDuplicateEntityRule`: Detects alias/persona/exonym hijacks and `rapidfuzz` name collisions against existing entities (`fuzzy_threshold=88.0`, `same_kind_only=True`, `base_attributes["ignore_duplicate_of"]` opt-out).
-  - `UnexplainedRegisterFlipRule`: Flags mutations to `policy.hard_filter_keys` (e.g., `register`) lacking `caused_by_episode_id` and `reason` (skipping step `0`), plus `dangling_causal_episode` errors.
-  - `RegisterVocabularyDriftRule`: Detects mixed register vocabularies (e.g., `Vi`/`ti` mixed with `formal`/`informal`) or values outside an explicit `allowed_values` set.
-  - Opt-in built-in rules (not in `default_audit_rules()`):
-    - `ScriptConsistencyRule(expected_script=None, *, severity="error", mixed_script_severity="error", allowed_tokens=None, allowed_patterns=None, allow_entity_names=True, allow_roman_numerals=True, ignore_urls=True, ignore_markup_and_placeholders=True, skip_exonym_leaks=True, snippet_radius=30)`: Zero-dependency Unicode script checker for `target_text`. Accepts a single script name (`"latin"`, `"cyrillic"`, `"greek"`, etc.), a sequence of allowed scripts (e.g. `("han", "hiragana", "katakana")` for Japanese), or `None` to infer from unambiguous BCP-47 `ctx.lang` tags (`sr-Latn`, `sr-Cyrl`, `ru`, `uk`, `bg`, `el`, `ja`, etc.; safe no-op on ambiguous tags like `sr`). Emits aggregated `script_drift` (at most one per unexpected script) and `mixed_script_token` (homoglyph contamination) issues with snippets for `format_repair_instructions()`. Auto-exempts canon-locked entity names/aliases, Roman numerals, URLs, markup/placeholders, and verbatim `ExonymLeakRule` leaks to minimize false positives and duplicate repair bullets.
-    - `PlaceholderPreservationRule(*, patterns=None, use_context_ignore_patterns=False, check_order=False, missing_severity="error", unexpected_severity="error", duplicated_severity="error", order_severity="warning", snippet_radius=30)`: Deterministic rule inspecting unmasked `source_text` and `target_text` broadest-first (without double-counting nested spans) to verify exact placeholder multiplicity. Defaults to `COMMON_PLACEHOLDER_PATTERNS` rather than `ctx.ignore_patterns` to avoid false positives on translatable markup (Markdown image alt text, HTML comments); pass `patterns=...` or `use_context_ignore_patterns=True` to customize. Pairs missing tokens with novel same-family target tokens into `placeholder_mutated` (e.g. `[[IMG_1]]` → `[[SLIKA_1]]`), and emits `placeholder_missing`, `placeholder_duplicated`, `placeholder_unexpected`, and (when `check_order=True`) `placeholder_order_mismatch`.
-    - `UntranslatedSourceRule(*, severity="error", paragraph_severity="error", similarity_threshold=92.0, min_chars=25, min_words=5, check_paragraphs=True, min_paragraph_words=6, exempt_entity_names=True, snippet_radius=40)`: Opt-in heuristic rule complementing `ScriptConsistencyRule` for same-script language pairs (e.g. EN → SR-Latn/DE/FR). Operates on masked text, exempts `allow_source_name` / identical-`target_name` entities and short utterances, and flags whole-step (`untranslated_source_echo`) or paragraph-level (`untranslated_paragraph_echo`) verbatim echoes.
-    - `OmissionGuardRule(*, min_length_ratio=0.45, max_length_ratio=2.5, min_source_chars=80, min_paragraph_ratio=0.5, min_source_paragraphs=3, min_sentence_ratio=0.45, min_source_sentences=4, empty_severity="error", truncation_severity="error", bloat_severity="warning", structure_severity="warning")`: Opt-in coarse structural guardrail operating on `strip_ignored_spans()` text so markup/placeholders do not skew ratios. Flags `empty_translation` and `translation_truncated` as `"error"`, and softer signals (`translation_bloated`, `paragraph_collapse`, `sentence_collapse`) as `"warning"`. Tune `min_length_ratio` / `max_length_ratio` for cross-script pairs (e.g. EN ↔ CJK).
-- `TierProfile` & `SchemaPolicy`: `TierProfile` (`LEXICON_ONLY` = Tiers 1+4, `STATE_ONLY` = Tiers 1–4, `FULL` = Tiers 1–6) and frozen `SchemaPolicy` dataclass on `DomainPreset.policy` defining `profile`, optional custom `enabled_tiers`, `active_tiers`, `has_tier(tier)`, convenience factories (`SchemaPolicy.lexicon_only()`, `state_only()`, `full()`, `with_tiers(...)`), `edge_layer_order`, `facade_relation`, `hard_filter_keys`, `soft_boost_weights`, `fallback_on_empty_hard_filter`, `hard_filter_mismatch_penalty`, and `episodic_policy`.
-- `TranslationPreset(policy=None, *, include_background_edges=False, show_entity_ids=False, include_kind=True, extra_attributes=("notes",), max_attr_chars=160, empty_text="", max_voice_per_speaker=None, max_context_chars=None)`: Localization preset that renders human-readable display names by default (auto-disambiguating colliding names and resolving off-screen episode/edge IDs via `StepContext.entity_names`), includes entity `[kind]` (`True`, `"non_character"`, or `False`) and truncated extra `base_attributes` (default `("notes",)`), omits empty section headers and returns `empty_text` on empty contexts, caps per-speaker voice exemplars, and trims whole lines in reverse priority order (background edges → episodes → voice → active edges → entities) when `max_context_chars` is set.
+### `StorageBackend`
+
+```python
+class StorageBackend(Protocol):
+    @property
+    def timelines(self) -> TimelineRepo: ...
+    @property
+    def graph(self) -> GraphRepo: ...
+    @property
+    def epistemics(self) -> EpistemicRepo: ...
+    @property
+    def episodes(self) -> EpisodeRepo: ...
+    @property
+    def voice(self) -> VoiceRepo: ...
+    @property
+    def checkpoints(self) -> CheckpointRepo: ...
+    @property
+    def metadata(self) -> MetadataRepo: ...
+    @property
+    def reindex(self) -> ReindexableRepo | None: ...
+    def transaction(self) -> AbstractContextManager[None]: ...
+    def close(self) -> None: ...
+```
+
+`transaction()` is atomic and **non-nested** by contract: one engine write opens at
+most one storage transaction, and all repository calls inside it are part of that
+single unit. Engine code never relies on savepoint-like nesting.
+
+### Repositories
+
+| Repository | Methods |
+| :--- | :--- |
+| `TimelineRepo` | `create`, `get`, `list_all`, `delete`, `check_rollback_conflicts`, `rollback_to`, `delete_steps`, `diff` |
+| `GraphRepo` | `get_entity`, `get_edge`, `get_edges_between`, `get_all_entities`, `get_all_edges`, `get_all_aliases`, `get_active_state`, `apply_patch(GraphPatch)`, `get_history` |
+| `EpistemicRepo` | `record_updates`, `get_active_beliefs`, `get_known_episode_beliefs`, `migrate_entity`, `get_target_observers`, `list_observer_chains` |
+| `EpisodeRepo` | `insert`, `delete`, `get`, `get_lineage_candidates`, `query`, `migrate_entity` |
+| `VoiceRepo` | `insert`, `get_lineage`, `migrate_entity` |
+| `CheckpointRepo` | `record`, `get`, `get_last_step`, `list_all` |
+| `MetadataRepo` | `get`, `set`, `delete`, `delete_prefix` |
+
+`GraphRepo` accepts only `apply_patch(GraphPatch)` for writes; tombstones are
+encoded in the patch. Engine-level write payloads (`StepDelta`, `Timeline`) never
+cross into the storage layer.
+
+Optional capability protocols:
+
+- `SnapshotExportableRepo.export_snapshot(timeline_id, target_path, *, at_step)`.
+- `WatermarkedGraphRepo.resolve_watermarked_graph(...)` — cross-table
+  watermarked-belief join; the resolver falls back to per-watermark lookups when a
+  backend does not implement it.
+- `ReindexableRepo` — bulk embedding re-index operations.
+
+### Storage record types (`canonarc.store.records`)
+
+```python
+@dataclass(frozen=True)
+class BeliefRow:
+    id: int; timeline_id: str; step: int; scope: EpistemicScope
+    observer_chain: list[str]; belief_order: int
+    target_type: TargetType; target_key: str
+    status: EpistemicStatus; source: EpistemicSource
+    representation: EpistemicRepresentation; as_of_step: int | None
+    believed_payload: dict[str, Any] | None; is_deceptive: bool
+    believed_embedding: bytes; metadata: dict[str, Any]
+    queried_chain: list[str] = []
+
+@dataclass(frozen=True)
+class WatermarkedRevisionRow:
+    # belief fields + joined graph revision
+    ...; rev_step: int | None; relation_type: str | None
+    source_id: str | None; target_id: str | None
+    is_tombstone: bool; rev_state: dict[str, Any] | None
+
+@dataclass(frozen=True)
+class TargetObserversRow:
+    is_public: bool
+    public_source: EpistemicSource | None
+    observers: set[str]
+    observer_sources: dict[str, EpistemicSource]
+    deceived_observers: set[str]
+    forgotten_observers: set[str]
+    suppressed_observers: set[str]
+    has_divergent_belief: bool
+
+@dataclass(frozen=True)
+class ObserverFilter:
+    observer_chains: tuple[tuple[str, ...], ...] = ()
+    mode: Literal["any", "all"] = "any"
+    @property
+    def is_empty(self) -> bool: ...
+    @classmethod
+    def from_chains(cls, chains, *, mode="any") -> ObserverFilter: ...
+
+@dataclass(frozen=True)
+class EpisodeQuery:
+    episode_ids: tuple[str, ...] | None = None
+    participants: tuple[str, ...] = ()
+    match_all_participants: bool = False
+    predicate: str | None = None
+    location_id: str | None = None
+    min_salience: float = 0.0
+    step_range: tuple[int, int] | None = None
+    cue_entity_ids: tuple[str, ...] = ()
+    pinned_episode_ids: tuple[str, ...] = ()
+    query_text: str = ""
+    observer_filter: ObserverFilter | None = None
+    limit: int | None = None
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    revision_id: int; timeline_id: str; record_type: str
+    valid_from_step: int; valid_to_step: int | None
+    is_tombstone: bool; payload: dict[str, Any]
+
+@dataclass(frozen=True)
+class TimelineDiffChange:
+    subject_key: str
+    timeline_a: dict[str, Any]
+    timeline_b: dict[str, Any]
+
+@dataclass(frozen=True)
+class TimelineDiff:
+    only_in_a: list[str]
+    only_in_b: list[str]
+    changed: list[TimelineDiffChange]
+    identical: list[str]
+```
+
+`WatermarkedRevisionRow.rev_state` is decoded, backend-neutral state — never raw
+SQLite `_provenance` payload JSON.
+
+### `SQLiteStore`
+
+```python
+class SQLiteStore:
+    def __init__(self, db_path: str | Path = ":memory:") -> None: ...
+    @property
+    def conn(self) -> sqlite3.Connection: ...     # diagnostics only
+    def transaction(self) -> AbstractContextManager[None]: ...
+    def close(self) -> None: ...
+    # context manager supported
+```
+
+`SQLiteStore` composes the SQLite repositories from a single `SQLiteSession`. It
+is the default backend constructed by `World(path)`.
 
 ---
 
-## Embedders (`canonarc.embedders`)
+## Layer 2 — Engine (`canonarc.engine`)
 
-- `Embedder` (Protocol): `embed_text(text: str) -> np.ndarray`, plus optional `embed_batch(texts: Sequence[str]) -> list[np.ndarray]`.
-- `OfflineNgramEmbedder(dim: int = 128)`: Default zero-dependency character/word n-gram embedder with CJK unit tokenization and Weinberger signed CRC32 feature hashing.
-- `CallableEmbedder(fn, *, batch_fn=None, embedder_id=None, dim=None)`: Wraps any custom Python function or in-process model (e.g. `SentenceTransformer.encode`).
-- `OpenAICompatibleEmbedder(*, model="text-embedding-3-small", api_key=None, base_url="https://api.openai.com/v1", timeout=30.0, headers=None, dim=None)`: Zero-dependency `urllib.request` client for OpenAI, LM Studio, LiteLLM, or vLLM `/v1/embeddings` endpoints.
-- `OllamaEmbedder(*, model="nomic-embed-text", base_url="http://localhost:11434", timeout=30.0, dim=None)`: Zero-dependency client for local Ollama `/api/embed` endpoints.
-- `embed_texts_batch(embedder, texts)` & `get_embedder_info(embedder)`: Helper utilities for batch vectorization and provenance metadata (`embedder_id`, `embedding_dim`) stored in `store_metadata`. Raises `EmbedderMismatchError` when `on_embedder_mismatch="raise"`.
+### `World`
+
+`World` is the immutable composition root. It owns storage, the shared runtime
+plugins, and the timeline tree; it holds no per-request mutable state.
+
+```python
+class World:
+    def __init__(
+        self,
+        store: str | Path | StorageBackend = ":memory:",
+        *,
+        policy: WorldPolicy | None = None,
+        plugins: WorldPlugins | None = None,
+    ) -> None: ...
+
+    # Shared services (read-only)
+    @property
+    def policy(self) -> WorldPolicy: ...
+    @property
+    def store(self) -> StorageBackend: ...
+    @property
+    def embedder(self) -> Embedder: ...
+    @property
+    def voice_bank(self) -> VoiceBank: ...
+    @property
+    def voice_scorer(self) -> VoiceQualityScorer: ...
+    @property
+    def episode_ranker(self) -> EpisodeRanker: ...
+    @property
+    def episode_consolidator(self) -> EpisodeConsolidator | None: ...
+    @property
+    def mention_resolver(self) -> MentionResolver: ...
+    @property
+    def inflection_generator(self) -> InflectionGenerator | None: ...
+    @property
+    def observability(self) -> ObservabilityPolicy: ...
+    @property
+    def text_normalizer(self) -> TextNormalizer | None: ...
+    @property
+    def ignore_patterns(self) -> tuple[re.Pattern[str], ...]: ...
+    @property
+    def plugins(self) -> WorldPlugins: ...
+
+    # Derived immutable worlds (shared store)
+    def with_policy(self, policy: WorldPolicy) -> World: ...
+    def with_plugins(self, **overrides: Unpack[WorldPluginsOverrides]) -> World: ...
+
+    # Timeline tree
+    def timeline(self, timeline_id: str = "main") -> Timeline: ...   # raises ValueError if missing
+    def branch(self, from_timeline: str, at_step: int, name: str, *,
+               metadata: Mapping[str, Any] | None = None) -> Timeline: ...
+    def list_timelines(self) -> list[TimelineInfo]: ...
+    def delete_timeline(self, timeline_id: str, *, cascade: bool = False) -> int: ...
+    def diff_timelines(self, timeline_a: str, timeline_b: str, *, at_step: int) -> TimelineDiff: ...
+
+    # Cross-timeline utilities & lifecycle
+    def reindex_embeddings(self, *, batch_size: int = 128) -> dict[str, int]: ...
+    def close(self) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None: ...
+```
+
+`with_policy()` rebuilds policy-derived defaults (notably the ingestion gate) from
+the new policy while preserving an explicitly injected custom gate.
+`with_plugins()` replaces runtime plugins while sharing the same store and policy.
+Neither mutates the original `World`.
+
+```python
+@dataclass(frozen=True)
+class WorldPlugins:
+    embedder: Embedder | None = None
+    gate: IngestionGate | None = None
+    episode_ranker: EpisodeRanker | None = None
+    episode_consolidator: EpisodeConsolidator | None = None
+    mention_resolver: MentionResolver | None = None
+    inflection_generator: InflectionGenerator | None = None
+    voice_scorer: VoiceQualityScorer | None = None
+    observability: ObservabilityPolicy | None = None
+    text_normalizer: TextNormalizer | None = None
+    hooks: tuple[EngineHooks, ...] = ()
+```
+
+Runtime plugins are never serialized as policy.
+
+```python
+world = World(
+    "story.sqlite",
+    policy=simulation_config(),
+    plugins=WorldPlugins(
+        hooks=(TelemetryHooks(),),
+        observability=CoLocationObservabilityPolicy(...),
+        voice_scorer=LLMVoiceQualityScorer(extractor),
+    ),
+)
+```
+
+### `Timeline`
+
+A `Timeline` is an immutable, concurrency-safe operational handle bound to one
+`timeline_id`. It holds no reference to `World`; all dependencies flow through the
+internal immutable `EngineContext` bundle.
+
+```python
+class Timeline:
+    timeline_id: str
+    entities: EntityService
+    epistemics: EpistemicService
+    episodes: EpisodeService
+    voice: VoiceService
+    checkpoints: CheckpointService
+
+    def clone(self) -> Timeline: ...
+    @property
+    def policy(self) -> WorldPolicy: ...
+    @property
+    def text_processor(self) -> TextProcessor: ...
+    @property
+    def inflection_generator(self) -> InflectionGenerator | None: ...
+    @property
+    def metadata(self) -> TimelineMetadata: ...
+
+    # Primary step loop
+    def retrieve_context(self, step: int, query: RetrievalQuery | None = None, *,
+                         coordinates: StepCoordinates | None = None) -> StepContext: ...
+    def step(self, step: int, query: RetrievalQuery | None = None, *,
+             coordinates: StepCoordinates | None = None, rerun_clean: bool = True,
+             content_hash: str | None = None,
+             checkpoint_metadata: Mapping[str, object] | None = None) -> StepTransaction: ...
+    def commit_step(self, step: int, *, delta: StepDelta | None = None,
+                    exemplars: Sequence[VoiceExemplar] = (),
+                    episodes: Sequence[EpisodeInput] = (), bypass_gate: bool = False,
+                    content_hash: str | None = None,
+                    checkpoint_metadata: Mapping[str, Any] | None = None,
+                    record_checkpoint: bool = True) -> CommitResult: ...
+    def apply_graph_patch(self, step: int, patch: GraphPatch, *,
+                          record_checkpoint: bool = False) -> CommitResult: ...
+
+    # Read-only metadata & snapshot surface
+    def info(self) -> TimelineInfo: ...
+    def snapshot(self, at_step: int | None = None, *, include_edges: bool = True,
+                 include_episodes: bool = False) -> TimelineSnapshot: ...
+
+    # History & time travel
+    def branch(self, at_step: int, name: str, *,
+               metadata: Mapping[str, Any] | None = None) -> Timeline: ...
+    def rollback_to(self, step: int, *, force: bool = False) -> int: ...
+    def get_history(self, subject_key: str, *, record_type: str | None = None) -> list[HistoryEntry]: ...
+    def export_snapshot(self, target_path: str | Path, *, at_step: int) -> Path: ...
+```
+
+`commit_step()` merges `episodes` into `delta.episodes` before entering the
+pipeline, so a step can never apply its delta twice. It records a checkpoint by
+default; pass `record_checkpoint=False` for pure data writes.
+
+`apply_graph_patch()` is the Layer 3 import/sync entrypoint: the patch is already
+normalized, so tier gating and observability derivation are bypassed.
+
+`TimelineMetadata` is the narrow key-value facade used by sync watermarks:
+`get(key)`, `set(key, value)`, `delete(key)`, `delete_prefix(prefix)`.
+
+### Retrieval query types
+
+```python
+@dataclass(frozen=True)
+class RetrievalQuery:
+    text: str = ""
+    prev_text: str = ""
+    mentions: tuple[str, ...] = ()
+    pov: POVSpec | None = None
+    top_k_voice: int | None = None
+    top_k_episodes: int | None = None
+    edge_types: tuple[str, ...] | None = None
+    location_id: str | None = None
+    inclusive: bool = False
+    fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only"
+    voice_constraints: tuple[tuple[str, str], ...] = ()
+    lang: str | None = None
+
+@dataclass(frozen=True, slots=True)
+class StepCoordinates:
+    story_time: float | str | None = None
+    chapter_id: str | None = None
+    scene_id: str | None = None
+```
+
+Retrieval filters only on text/mentions/POV/edges/location. Narrative-time
+coordinates are passed separately via `coordinates=` and copied onto the
+`StepContext`; they never affect retrieval cutoffs.
+
+```python
+query = RetrievalQuery(
+    text='Arthur glared at the old wizard. "Speak truth now!"',
+    mentions=("Arthur", "the old wizard"),
+    pov=POVSpec.single("char_arthur", epistemic_default="closed"),
+    top_k_episodes=5,
+    voice_constraints=(("channel", "radio"),),
+)
+ctx = timeline.retrieve_context(85, query, coordinates=StepCoordinates(chapter_id="ch_4"))
+```
+
+`top_k_voice` defaults to `3` when Tier 5 is active and `0` otherwise;
+`top_k_episodes` defaults to `5` when Tier 6 is active and `0` otherwise.
+
+### `StepTransaction`
+
+`StepTransaction` owns retrieval, mutation staging, and one atomic commit/rollback.
+It deliberately contains no LLM extraction, voice harvesting, auditing, or trace
+bookkeeping — those live in `canonarc.workflows.StepRunner`.
+
+```python
+with timeline.step(85, query) as tx:
+    ctx = tx.context                 # POV-projected StepContext
+    tx.stage_delta(delta)            # composes multiple staged deltas
+    tx.stage_episodes([ep_input])    # convenience for StepDelta(episodes=[...])
+    tx.stage_exemplars(exemplars, bypass_gate=False)
+    tx.set_checkpoint(content_hash=..., metadata={...})
+# clean exit -> atomic commit; exception -> no database change
+```
+
+Read surface: `tx.context`, `tx.status` (`"open" | "committed" | "skipped" |
+"rolled_back"`), `tx.result` (`CommitResult | None` after exit), `tx.error`.
+
+With `rerun_clean=True` (default), the transaction first checks child-branch
+conflict safety, retrieves at `step`, and on clean exit rolls the timeline back to
+`step - 1` before persisting the new state in the same storage transaction. All
+embedding/network I/O happens in `WritePipeline.prepare()` **before** the storage
+transaction opens.
+
+### `TimelineSnapshot`
+
+```python
+@dataclass(frozen=True, slots=True)
+class TimelineSnapshot:
+    timeline_id: str
+    step: int
+    entities: tuple[EntityRecord, ...]
+    aliases: tuple[AliasRecord, ...]
+    edges: tuple[DirectedEdgeRecord, ...]
+    episodes: tuple[EpisodeRecord, ...]
+    policy: WorldPolicy | None
+    text_processor: TextProcessor | None
+```
+
+`timeline.snapshot(at_step, include_edges=True, include_episodes=False)` returns
+an immutable read-only view for Layer 3 toolkits.
+
+### `EngineContext` & `TextProcessor` (internal)
+
+`EngineContext` is the immutable dependency bundle shared by `World` and every
+`Timeline` handle. It is internal and no longer reachable through `Timeline`.
+`TextProcessor` (`timeline.text_processor`) is the shared text helper:
+
+```python
+class TextProcessor:
+    def mask(self, text: str) -> str: ...          # offset-preserving ignore-pattern masking + normalizer
+    def strip(self, text: str) -> str: ...         # remove ignored spans & collapse whitespace
+    def resolve_mentions(self, text, explicit_mentions, entities, aliases, *,
+                         lang=None) -> list[ResolvedMention]: ...
+```
 
 ---
 
-## Extractors & Token Telemetry (`canonarc.extractors`)
+## Timeline Services
 
-- `DeltaExtractor` (Protocol): `extract_delta(prompt: str, scene_text: str) -> StepDelta` (extractors may also implement `extract_delta_messages(system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta` for prefix-cache-friendly split prompts).
-- `JsonCompletionClient` (`@runtime_checkable` Protocol): `call_json_api(prompt: str, *, system_prompt: str | None = None, max_tokens: int | None = None, temperature: float | None = None) -> tuple[str, TokenUsage]`. Implemented by `OpenAICompatibleExtractor`, `CallableExtractor`, and `CachedDeltaExtractor` so all three LLM subsystems (`DeltaExtractor`, `LLMInflectionGenerator`, `LLMVoiceQualityScorer`) can share one adapter and unified `on_usage` accounting.
-- `CallableExtractor(fn=None, *, messages_fn=None, model=None, system_prompt=None, max_retries=1, repair_fn=None, on_usage=None)`:
-  - Wraps either a 2-arg `(prompt: str, schema: dict)` callable (`fn`) or a 3-arg `(system_prompt: str, user_prompt: str, schema: dict)` callable (`messages_fn`) with `<think>` block stripping, Markdown JSON fence stripping, Pydantic validation, and automatic validation-error retry prompts.
-  - Implements `extract_delta_messages(...)` so LangChain and custom SDK wrappers receive split `(system_prompt, user_prompt)` messages with `system_prompt` kept byte-identical across retries for provider prompt caching.
-  - Implements `call_json_api(prompt, *, system_prompt=None, max_tokens=None, temperature=None, schema=None) -> tuple[str, TokenUsage]` for generic JSON completions (`LLMInflectionGenerator`, `LLMVoiceQualityScorer`), passing `schema={}` by default (instead of `StepDelta`'s schema) and forwarding `max_tokens`/`temperature` only when accepted by the underlying callable.
-  - Callables may return either `str | dict | StepDelta` or a `(payload, usage)` tuple (accepting `TokenUsage` or OpenAI/DeepSeek/Anthropic/LangChain usage dicts), automatically populating `last_usage`, `total_usage`, optional `on_usage(TokenUsage)` callback, and `CachedDeltaExtractor` cache keys (`model`) and usage logs.
-- `OpenAICompatibleExtractor(*, model="gpt-4o-mini", api_key=None, base_url="https://api.openai.com/v1", temperature=0.0, max_tokens=None, reasoning_effort=None, response_format=None, use_json_object_format=True, timeout=120.0, max_retries=1, system_prompt=..., headers=None, on_usage=None)`:
-  - Zero-dependency HTTP client for OpenAI-compatible `/chat/completions` endpoints with transient HTTP retry (`429`, `5xx`), automatic fallback when an endpoint rejects `response_format={"type": "json_object"}`, and `last_usage` / `total_usage` / `on_usage(TokenUsage)` tracking.
-  - **Convenience Factory Methods:**
-    - `OpenAICompatibleExtractor.from_lmstudio(*, model=None, base_url=None, ...)`: Connects to local LM Studio (`http://localhost:1234/v1`) and auto-discovers the currently loaded LLM via `resolve_lmstudio_model()` when `model` is omitted.
-    - `OpenAICompatibleExtractor.from_gemini(*, model=None, api_key=None, ...)`: Pre-configured for Google Gemini's OpenAI-compatible endpoint (`GEMINI_API_KEY`).
-    - `OpenAICompatibleExtractor.from_deepseek(*, model=None, api_key=None, ...)`: Pre-configured for the DeepSeek API (`DEEPSEEK_API_KEY`).
-- `CachedDeltaExtractor(extractor, cache_dir, *, model_id=None, system_prompt=None, bypass_cache=False)`:
-  - Content-addressed SHA-256 disk-caching wrapper around any `DeltaExtractor`. Tracks both `billable_usage` (0 tokens on cache hits) and `historical_usage` (`TokenUsage`).
-  - Exposes `.model` (alias for `model_id`) and passes `call_json_api(...)` through to the wrapped `JsonCompletionClient` so the same handle can be shared with `LLMInflectionGenerator` and `LLMVoiceQualityScorer`.
-- `TokenUsage`: Dataclass recording `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `reasoning_tokens`, `api_calls`, `cache_hits`, `cache_misses`, `retry_count`, `validation_errors`, `latency_ms`, `.estimate_cost_usd(...)`, and `.from_api_usage(usage_dict)` (normalizing OpenAI, DeepSeek, Anthropic, and LangChain `usage_metadata` dicts).
-- `load_dotenv(dotenv_path=".env", *, override=False) -> dict[str, str]`: Zero-dependency `.env` loader.
+### `EntityService` (`timeline.entities`)
+
+```python
+def register(self, entity: EntityInput, *, aliases: Sequence[str | AliasInput] = (),
+             step: int = 0, target_lang: str | None = None,
+             auto_inflect: bool = True) -> None: ...
+def seed(self, entities: Sequence[EntityInput], *, step: int = 0,
+         target_lang: str | None = None, auto_inflect: bool = True,
+         batch_size: int = 25, apply_fuzzy_guard: bool = True) -> None: ...
+def expand_inflections(self, entity_id: str, *, target_lang: str | None = None,
+                       step: int | None = None) -> list[AliasRecord]: ...
+def merge(self, duplicate_id: str, canonical_id: str, *, step: int | None = None,
+          merge_attributes: bool = True, migrate_edges: bool = True,
+          migrate_voice: bool = True, migrate_episodes: bool = True,
+          conflict_strategy: Literal["canonical_wins", "duplicate_wins"] = "canonical_wins",
+          allow_kind_mismatch: bool = False, reason: str | None = None,
+          dry_run: bool = False) -> EntityMergeReport: ...
+```
+
+`register()` auto-registers `base_attributes["target_name"]` as a
+`kind="permanent"` alias and generated forms as `kind="inflection"` aliases.
+`merge()` atomically migrates aliases, attributes, edges, location references,
+voice exemplars, episodes, and epistemic rows, then tombstones the duplicate.
+
+### `EpistemicService` (`timeline.epistemics`)
+
+```python
+def record(self, step: int, updates: Sequence[EpistemicUpdate]) -> list[int]: ...
+
+def record_belief(self, step: int, *, observer_chain: Sequence[str],
+                  target_type: TargetType, target_key: str,
+                  status: EpistemicStatus = "active",
+                  source: EpistemicSource = "perception",
+                  representation: EpistemicRepresentation = "explicit",
+                  as_of_step: int | None = None,
+                  believed_payload: dict[str, Any] | None = None,
+                  is_deceptive: bool = False,
+                  metadata: dict[str, Any] | None = None) -> list[int]: ...
+
+def record_common_knowledge(self, step: int, *, group_members: Sequence[str] = (),
+                            target_type: TargetType, target_key: str,
+                            public: bool = False,
+                            status: EpistemicStatus = "active",
+                            source: EpistemicSource = "perception",
+                            representation: EpistemicRepresentation = "explicit",
+                            as_of_step: int | None = None,
+                            believed_payload: dict[str, Any] | None = None,
+                            is_deceptive: bool = False,
+                            metadata: dict[str, Any] | None = None) -> list[int]: ...
+
+def propagate_episode_awareness(self, step: int, *, episode_ids: Sequence[str],
+                                listeners: Sequence[str],
+                                source: EpistemicSource = "testimony",
+                                common_knowledge: bool = True,
+                                co_present: Sequence[str] = (),
+                                status: EpistemicStatus = "active",
+                                representation: EpistemicRepresentation = "explicit",
+                                as_of_step: int | None = None,
+                                believed_payload: dict[str, Any] | None = None,
+                                is_deceptive: bool = False,
+                                metadata: dict[str, Any] | None = None) -> list[int]: ...
+
+def resolve_pov(self, observer_chain: Sequence[str], *, at_step: int | None = None,
+                epistemic_default: Literal["closed", "open"] | None = None,
+                include_ground_truth: bool = False) -> list[ResolvedBelief]: ...
+
+def diff(self, observer_a: str, observer_b: str, *, at_step: int | None = None,
+         perspective: Literal["subjective", "omniscient"] = "subjective",
+         target_types: Sequence[TargetType] | None = None,
+         epistemic_default: Literal["closed", "open"] | None = None) -> EpistemicDiffReport: ...
+
+def query_awareness(self, target_type: TargetType, target_key: str, *,
+                    at_step: int | None = None,
+                    candidate_observers: Sequence[str] | None = None,
+                    agent_kinds: Sequence[str] = ("character", "agent"),
+                    epistemic_default: Literal["closed", "open"] | None = None,
+                    sources: Collection[EpistemicSource] | None = None) -> TargetAwarenessReport: ...
+```
+
+`record_belief()` and `record_common_knowledge()` compute a zero-leak
+`believed_embedding` at write time when an episode override summary is present.
+`diff()` with `perspective="subjective"` compares `[A]` against `[A, B]` without
+exposing ground truth; `perspective="omniscient"` compares `[A]` against `[B]`
+and attaches `ground_truth_value`.
+
+### `EpisodeService` (`timeline.episodes`)
+
+```python
+def index(self, step: int, episodes: Sequence[EpisodeInput]) -> list[EpisodeRecord]: ...
+
+def query(self, *, cutoff_step: int | None = None, query: EpisodeQuery | None = None,
+          participants: Sequence[str] = (), match_all_participants: bool = False,
+          predicate: str | None = None, location_id: str | None = None,
+          known_to: Sequence[str] = (), min_salience: float = 0.0,
+          step_range: tuple[int, int] | None = None) -> list[EpisodeRecord]: ...
+
+def count_consolidatable(self, step: int, *, before_step: int,
+                         chapter_id: str | None = None,
+                         config: ConsolidationConfig | None = None) -> int: ...
+
+def consolidate(self, step: int, *, before_step: int, summary: str,
+                episode_id: str | None = None, chapter_id: str | None = None,
+                location_id: str | None = None,
+                key_participant_ids: Sequence[str] | None = None,
+                config: ConsolidationConfig | None = None) -> EpisodeRecord | None: ...
+
+def consolidate_auto(self, step: int, *, before_step: int,
+                     consolidator: EpisodeConsolidator | None = None,
+                     chapter_id: str | None = None,
+                     config: ConsolidationConfig | None = None) -> list[EpisodeRecord]: ...
+
+def consolidate_chapter(self, step: int, chapter_id: str, *,
+                        before_step: int | None = None,
+                        consolidator: EpisodeConsolidator | None = None,
+                        config: ConsolidationConfig | None = None) -> list[EpisodeRecord]: ...
+```
+
+`index()` embeds episodes (batched when the embedder supports it) and writes them
+through the unified pipeline. `consolidate()` is the low-level primitive taking an
+explicit summary; `consolidate_auto()`/`consolidate_chapter()` resolve a
+consolidator (`explicit argument → world plugin`) and summarize in bounded
+batches. All three protect causal provenance pins, deceived POV records, and child
+branches (`TimelineBranchConflictError` unless `force=True` in the config).
+
+### `VoiceService` (`timeline.voice`)
+
+```python
+def extract_candidates(self, text: str, *, source_text: str = "",
+                       step: int | None = None, prev_text: str = "",
+                       next_text: str = "", lang: str | None = None,
+                       staged_delta: StepDelta | None = None) -> list[DialogueCandidate]: ...
+
+def harvest(self, text: str, *, step: int, context: StepContext,
+            source_text: str = "", lang: str | None = None,
+            prev_text: str = "", next_text: str = "",
+            staged_delta: StepDelta | None = None,
+            scorer: VoiceQualityScorer | None = None,
+            min_quality: float | None = None,
+            require_speaker: bool = True,
+            infer_addressee: bool = True,
+            extra_metadata: Mapping[str, str] | None = None) -> VoiceHarvestResult: ...
+
+def index(self, step: int, exemplars: Sequence[VoiceExemplar], *,
+          bypass_gate: bool = False) -> list[VoiceExemplar]: ...
+```
+
+`VoiceHarvestResult` carries `exemplars`, `candidates_extracted`,
+`gate1_rejected`, `gate2_rejected`, `requires_bypass_gate`. Harvesting is a
+zero-work no-op returning `[]` when Tier 5 is disabled.
+
+### `CheckpointService` (`timeline.checkpoints`)
+
+```python
+def get(self, step: int) -> StepCheckpoint | None: ...
+def is_committed(self, step: int, *, content_hash: str | None = None,
+                 metadata_match: Mapping[str, Any] | None = None) -> bool: ...
+def last_step(self) -> int | None: ...
+def list_all(self, *, cutoff_step: int | None = None) -> list[StepCheckpoint]: ...
+def plan_resume(self, step_hashes: Sequence[tuple[int, str]], *,
+                causal: bool | None = None,
+                metadata_match: Mapping[str, Any] | None = None,
+                apply_rollback: bool = False, force: bool = False,
+                prune_tail: bool = True) -> ResumePlan: ...
+```
+
+`plan_resume()` defaults `causal` to `True` when any stateful tier (2, 3, 5, or 6)
+is active and `False` for `LEXICON_ONLY`. In causal mode the first missing or
+mismatched step invalidates the suffix and computes `rollback_to_step`; in
+non-causal mode steps are evaluated independently and `apply_rollback=True` purges
+only exact stale/orphaned steps. `compute_step_hash(text, *, model=None,
+prompt_version=None, extra=None)` is the companion helper (exported from
+`canonarc.engine`).
 
 ---
 
-## Inflection Generators (`canonarc.inflections`)
+## Layer 2 — Epistemics (`canonarc.epistemics`)
 
-- `InflectionRequest`: Frozen dataclass (`name`, `lang`, `gender=None`, `kind="character"`, `declension=None`) for batched morphological inflection requests.
-- `InflectionGenerator` (Protocol): `generate_inflections(name, lang, *, gender=None, kind="character", declension=None) -> list[str]`.
-- `CallableInflectionGenerator(fn, *, use_cache=True)`: Wraps any Python callable with in-memory caching and `generate_inflections_batch(items, *, batch_size=25)`.
-- `LLMInflectionGenerator(extractor, *, cache_dir=None, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=...)`: One-shot and batched (`generate_inflections_batch(items, *, batch_size=25)`) LLM inflection generator backed by any `JsonCompletionClient` (`OpenAICompatibleExtractor`, `CallableExtractor`, `CachedDeltaExtractor`, or custom client), with shared per-item memory + disk caching, language-grouped integer-indexed batch prompts, per-item fallback on dropped IDs, and `last_usage` / `total_usage` tracking.
-- `generate_inflections_batch(generator, items, *, batch_size=25) -> list[list[str]]`: Dispatcher helper that calls `generator.generate_inflections_batch()` when available and falls back to per-item calls for custom generators.
-- `build_inflection_prompt(...)` / `build_batch_inflection_prompt(items)`: Deterministic single-item and batched JSON prompt builders.
+```python
+from canonarc.epistemics import (
+    POVSpec, ResolvedPOV, EpistemicProjector,
+    GraphProjection, MentionProjection,
+    project_scene_for_pov, resolve_epistemic_disguises,
+    resolve_pov, epistemic_diff, query_awareness, collect_omniscient_beliefs,
+)
+```
+
+### `POVSpec` / `ResolvedPOV`
+
+```python
+@dataclass(frozen=True)
+class POVSpec:
+    entity_ids: tuple[str, ...] = ()
+    chain: tuple[str, ...] = ()
+    mode: Literal["any", "all"] = "any"
+    epistemic_default: Literal["closed", "open"] | None = None
+    include_epistemic_gaps: bool = False
+
+    @classmethod
+    def single(cls, entity_id, *, epistemic_default=None,
+               include_epistemic_gaps=False) -> POVSpec: ...
+    @classmethod
+    def multi(cls, entity_ids, *, mode="any", epistemic_default=None,
+              include_epistemic_gaps=False) -> POVSpec: ...
+    @classmethod
+    def nested(cls, *chain, epistemic_default=None,
+               include_epistemic_gaps=False) -> POVSpec: ...
+
+@dataclass(frozen=True)
+class ResolvedPOV:
+    observer_chains: tuple[tuple[str, ...], ...]
+    pov_chain: tuple[str, ...]
+    pov_entity_ids: tuple[str, ...]
+    pov_mode: Literal["any", "all"]
+    pov_root_ids: frozenset[str]
+    epistemic_default: Literal["closed", "open"]
+    @property
+    def is_pov(self) -> bool: ...
+    @classmethod
+    def from_spec(cls, pov, *, default_visibility) -> ResolvedPOV: ...
+```
+
+`POVSpec.nested("bob", "alice")` resolves as a single higher-order chain and
+always uses `mode="all"`. Multiple first-order observers use
+`POVSpec.multi([...], mode="any" | "all")`.
+
+### `EpistemicProjector`
+
+`EpistemicProjector` is the single owner of all `BeliefRow` reads and POV episode
+classification. It is constructed per retrieval with
+`(store, timeline_id, cutoff_step, pov: ResolvedPOV, graph: GraphPolicy, episodic: EpisodicPolicy)`.
+
+```text
+def prepare(self) -> None: ...
+def project_mentions(self, raw_mentions, aliases) -> MentionProjection: ...
+def project_graph(self, scene_entities, scene_edges, neighbor_entities,
+                  background_edges, *, disguise_masks, pierced_disguises,
+                  has_episodes) -> GraphProjection: ...
+def project_episodes(self, candidates: Sequence[tuple[EpisodeRecord, bytes]])
+    -> list[ProjectedEpisode]: ...
+def compute_episode_gaps(self) -> list[EpisodeGap]: ...
+def build_omniscient_view(self, active_entities, episodes) -> OmniscientView: ...
+def build_pov_view(self, ranked_episodes, projected_by_id: Mapping[str, ProjectedEpisode], *,
+                   include_gaps: bool) -> POVView: ...
+```
+
+All POV episode visibility, summary/embedding substitution, common-knowledge
+detection, and provenance classification go through this one classifier; both
+`project_episodes()` and `compute_episode_gaps()` share it. Because projection
+happens before ranking, even custom `EpisodeRanker` plugins see only redacted
+summaries and embeddings.
+
+### Standalone resolver functions
+
+```text
+resolve_pov(store, timeline_id, cutoff_step, observer_chain, *,
+            epistemic_default="open", include_ground_truth=False,
+            include_episodes=True) -> list[ResolvedBelief]
+
+epistemic_diff(store, timeline_id, cutoff_step, observer_a, observer_b, *,
+               perspective="subjective", target_types=None,
+               epistemic_default="open") -> EpistemicDiffReport
+
+query_awareness(store, timeline_id, cutoff_step, target_type, target_key, *,
+                candidate_observers=None, agent_kinds=("character", "agent"),
+                epistemic_default="open", sources=None) -> TargetAwarenessReport
+
+collect_omniscient_beliefs(store, timeline_id, cutoff_step) -> list[ResolvedBelief]
+```
+
+The same behavior is exposed on a timeline as
+`timeline.epistemics.resolve_pov(...)`, `.diff(...)`, `.query_awareness(...)`.
 
 ---
 
-## Voice Quality Scorers (`canonarc.voice`)
+## Layer 3 — Workflows (`canonarc.workflows`)
 
-- `VoiceScoreResult`: Frozen dataclass (`score: float`, `reason: str = ""`, `metadata_updates: dict[str, str] = {}`) returned by Gate-2 voice quality scorers (scores clamped to `[0.0, 10.0]`).
-- `VoiceQualityScorer` (Protocol): `score_candidate(candidate: DialogueCandidate, *, metadata: dict[str, str], context: StepContext | None = None) -> float | VoiceScoreResult` (plus optional `score_candidates_batch(...)`).
-- `HeuristicVoiceQualityScorer(*, optimal_min_words=16, optimal_max_words=45, distinctiveness_weight=4.2, lexical_diversity_weight=2.3, length_weight=1.5, attribution_weight=1.2, expressiveness_weight=0.8, artifact_penalty=2.5)`: Default zero-LLM deterministic Gate-2 scorer used by `CanonArcEngine` when `voice_scorer` is not provided.
-- `CallableVoiceQualityScorer(fn)`: Wraps any 1-, 2-, or 3-argument Python callable returning `float | VoiceScoreResult`.
-- `LLMVoiceQualityScorer(extractor, *, batch_size=15, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=..., fallback_scorer=None)`: Batched LLM Gate-2 judge backed by any `JsonCompletionClient` (`OpenAICompatibleExtractor`, `CallableExtractor`, `CachedDeltaExtractor`, or custom client) with `last_usage` / `total_usage` tracking.
-- `score_voice_candidates_batch(scorer, candidates, metadatas, *, context=None) -> list[VoiceScoreResult]`: Dispatcher helper calling `scorer.score_candidates_batch()` when available with per-item fallback.
+### `StepRunner`
+
+```python
+class StepRunner:
+    def __init__(self, timeline: Timeline, *, adapter: PromptAdapter | None = None,
+                 extractor: DeltaExtractor | None = None,
+                 auditor: AuditService | None = None,
+                 extraction: ExtractionConfig | None = None) -> None: ...
+
+    def extract_delta(self, ctx: StepContext, scene_text: str, *,
+                      prev_text: str = "", next_text: str = "",
+                      known_entity_scope: KnownEntityScope = "scene",
+                      max_roster_entities: int | None = None,
+                      usage: UsageCollector | None = None) -> ExtractionOutcome: ...
+
+    def run_step(self, step: int, scene_text: str, *,
+                 query: RetrievalQuery | None = None,
+                 coordinates: StepCoordinates | None = None,
+                 draft_text: str | None = None,
+                 harvest_voice: bool = False, audit_draft: bool = False,
+                 rerun_clean: bool = True, content_hash: str | None = None,
+                 checkpoint_metadata: dict[str, Any] | None = None,
+                 prev_text: str = "", next_text: str = "",
+                 known_entity_scope: KnownEntityScope = "scene",
+                 max_roster_entities: int | None = None) -> StepRunResult: ...
+```
+
+`run_step()` executes retrieve → optional draft audit → extract → optional voice
+harvest → one atomic commit, and returns the commit plus a `StepTrace`.
+
+```python
+@dataclass(frozen=True, slots=True)
+class ExtractionOutcome:
+    raw_delta: StepDelta
+    normalized_delta: StepDelta
+    fuzzy_matches: tuple[FuzzyEntityMatch, ...] = ()
+    skipped_by_policy: bool = False
+
+@dataclass(frozen=True, slots=True)
+class StepRunResult:
+    commit: CommitResult | None
+    trace: StepTrace
+```
+
+`extract_delta()` returns an empty, `skipped_by_policy=True` outcome when Tier 3
+is disabled, and raises `ValueError` when no extractor is configured.
+
+### Traces (`canonarc.workflows.traces`)
+
+```python
+KnownEntityScope = Literal["scene", "characters_compact", "all_compact"]
+
+class VoiceHarvestTrace(BaseModel):
+    candidates_extracted: int = 0
+    gate1_rejected: int = 0
+    gate2_rejected: int = 0
+    staged_count: int = 0
+    staged_exemplar_ids: list[str] = []
+
+class DraftAuditTrace(BaseModel):
+    attempt: int
+    label: str | None = None
+    passed: bool
+    error_count: int = 0
+    warning_count: int = 0
+    info_count: int = 0
+    report: Any
+
+class StepTrace(BaseModel):
+    schema_version: str = "1.0"
+    timeline_id: str
+    step: int
+    lang: str | None = None
+    rerun_clean: bool = True
+    status: Literal["open", "committed", "skipped", "rolled_back"] = "open"
+    content_hash: str | None = None
+    checkpoint_metadata: dict[str, Any] = {}
+    duration_ms: float | None = None
+    context: StepContextSummary
+    audit_reports: list[DraftAuditTrace] = []
+    extraction_skipped_by_policy: bool = False
+    raw_delta: StepDelta | None = None
+    staged_delta: StepDelta | None = None
+    fuzzy_entity_matches: list[FuzzyEntityMatch] = []
+    delta_counts: dict[str, int] = {}
+    staged_extra_episodes: int = 0
+    staged_extra_exemplars: int = 0
+    voice_harvest: VoiceHarvestTrace
+    harvested_voice_count: int = 0
+    committed_episode_ids: list[str] = []
+    indexed_exemplar_ids: list[str] = []
+    error: str | None = None
+    usage: TransactionUsageSummary
+```
+
+`TransactionUsageSummary` / `StageUsageSummary` aggregate token, cache, retry,
+latency, and model-specific `estimated_cost_usd` metrics per stage; the rolled-up
+cost sums each stage rather than re-pricing combined tokens under one model.
+
+### Extraction configuration & helpers
+
+```python
+@dataclass(frozen=True)
+class ExtractionSchemaOptions:
+    include_aliases: bool = True
+    include_base_attributes: bool = True
+    include_entity_removal: bool = True
+    include_flashbacks: bool = True
+    include_hierarchy: bool = True
+    include_salience: bool = True
+    include_metadata: bool = False
+    include_epistemic_advanced: bool = False
+    compact: bool = True
+
+@dataclass(frozen=True)
+class ExtractionConfig:
+    schema: ExtractionSchemaOptions = ExtractionSchemaOptions()
+    fuzzy_guard: FuzzyEntityGuardConfig = FuzzyEntityGuardConfig()
+```
+
+Timeline-bound helpers (preferred; import from `canonarc.workflows.extraction`):
+
+```text
+build_extraction_messages_for_timeline(timeline, ctx, scene_text, *,
+    adapter=None, extraction=None, prev_text="", next_text="", compact_schema=None,
+    known_entity_scope="scene", max_roster_entities=None) -> tuple[str, str]
+
+build_extraction_prompt_for_timeline(timeline, ctx, scene_text, **kwargs) -> str
+
+normalize_delta_for_timeline(timeline, delta, *, step=None,
+    fuzzy_match_max_edit_distance=None, fuzzy_match_mode=None,
+    fuzzy_match_record_alias=None, matches_out=None) -> StepDelta
+```
+
+Snapshot-bound low-level helpers (for custom pipelines that already hold a
+`TimelineSnapshot`):
+
+```text
+build_extraction_schema(graph: GraphPolicy | None = None,
+                        extraction: ExtractionConfig | None = None) -> dict[str, Any]
+build_extraction_messages_impl(snapshot, policy, ctx, scene_text, *, ...) -> tuple[str, str]
+normalize_delta_impl(snapshot, delta, *, step=None, ...) -> StepDelta
+format_compact_entity_roster(snapshot, ctx, *, seen_entity_ids, scope,
+                             max_roster_entities=None) -> tuple[str, str] | None
+```
+
+`known_entity_scope="characters_compact"` appends a terse cast roster of other
+active characters; `"all_compact"` includes all entity kinds. `max_roster_entities`
+bounds the roster on large corpora.
+
+### LLM workflow adapters
+
+- `LLMEpisodeConsolidator(client: JsonCompletionClient, *, max_retries=1, max_tokens=512, temperature=0.0, min_salience=4.5, max_salience=7.5)` — Tier 6 batch summarizer.
+- `LLMVoiceQualityScorer(extractor: JsonCompletionClient, *, batch_size=15, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=..., fallback_scorer=None)` — batched Gate-2 judge.
+- `LLMInflectionGenerator(extractor: JsonCompletionClient, *, cache_dir=None, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=...)` — batched morphological inflections.
+- `DEFAULT_EXTRACTION_INSTRUCTIONS`, `build_consolidation_prompt(...)`.
+
+All three share the `JsonCompletionClient` protocol and unified `UsageCollector` /
+`record_usage` telemetry.
+
+---
+
+## Layer 3 — Prompt Adapters (`canonarc.presets`)
+
+Adapters render a `StepContext` and prune the extraction schema. They own **no**
+policy; domain behavior lives in `WorldPolicy`, supplied separately.
+
+```python
+world = World("novel.sqlite", policy=translation_config())
+timeline = world.timeline("main")
+adapter = TranslationAdapter(show_entity_ids=False)
+prompt = adapter.render(timeline.retrieve_context(step, RetrievalQuery(text=chunk)))
+```
+
+Every adapter implements:
+
+- `render(ctx: StepContext) -> str`
+- `extraction_instructions() -> str`
+- `extraction_schema(config: WorldPolicy) -> dict[str, Any]`
+
+| Adapter | Focus | Notable options |
+| :--- | :--- | :--- |
+| `InteractiveFictionAdapter` *(default)* | VNs, RPGs, text adventures | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
+| `TranslationAdapter` | Literary / game localization | `lexicon_only`, `show_entity_ids`, `include_kind`, `extra_attributes`, `max_attr_chars`, `max_voice_per_speaker`, `max_context_chars`, `entity_grouping`, `section_headers` |
+| `SimulationAdapter` | Multi-agent simulations | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
+| `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, epistemic-safe defaults |
+| `NarrativeToMAdapter` | Prose Theory-of-Mind | slim extraction schema (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS`) |
+
+Pure policy factories (`canonarc.presets`):
+
+```text
+interactive_fiction_config(**overrides) -> WorldPolicy
+translation_config(**overrides) -> WorldPolicy
+simulation_config(**overrides) -> WorldPolicy
+conversational_config(**overrides) -> WorldPolicy
+narrative_tom_config(**overrides) -> WorldPolicy
+```
+
+Custom adapters implement the `PromptAdapter` protocol
+(`ContextRenderer.render` + `extraction_instructions` + `extraction_schema`) and
+are passed to `StepRunner(timeline, adapter=...)`.
+
+---
+
+## Layer 3 — Series Bible (`canonarc.bible`)
+
+```text
+class BibleService:
+    def __init__(self, timeline: Timeline) -> None: ...
+    @property
+    def timeline(self) -> Timeline: ...
+
+    def bootstrap(self, sections: Sequence[BibleSection | Mapping[str, Any] | str], *,
+                  client: JsonCompletionClient | None = None,
+                  builder: BibleBuilder | None = None, source_lang=None,
+                  target_lang=None, allowed_kinds=DEFAULT_ALLOWED_KINDS,
+                  instructions="", system_prompt=None, prompt_builder=None,
+                  ignore_patterns=(), max_notes_chars=300, cache_dir=None,
+                  bypass_cache=False, max_tokens=None, temperature=0.0,
+                  max_retries=1, step=0, mode="upsert", inherit_existing=True,
+                  auto_inflect=True, batch_size=25, commit=True, dry_run=False,
+                  export_path=None, export_format="auto", check_duplicates=True,
+                  fuzzy_threshold=88.0, same_kind_only=True) -> BibleBootstrapReport: ...
+
+    def export(self, path, *, format="auto", at_step=None, kinds=None,
+               include_state=False, include_edges=None, include_aliases=True,
+               include_inflections=None, include_provenance=False, lang=None,
+               excel_bom=False) -> BibleExportResult: ...
+
+    def render(self, *, format, at_step=None, ...) -> tuple[str, BibleExportResult]: ...
+
+    def sync(self, path, *, format="auto", step=0, mode="upsert", target_lang=None,
+             auto_inflect=True, batch_size=25, dry_run=False, column_map=None,
+             ignore_columns=None) -> BibleSyncReport: ...
+
+    def sync_if_changed(self, path, *, format="auto", step=0, mode="upsert",
+                        target_lang=None, auto_inflect=True, batch_size=25,
+                        dry_run=False, column_map=None, ignore_columns=None,
+                        force=False) -> BibleSyncReport: ...
+```
+
+The module-level functions `bootstrap_bible(timeline, sections, ...)`,
+`export_bible(timeline, path, ...)`, `render_bible(timeline, *, format, ...)`,
+`sync_bible(timeline, path, ...)`, and `sync_bible_if_changed(timeline, path, ...)`
+accept a `Timeline` as their first argument.
+
+Supporting types: `BibleSection`, `BibleBuilder`, `BibleDraft`, `BibleConflict`,
+`BibleBootstrapReport`, `BibleExportResult`, `BibleSyncReport`,
+`BIBLE_SCHEMA_VERSION`, `DEFAULT_ALLOWED_KINDS`.
+
+`sync_if_changed()` stores the source file SHA-256 plus a sync-parameter
+fingerprint in timeline metadata and short-circuits (`skipped=True`) when nothing
+changed; rollback/delete operations invalidate the watermark. Read-only
+provenance columns (`first_seen_step`, `first_seen_source`) are ignored during
+diffs. `include_edges` defaults to whether Tier 2 is active; `include_inflections`
+defaults to `True` for JSON and `False` for CSV/Markdown.
+
+---
+
+## Layer 3 — Audit (`canonarc.audit`)
+
+```python
+class AuditService:
+    def __init__(self, timeline: Timeline, *,
+                 rules: Sequence[AuditRule] | None = None) -> None: ...
+
+    def audit_step(self, step: int, source_text: str = "", target_text: str = "", *,
+                   rules=None, include_rules=None, exclude_rules=None,
+                   min_severity="info", lang=None) -> AuditReport: ...
+
+    def audit_draft(self, ctx: StepContext, target_text: str, *,
+                    source_text: str | None = None, rules=None,
+                    include_rules=None, exclude_rules=None,
+                    min_severity="info", lang=None,
+                    include_all_timeline_entities=False,
+                    label=None) -> AuditReport: ...
+
+    def audit_timeline(self, *, from_step=0, to_step=None, texts=None,
+                       text_provider=None, rules=None, include_rules=None,
+                       exclude_rules=None, min_severity="info",
+                       lang=None) -> AuditReport: ...
+
+    def find_duplicate_candidates(self, *, at_step=None, fuzzy_threshold=88.0,
+                                  same_kind_only=True) -> list[DuplicateCandidate]: ...
+```
+
+`audit_draft()` is pure: it reads the pre-commit state (`step - 1` / the supplied
+`StepContext`) and never mutates a transaction, so it can be retried inside a
+`StepRunner` repair loop. `StepRunner.run_step(audit_draft=True, draft_text=...)`
+records each attempt on `StepTrace.audit_reports`.
+
+Built-in rules: `ExonymLeakRule`, `TargetTermComplianceRule`,
+`NearDuplicateEntityRule`, `UnexplainedRegisterFlipRule`,
+`RegisterVocabularyDriftRule` (`default_audit_rules()`), plus opt-in
+`ScriptConsistencyRule`, `PlaceholderPreservationRule`,
+`UntranslatedSourceRule`, `OmissionGuardRule`. Rules whose `required_tiers` are
+disabled by the active `GraphPolicy` are skipped automatically.
+
+Typed reports: `AuditIssue`, `AuditReport` (with `passed`, `error_count`,
+`format_repair_instructions()`, `render()`, `export()`, `to_json()`/`to_jsonl()`/
+`to_csv()`), `DuplicateCandidate`, `AuditContext`, `CallableAuditRule`.
+
+---
+
+## Layer 3 — Conversational Analysis (`canonarc.analysis`)
+
+All helpers take a `Timeline` and are importable from `canonarc.analysis`:
+
+```text
+detect_joining_participants(timeline, step, *, location_id="room", speakers=(),
+                            agent_kinds=("character", "agent")) -> list[str]
+detect_recently_joined_participants(timeline, step, *, window_steps=2, ...) -> list[str]
+find_unobserved_episodes(timeline, participant_id, *, before_step, limit=20) -> list[EpisodeRecord]
+get_presence_segments(timeline, entity_id, *, start_step=None, end_step=None,
+                      location_id="room", agent_kinds=("character", "agent"),
+                      source="combined") -> list[PresenceSegment]
+get_absence_intervals(timeline, entity_id, *, ..., include_leading=False,
+                      include_trailing=True) -> list[AbsenceInterval]
+get_segment_cohort(timeline, steps, *, location_id=None, ...) -> SegmentCohort
+build_recap_overhearing_prompt(*, turn_text, joining_participants,
+                               present_participants,
+                               candidate_episodes_by_participant,
+                               prior_turns=()) -> str
+link_recap_or_overhearing(timeline, step, turn_text, client, *,
+                          joining_participants=None, present_participants=None,
+                          location_id="room", speakers=(), agent_kinds=(...),
+                          max_candidate_episodes=20, recap_window_steps=2,
+                          prior_turns=(), apply=False, max_tokens=512,
+                          temperature=0.0, require_testimony_summary=True)
+    -> list[EpistemicUpdate]
+```
+
+`ConversationalAnalysisService(timeline)` exposes the same operations as methods.
+These helpers report *physical presence/witness cohorts*; for *epistemic
+knowledge* use `timeline.epistemics.resolve_pov()` or
+`find_unobserved_episodes()`.
+
+---
+
+## Extension Protocols, Plugins & Adapters
+
+### Hooks (`canonarc.hooks`)
+
+```python
+class EngineHooks(Protocol):
+    def on_before_commit(self, step, timeline_id, delta, exemplars, episodes) -> None: ...
+    def on_after_commit(self, step, timeline_id, committed_episodes, indexed_exemplars) -> None: ...
+    def on_rollback(self, step, timeline_id, deleted_count) -> None: ...
+    def on_branch(self, timeline_info: TimelineInfo) -> None: ...
+    def on_gate_rejected(self, stage, text, reason, metadata) -> None: ...
+    def on_entities_merged(self, report: EntityMergeReport) -> None: ...
+    def on_episodes_consolidated(self, timeline_id, step, consolidated,
+                                 source_episode_ids) -> None: ...
+```
+
+`BaseEngineHooks` is the no-op base. Inject hooks with
+`WorldPlugins(hooks=(...)`); they are emitted only after a clean commit (for
+commit hooks) and are never called inside a storage transaction.
+
+### Observability (`canonarc.observability`)
+
+```python
+class ObservabilityPolicy(Protocol):
+    requires_active_state: bool
+    def derive_epistemics(self, *, step: int, delta: StepDelta,
+                          active_entities: Sequence[EntityRecord],
+                          active_edges: Sequence[DirectedEdgeRecord]) -> list[EpistemicUpdate]: ...
+```
+
+- `ExplicitWitnessPolicy` *(default)* — `requires_active_state=False`; compiles
+  episode participants/witnesses into `group`/`chain` perception updates and
+  passes through explicit `delta.epistemic_updates`.
+- `CoLocationObservabilityPolicy(*, restricted_rooms=None, hidden_triggers=None,
+  location_state_key="location", location_relation="located_at",
+  agent_kinds=("character", "agent"))` — `requires_active_state=True`; emits
+  common-knowledge watermarks for co-located unrestricted agents. Absent agents
+  receive no update and resolve as `"stale"` on read.
+
+### Embedders (`canonarc.embedders`)
+
+- `Embedder` protocol: `embed_text(text) -> np.ndarray`, optional
+  `embed_batch(texts)`.
+- `OfflineNgramEmbedder(dim=128)` — zero-dependency, CJK-aware, signed CRC32
+  feature hashing.
+- `CallableEmbedder(fn, *, batch_fn=None, embedder_id=None, dim=None)`.
+- `OpenAICompatibleEmbedder(*, model="text-embedding-3-small", api_key=None,
+  base_url="https://api.openai.com/v1", timeout=30.0, headers=None, dim=None)`.
+- `OllamaEmbedder(*, model="nomic-embed-text", base_url="http://localhost:11434",
+  timeout=30.0, dim=None)`.
+- `embed_texts_batch(embedder, texts)`, `get_embedder_info(embedder)`,
+  `EmbedderMismatchError`.
+
+Inject via `WorldPlugins(embedder=...)`; mismatch handling comes from
+`WorldPolicy.on_embedder_mismatch` (`"warn"` default, `"raise"`, `"reindex"`,
+`"ignore"`). `world.reindex_embeddings(batch_size=128)` re-embeds episodes, voice
+exemplars, and epistemic override embeddings.
+
+### Extractors & token telemetry (`canonarc.extractors`)
+
+- `DeltaExtractor` protocol: `extract_delta(system_prompt, user_prompt, scene_text) -> StepDelta`.
+- `JsonCompletionClient` protocol: `call_json_api(prompt, *, system_prompt=None,
+  max_tokens=None, temperature=None) -> tuple[str, TokenUsage]`.
+- `CallableExtractor(fn=None, *, messages_fn=None, model=None, system_prompt=None,
+  max_retries=1, repair_fn=None, on_usage=None, ...)`.
+- `OpenAICompatibleExtractor(*, model="gpt-4o-mini", ..., on_usage=None)` with
+  `.from_lmstudio()`, `.from_gemini()`, `.from_deepseek()`.
+- `CachedDeltaExtractor(extractor, cache_dir, *, model_id=None,
+  system_prompt=None, bypass_cache=False)` — content-addressed SHA-256 disk cache.
+  Cache misses capture usage inside a locally scoped, `ContextVar`-backed
+  `UsageCollector`, so concurrent misses on a shared extractor cannot observe one
+  another's token counts. Custom extractors that do not emit `record_usage`
+  events fall back to exactly one billed call measured by wall-clock latency.
+- `TokenUsage`, `UsageCollector`, `UsageEvent`, `record_usage`,
+  `suppress_usage_recording`, `MODEL_PRICING_PER_1M_USD`,
+  `get_model_pricing_per_1m_usd`, `load_dotenv`.
+
+### Voice quality scorers (`canonarc.voice`)
+
+- `VoiceQualityScorer` protocol: `score_candidate(candidate, *, metadata,
+  context=None) -> float | VoiceScoreResult`, optional
+  `score_candidates_batch(...)`.
+- `HeuristicVoiceQualityScorer(*, optimal_min_words=16, optimal_max_words=45,
+  distinctiveness_weight=4.2, lexical_diversity_weight=2.3, length_weight=1.5,
+  attribution_weight=1.2, expressiveness_weight=0.8, artifact_penalty=2.5)`.
+- `CallableVoiceQualityScorer(fn)`.
+- `VoiceScoreResult(score, reason="", metadata_updates={})`,
+  `score_voice_candidates_batch(scorer, candidates, metadatas, *, context=None)`.
+- `IngestionGate.from_policy(voice: VoicePolicy, text: TextPolicy | None = None, *,
+  text_normalizer=None)`; `VoiceBank(embedder=..., gate=...)`;
+  `resolve_speaker_voice_targets(...)`.
+
+### Inflections (`canonarc.inflections`)
+
+- `InflectionRequest(name, lang, gender=None, kind="character", declension=None)`.
+- `InflectionGenerator` protocol: `generate_inflections(name, lang, *, gender=None,
+  kind="character", declension=None) -> list[str]`.
+- `CallableInflectionGenerator(fn, *, use_cache=True)`.
+- `generate_inflections_batch(generator, items, *, batch_size=25)`,
+  `build_inflection_prompt(...)`, `build_batch_inflection_prompt(items)`.
+
+### Episode ranking & consolidation (`canonarc.episodic`)
+
+- `EpisodeRanker` protocol: `rank_episodes(*, current_step, query_text,
+  candidates: Sequence[ProjectedEpisode], scene_entity_ids, pinned_episode_ids=None,
+  policy=..., top_k=5)`.
+- `DefaultEpisodeRanker(embedder=None)`.
+- `EpisodeConsolidator` protocol, `ConsolidationSummary`,
+  `CallableEpisodeConsolidator(fn, *, min_salience=4.5, max_salience=7.5)`,
+  `HeuristicEpisodeConsolidator(*, max_chars=600, default_salience=6.0,
+  max_participants=5)`.
+- `LLMEpisodeConsolidator` lives in `canonarc.workflows`.
+
+### Text masking (`canonarc.text_masking`)
+
+`TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`,
+`compile_ignore_patterns`, `mask_ignored_spans`, `strip_ignored_spans`,
+`apply_text_masking`. Audit rules and lexical resolution use offset-preserving
+masking; voice harvesting and query embeddings use prose stripping.
 
 ---
 
@@ -602,3 +1836,25 @@ canonarc duplicates story_save.sqlite [--timeline main] [--step N] [--threshold 
 # Atomically merge a duplicate entity into a canonical entity
 canonarc merge story_save.sqlite char_poirot char_hercule_poirot [--timeline main] [--step N] [--no-attributes] [--no-edges] [--no-voice] [--no-episodes] [--conflict-strategy canonical_wins|duplicate_wins] [--allow-kind-mismatch] [--reason "..."] [--dry-run] [--json]
 ```
+
+---
+
+## Migrating from the pre-refactor facade
+
+| Removed / old | Current equivalent |
+| :--- | :--- |
+| `CanonArcEngine(path, preset=...)` | `World(path, policy=...)` + a `PromptAdapter` |
+| `engine.<domain method>` | `timeline.<service>.<method>` (e.g. `timeline.epistemics.record_belief`) |
+| `engine.retrieve_context(step=, text=, mentions=, pov_entity_ids=)` | `timeline.retrieve_context(step, RetrievalQuery(text=, mentions=, pov=POVSpec.single(...)))` |
+| `engine.commit_step(...)`, `engine.apply_delta(...)` | `timeline.commit_step(...)`; `apply_delta` → `commit_step(..., record_checkpoint=False)` |
+| `engine.branch(..., switch=True)`, `engine.checkout(...)` | `timeline.branch(...)` / `world.branch(...)` returning a `Timeline` handle (no global active timeline) |
+| `engine.session()`, `engine.use_timeline()` | `world.timeline(timeline_id)` immutable handles |
+| `engine.step_transaction()` + `tx.extract_and_commit` / `tx.harvest_voice` / `tx.to_trace_dict()` | `timeline.step()` + `workflows.StepRunner` (`extract_delta`, `run_step`) and `StepTrace` |
+| `engine.format_context(ctx)` | `adapter.render(ctx)` |
+| `engine.build_extraction_messages(...)` / `normalize_delta(...)` | `workflows.extraction.build_extraction_messages_for_timeline(...)` / `workflows.extraction.normalize_delta_for_timeline(...)` |
+| `engine.plan_resume(...)`, `is_step_committed`, `last_committed_step` | `timeline.checkpoints.plan_resume(...)`, `.is_committed`, `.last_step` |
+| `engine.bootstrap_bible/export_bible/sync_bible(...)` | `BibleService(timeline).bootstrap/export/sync(...)` or module functions taking a `Timeline` |
+| `engine.audit_*`, `find_duplicate_candidates` | `AuditService(timeline)` |
+| `SchemaPolicy` | `WorldPolicy` (with `graph`, `voice`, `episodic`, `text`, `fuzzy_guard`) |
+| `MemoryStore` / `CausalStore` | `StorageBackend` / `SQLiteStore` + typed repositories |
+| `EpisodeRecord` in write payloads | `EpisodeInput` (engine assigns `timeline_id`/`step`; the episode repository assigns `seq`) |
