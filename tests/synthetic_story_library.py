@@ -10,22 +10,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from canonarc import (
-    AliasRecord,
-    CanonArcEngine,
-    DialogueCandidate,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    InteractiveFictionPreset,
-    OpenAICompatibleExtractor,
-    StepDelta,
-    TokenUsage,
-    VoiceExemplar,
-    load_dotenv,
+from canonarc import AliasRecord, EntityRecord, EpisodeRecord, POVSpec, StepDelta, Timeline, VoiceExemplar, World
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage, _strip_json_fences, load_dotenv, record_usage
+from canonarc.models import DialogueCandidate, EdgeDelta, EntityDelta
+from canonarc.presets import InteractiveFictionAdapter, interactive_fiction_config
+from canonarc.workflows import StepRunner
+from canonarc.workflows.extraction import (
+    normalize_delta_for_timeline,
 )
-from canonarc.extractors import _strip_json_fences
 from synthetic_epistemics import (
     EpisodeInform,
     LegacyCacheDeltaExtractor,
@@ -4387,9 +4380,9 @@ class StoryLibraryManager:
         ]
         (self.root_dir / "README.md").write_text("\n".join(readme), encoding="utf-8")
 
-    def _seed_engine_from_params(self, engine: CanonArcEngine, params: SynthStoryParams) -> None:
+    def _seed_timeline_from_params(self, timeline: Timeline, params: SynthStoryParams) -> None:
         for loc in params.locations:
-            engine.register_entity(
+            timeline.entities.register(
                 EntityRecord(
                     entity_id=loc.entity_id,
                     kind="location",
@@ -4399,7 +4392,7 @@ class StoryLibraryManager:
                 step=0,
             )
         for art in params.artifacts:
-            engine.register_entity(
+            timeline.entities.register(
                 EntityRecord(
                     entity_id=art.entity_id,
                     kind="artifact",
@@ -4409,7 +4402,7 @@ class StoryLibraryManager:
                 step=0,
             )
         for char in params.characters:
-            engine.register_entity(
+            timeline.entities.register(
                 EntityRecord(
                     entity_id=char.entity_id,
                     kind="character",
@@ -4421,8 +4414,8 @@ class StoryLibraryManager:
                 aliases=char.aliases,
                 step=0,
             )
-            seed_alias_beliefs(engine, char.aliases, step=0)
-        engine.commit_step(
+            seed_alias_beliefs(timeline.epistemics, char.aliases, step=0)
+        timeline.commit_step(
             step=0,
             delta=StepDelta(
                 edges=[
@@ -4464,24 +4457,24 @@ class StoryLibraryManager:
 
     @staticmethod
     def _format_active_world_state_for_extraction(
-        engine: CanonArcEngine,
+        timeline: Timeline,
         cutoff_step: int,
         *,
         include_canonical_ids: bool = True,
         max_episodes: int = 12,
     ) -> str:
-        """Formats the engine's current point-in-time world registry (at step-1) for unguided extraction.
+        """Formats the timeline's current point-in-time world registry (at step-1) for unguided extraction.
 
         - When `include_canonical_ids=True` (`guidance_mode='none'`), includes exact canonical IDs.
         - When `include_canonical_ids=False` (`guidance_mode='surface_only'`), formats only natural surface names
-          and aliases so `engine.normalize_delta()` is genuinely exercised.
+          and aliases so `normalize_delta_for_timeline(timeline, )` is genuinely exercised.
         - Bounds the timeline episode ledger to `max_episodes` (highest-salience + most recent) so prompt size
           remains O(1) on long-horizon 18-50+ chunk stories.
         """
-        tl = engine.active_timeline
-        entities = engine.store.get_all_active_entities(tl, cutoff_step)
-        aliases = engine.store.get_all_active_aliases(tl, cutoff_step)
-        all_eps = engine.store.query_episodes(timeline_id=tl, cutoff_step=cutoff_step)
+        snapshot = timeline.snapshot(cutoff_step)
+        entities = list(snapshot.entities)
+        aliases = list(snapshot.aliases)
+        all_eps = timeline.episodes.query(cutoff_step=cutoff_step)
         name_by_id = {e.entity_id: e.canonical_name for e in entities}
 
         if len(all_eps) > max_episodes:
@@ -4658,8 +4651,8 @@ class StoryLibraryManager:
 
         outer_mgr = self
 
-        # Custom preset wrapping InteractiveFictionPreset with configurable beat guidance
-        class _GuidedStoryPreset(InteractiveFictionPreset):
+        # Custom preset wrapping InteractiveFictionAdapter with configurable beat guidance
+        class _GuidedStoryPreset(InteractiveFictionAdapter):
             def __init__(self) -> None:
                 super().__init__(include_background_edges=True)
                 self.current_beat_hint: str = ""
@@ -4692,7 +4685,7 @@ class StoryLibraryManager:
         base_inst_for_sig = (
             self._LEGACY_FULL_HINTS_BASE_INST
             if guidance_mode == "full_hints"
-            else InteractiveFictionPreset(include_background_edges=True).extraction_instructions()
+            else InteractiveFictionAdapter(include_background_edges=True).extraction_instructions()
         )
         run_cache_key = self._compute_story_run_cache_key(
             story=story,
@@ -4767,22 +4760,24 @@ class StoryLibraryManager:
 
         # Synthetic fixtures predate relayed-summary capture and expect "told" episodes to remain
         # retrievable verbatim, so opt back into verbatim rendering for these benchmarks.
-        test_policy = replace(
-            preset.policy,
-            episodic_policy=replace(
-                preset.policy.episodic_policy, testimony_without_summary="verbatim"
+        base_config = interactive_fiction_config()
+        test_config = replace(
+            base_config,
+            episodic=replace(
+                base_config.episodic,
+                scoring=replace(
+                    base_config.episodic.scoring, testimony_without_summary="verbatim"
+                ),
             ),
         )
-        preset.policy = test_policy
-        engine = CanonArcEngine(":memory:", preset=preset)
-        oracle_engine = CanonArcEngine(
-            ":memory:",
-            preset=InteractiveFictionPreset(policy=test_policy, include_background_edges=True),
-        )
+        world = World(":memory:", policy=test_config)
+        timeline = world.timeline("main")
+        oracle_world = World(":memory:", policy=test_config)
+        oracle_timeline = oracle_world.timeline("main")
 
-        # Seed Step 0 world on both the model engine and the reference oracle engine
-        self._seed_engine_from_params(engine, story.params)
-        self._seed_engine_from_params(oracle_engine, story.params)
+        # Seed Step 0 world on both the model timeline and the reference oracle timeline
+        self._seed_timeline_from_params(timeline, story.params)
+        self._seed_timeline_from_params(oracle_timeline, story.params)
 
         scorer = ExtractionBenchmarkScorer(
             params=story.params,
@@ -4835,14 +4830,14 @@ class StoryLibraryManager:
             preset.current_beat_hint = self._build_beat_hint_for_mode(beat, guidance_mode)
             if guidance_mode != "full_hints":
                 preset.current_world_state_block = self._format_active_world_state_for_extraction(
-                    engine,
+                    timeline,
                     step - 1,
                     include_canonical_ids=(guidance_mode != "surface_only"),
                 )
             else:
                 preset.current_world_state_block = ""
 
-            candidates: list[DialogueCandidate] = engine.extract_dialogue_candidates(
+            candidates: list[DialogueCandidate] = timeline.voice.extract_candidates(
                 chunk.text,
                 step=step - 1,
             )
@@ -4857,28 +4852,30 @@ class StoryLibraryManager:
 
             prior_entities = {
                 e.entity_id: e
-                for e in engine.store.get_all_active_entities(engine.active_timeline, step - 1)
+                for e in world.store.graph.get_all_entities(timeline.timeline_id, step - 1)
             }
             prior_prot_mood = prior_entities[c_prot_id].state.get("mood") if c_prot_id in prior_entities else "furious"
 
-            with engine.step_transaction(
+            runner = StepRunner(timeline, adapter=preset, extractor=cached_extractor)
+            with timeline.step(
                 step=step,
-                text=chunk.text,
-                location_id=chunk.location_id,
+                query=RetrievalQuery(
+                    text=chunk.text,
+                    location_id=chunk.location_id,
+                ),
                 rerun_clean=True,
             ) as tx:
-                committed_delta = tx.extract_and_commit(
-                    chunk.text,
-                    extractor=cached_extractor,
-                    exemplars=exemplars_to_stage,
-                )
-                raw_delta = tx.last_raw_delta or committed_delta
+                outcome = runner.extract_delta(tx.context, chunk.text)
+                tx.stage_delta(outcome.normalized_delta)
+                tx.stage_exemplars(exemplars_to_stage)
+                committed_delta = outcome.normalized_delta
+                raw_delta = outcome.raw_delta
 
-            # Advance reference oracle engine in lockstep
+            # Advance reference oracle timeline in lockstep
             oracle_norm = augment_delta_with_alias_beliefs(
-                oracle_engine.normalize_delta(chunk.oracle_delta, step=step)
+                normalize_delta_for_timeline(oracle_timeline, chunk.oracle_delta, step=step)
             )
-            oracle_engine.commit_step(step=step, delta=oracle_norm, exemplars=exemplars_to_stage)
+            oracle_timeline.commit_step(step=step, delta=oracle_norm, exemplars=exemplars_to_stage)
 
             extracted_deltas[step] = committed_delta
             raw_deltas[step] = raw_delta
@@ -4895,17 +4892,19 @@ class StoryLibraryManager:
                 chunk=chunk,
                 raw_delta=raw_delta,
                 committed_delta=committed_delta,
-                model_engine=engine,
-                oracle_engine=oracle_engine,
+                model_timeline=timeline,
+                oracle_timeline=oracle_timeline,
             )
 
             # Verify strict room occupants and moods after this chunk (cumulative state checks)
             for room_id, expected_occupants in chunk.expected_room_occupants.items():
-                room_ctx = engine.retrieve_context(
+                room_ctx = timeline.retrieve_context(
                     step=step,
-                    location_id=room_id,
-                    inclusive=True,
-                    fallback_on_empty_mentions="none",
+                    query=RetrievalQuery(
+                        location_id=room_id,
+                        inclusive=True,
+                        fallback_on_empty_mentions="none",
+                    ),
                 )
                 actual_chars = {e.entity_id for e in room_ctx.entities if e.kind == "character"}
                 _check(
@@ -4916,7 +4915,7 @@ class StoryLibraryManager:
 
             all_entities = {
                 e.entity_id: e
-                for e in engine.store.get_all_active_entities(engine.active_timeline, step)
+                for e in world.store.graph.get_all_entities(timeline.timeline_id, step)
             }
             for cid, exp_mood in chunk.expected_moods.items():
                 actual_mood = all_entities[cid].state.get("mood") if cid in all_entities else None
@@ -4946,17 +4945,21 @@ class StoryLibraryManager:
                 ]
 
                 if step == 1:
-                    ctx_cmd = engine.retrieve_context(
+                    ctx_cmd = timeline.retrieve_context(
                         step=1,
-                        text=f"{disg_alias} waited near the table.",
-                        pov_entity_ids=[c_cmd_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=f"{disg_alias} waited near the table.",
+                            pov=POVSpec.single(c_cmd_id),
+                            inclusive=True,
+                        ),
                     )
-                    ctx_prot = engine.retrieve_context(
+                    ctx_prot = timeline.retrieve_context(
                         step=1,
-                        text=f"{disg_alias} waited near the table.",
-                        pov_entity_ids=[c_prot_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=f"{disg_alias} waited near the table.",
+                            pov=POVSpec.single(c_prot_id),
+                            inclusive=True,
+                        ),
                     )
                     m_ok = f"masked:{c_spy_id}" in {e.entity_id for e in ctx_cmd.entities}
                     e_ok = c_spy_id in {e.entity_id for e in ctx_prot.entities}
@@ -4973,11 +4976,13 @@ class StoryLibraryManager:
                         kind="step_delta",
                     )
                 if ep_confront_id in oracle_ep_ids:
-                    ctx_cmd_ep = engine.retrieve_context(
+                    ctx_cmd_ep = timeline.retrieve_context(
                         step=step,
-                        text=chunk.text,
-                        pov_entity_ids=[c_cmd_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=chunk.text,
+                            pov=POVSpec.single(c_cmd_id),
+                            inclusive=True,
+                        ),
                     )
                     aligned_ep_ids = {
                         scorer.align_episode_id(ep.episode_id) for ep in ctx_cmd_ep.episodes
@@ -5000,11 +5005,13 @@ class StoryLibraryManager:
                         kind="step_delta",
                     )
                 if oracle_unmask_entities:
-                    ctx_culp = engine.retrieve_context(
+                    ctx_culp = timeline.retrieve_context(
                         step=step,
-                        text=f"{disg_alias} spoke in the secret chamber.",
-                        pov_entity_ids=[c_culp_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=f"{disg_alias} spoke in the secret chamber.",
+                            pov=POVSpec.single(c_culp_id),
+                            inclusive=True,
+                        ),
                     )
                     unmask_ok = any(
                         e.entity_id == c_spy_id and e.disguised_as == disg_persona for e in ctx_culp.entities
@@ -5024,11 +5031,13 @@ class StoryLibraryManager:
                         t for t in re.findall(r"[a-z]{4,}", dec_query.lower())
                         if t not in ("that", "this", "with", "from", "into", "while", "were", "have", "been")
                     ]
-                    ctx_cmd_dec = engine.retrieve_context(
+                    ctx_cmd_dec = timeline.retrieve_context(
                         step=step,
-                        text=dec_query,
-                        pov_entity_ids=[dec_inf.entity_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=dec_query,
+                            pov=POVSpec.single(dec_inf.entity_id),
+                            inclusive=True,
+                        ),
                     )
                     ep2_m = next(
                         (
@@ -5048,11 +5057,13 @@ class StoryLibraryManager:
                         kind="step_delta",
                     )
                 if step == len(story.chunks):
-                    ctx_cmd_truth = engine.retrieve_context(
+                    ctx_cmd_truth = timeline.retrieve_context(
                         step=step,
-                        text=chunk.text,
-                        pov_entity_ids=[c_cmd_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text=chunk.text,
+                            pov=POVSpec.single(c_cmd_id),
+                            inclusive=True,
+                        ),
                     )
                     ep2_t = next(
                         (
@@ -5069,11 +5080,13 @@ class StoryLibraryManager:
                         f"[{story_slug} Step {step}] {c_cmd_id} should see ground-truth summary after epistemic='told'",
                         kind="step_delta",
                     )
-                    ctx_culp_mem = engine.retrieve_context(
+                    ctx_culp_mem = timeline.retrieve_context(
                         step=step,
-                        text="Ten years ago during the winter pact signing.",
-                        pov_entity_ids=[c_culp_id],
-                        inclusive=True,
+                        query=RetrievalQuery(
+                            text="Ten years ago during the winter pact signing.",
+                            pov=POVSpec.single(c_culp_id),
+                            inclusive=True,
+                        ),
                     )
                     _check(
                         all(
@@ -5086,7 +5099,7 @@ class StoryLibraryManager:
 
                 # Long-horizon multi-chapter checks (consolidation & branching) when configured on blueprint
                 if blueprint.consolidation_step and step == blueprint.consolidation_step:
-                    all_eps_now = engine.query_episodes(cutoff_step=step)
+                    all_eps_now = timeline.episodes.query(cutoff_step=step)
                     low_sal = [ep for ep in all_eps_now if ep.step < step and ep.salience <= 4.0]
                     _check(
                         len(low_sal) >= 1,
@@ -5094,15 +5107,15 @@ class StoryLibraryManager:
                         kind="step_delta",
                     )
                 if blueprint.branch_fork_step and step == blueprint.branch_fork_step:
-                    alt_branch = engine.session("main").branch(at_step=step, name=f"alt_route_step_{step}")
+                    alt_branch = timeline.branch(at_step=step, name=f"alt_route_step_{step}")
                     alt_branch.commit_step(
                         step=step + 1,
                         delta=StepDelta(
                             entities=[EntityDelta(entity_id=c_culp_id, state={"mood": "repentant"})]
                         ),
                     )
-                    diff = engine.diff_timelines("main", f"alt_route_step_{step}", at_step=step + 1)
-                    changed_keys = {item["subject_key"] for item in diff.get("changed", [])}
+                    diff = world.diff_timelines("main", f"alt_route_step_{step}", at_step=step + 1)
+                    changed_keys = {item.subject_key for item in diff.changed}
                     _check(
                         c_culp_id in changed_keys,
                         f"[{story_slug} Step {step}] Branch divergence check failed for {c_culp_id}",
@@ -5435,8 +5448,8 @@ class ExtractionBenchmarkScorer:
         chunk: SyntheticChunkSpec,
         raw_delta: StepDelta,
         committed_delta: StepDelta,
-        model_engine: CanonArcEngine,
-        oracle_engine: CanonArcEngine,
+        model_timeline: Timeline,
+        oracle_timeline: Timeline,
     ) -> StepExtractionMetrics:
         step = chunk.step
         oracle = chunk.oracle_delta
@@ -5636,11 +5649,13 @@ class ExtractionBenchmarkScorer:
         for room_id, expected_occupants in chunk.expected_room_occupants.items():
             for cid in expected_occupants:
                 expected_loc_by_char[cid] = room_id
-            room_ctx = model_engine.retrieve_context(
+            room_ctx = model_timeline.retrieve_context(
                 step=step,
-                location_id=room_id,
-                inclusive=True,
-                fallback_on_empty_mentions="none",
+                query=RetrievalQuery(
+                    location_id=room_id,
+                    inclusive=True,
+                    fallback_on_empty_mentions="none",
+                ),
             )
             actual_chars = {e.entity_id for e in room_ctx.entities if e.kind == "character"}
             j = _jaccard(expected_occupants, actual_chars)
@@ -5658,7 +5673,7 @@ class ExtractionBenchmarkScorer:
 
         active_entities = {
             e.entity_id: e
-            for e in model_engine.store.get_all_active_entities(model_engine.active_timeline, step)
+            for e in model_timeline.snapshot(step).entities
         }
         for cid, exp_room in expected_loc_by_char.items():
             sm.character_location_total += 1
@@ -5677,8 +5692,8 @@ class ExtractionBenchmarkScorer:
 
         # 6b. Tier 5 Dyadic Voice Register Retrieval Accuracy (Model active stance/facade register vs Oracle)
         if chunk.voice_metadata_by_speaker:
-            o_edges_all = oracle_engine.store.get_all_active_edges(oracle_engine.active_timeline, step)
-            m_edges_all = model_engine.store.get_all_active_edges(model_engine.active_timeline, step)
+            o_edges_all = oracle_timeline.snapshot(step).edges
+            m_edges_all = model_timeline.snapshot(step).edges
             for spk_id, expected_meta in chunk.voice_metadata_by_speaker.items():
                 exp_reg = expected_meta.get("register")
                 if not exp_reg:
@@ -5698,8 +5713,8 @@ class ExtractionBenchmarkScorer:
                 if not o_regs or (o_regs & m_regs):
                     sm.voice_register_matches += 1
 
-        # 7. Downstream POV Retrieval Comparison (Model Engine vs Reference Oracle Engine)
-        all_oracle_eps = {ep.episode_id for ep in oracle_engine.query_episodes(cutoff_step=step)}
+        # 7. Downstream POV Retrieval Comparison (Model Timeline vs Reference Oracle Timeline)
+        all_oracle_eps = {ep.episode_id for ep in oracle_timeline.episodes.query(cutoff_step=step)}
         pov_ent_scores: list[float] = []
         pov_edge_scores: list[float] = []
         pov_ep_recalls: list[float] = []
@@ -5707,21 +5722,25 @@ class ExtractionBenchmarkScorer:
 
         for char in self.params.characters:
             cid = char.entity_id
-            o_ctx = oracle_engine.retrieve_context(
+            o_ctx = oracle_timeline.retrieve_context(
                 step=step,
-                text=chunk.text,
-                pov_entity_ids=[cid],
-                location_id=chunk.location_id,
-                top_k_episodes=25,
-                inclusive=True,
+                query=RetrievalQuery(
+                    text=chunk.text,
+                    pov=POVSpec.single(cid),
+                    location_id=chunk.location_id,
+                    top_k_episodes=25,
+                    inclusive=True,
+                ),
             )
-            m_ctx = model_engine.retrieve_context(
+            m_ctx = model_timeline.retrieve_context(
                 step=step,
-                text=chunk.text,
-                pov_entity_ids=[cid],
-                location_id=chunk.location_id,
-                top_k_episodes=25,
-                inclusive=True,
+                query=RetrievalQuery(
+                    text=chunk.text,
+                    pov=POVSpec.single(cid),
+                    location_id=chunk.location_id,
+                    top_k_episodes=25,
+                    inclusive=True,
+                ),
             )
             o_ents = {e.entity_id for e in o_ctx.entities}
             m_ents = {e.entity_id for e in m_ctx.entities}
@@ -6018,7 +6037,7 @@ class SimulatedModelTierExtractor:
         self.last_usage: TokenUsage = TokenUsage()
         self.total_usage: TokenUsage = TokenUsage()
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         spec = self._by_text.get(scene_text.strip())
         if spec is None:
             return StepDelta()
@@ -6030,6 +6049,7 @@ class SimulatedModelTierExtractor:
 
         if self.profile == "oracle_tier":
             usage = TokenUsage(prompt_tokens=3800, completion_tokens=420, total_tokens=4220, api_calls=1, latency_ms=950.0)
+            record_usage(usage, model=self.model)
             self.last_usage = usage
             self.total_usage.add(usage)
             return delta
@@ -6071,6 +6091,7 @@ class SimulatedModelTierExtractor:
             ]
 
             usage = TokenUsage(prompt_tokens=3800, completion_tokens=360, total_tokens=4160, api_calls=1, latency_ms=420.0)
+            record_usage(usage, model=self.model)
             self.last_usage = usage
             self.total_usage.add(usage)
             return delta
@@ -6105,6 +6126,7 @@ class SimulatedModelTierExtractor:
                 validation_errors=val_errs,
                 latency_ms=240.0 * (1 + retries),
             )
+            record_usage(usage, model=self.model)
             self.last_usage = usage
             self.total_usage.add(usage)
             return delta
@@ -6131,6 +6153,7 @@ class SimulatedModelTierExtractor:
             validation_errors=val_errs,
             latency_ms=130.0 * (1 + retries),
         )
+        record_usage(usage, model=self.model)
         self.last_usage = usage
         self.total_usage.add(usage)
         return delta
@@ -6149,8 +6172,9 @@ class NoOpBaselineExtractor:
         self.last_usage: TokenUsage = TokenUsage()
         self.total_usage: TokenUsage = TokenUsage()
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         usage = TokenUsage(api_calls=0, latency_ms=0.0)
+        record_usage(usage, model=self.model)
         self.last_usage = usage
         self.total_usage.add(usage)
         return StepDelta()
@@ -6269,12 +6293,12 @@ class RuleBasedNarrativeExtractor:
 
         return chars, locs, arts, episodes
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
+    def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
         import time
 
         t0 = time.perf_counter()
         self._step_counter += 1
-        chars, locs, arts, recent_eps = self._parse_registry_from_prompt(prompt)
+        chars, locs, arts, recent_eps = self._parse_registry_from_prompt(user_prompt)
         text_lower = scene_text.lower()
         sentences = re.split(r"(?<=[.!?])\s+", scene_text.strip())
 
@@ -6432,6 +6456,7 @@ class RuleBasedNarrativeExtractor:
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         usage = TokenUsage(api_calls=0, latency_ms=round(elapsed_ms, 3))
+        record_usage(usage, model=self.model)
         self.last_usage = usage
         self.total_usage.add(usage)
 

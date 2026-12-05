@@ -18,8 +18,9 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from canonarc import AliasRecord, CausalStore, EpistemicUpdate, StepDelta
+from canonarc import AliasRecord, EpistemicUpdate, StepDelta
 from canonarc.extractors import CachedDeltaExtractor
+from canonarc.keys import alias_subject_key
 
 EpistemicMode = Literal["direct", "told", "deceived", "forgotten", "suppressed"]
 
@@ -145,7 +146,7 @@ def seed_alias_beliefs(
         known_to = known_to_for(alias)
         if not known_to:
             continue
-        key = CausalStore.alias_subject_key(alias.entity_id, alias.alias)
+        key = alias_subject_key(alias.entity_id, alias.alias)
         for observer in known_to:
             engine.record_belief(
                 step,
@@ -165,7 +166,7 @@ def augment_delta_with_alias_beliefs(delta: StepDelta) -> StepDelta:
             known_to = known_to_for(alias)
             if not known_to:
                 continue
-            key = CausalStore.alias_subject_key(alias.entity_id, alias.alias)
+            key = alias_subject_key(alias.entity_id, alias.alias)
             for observer in known_to:
                 extra.append(
                     EpistemicUpdate(
@@ -199,7 +200,7 @@ def _normalize_aliases(raw: dict[str, Any]) -> list[dict[str, Any]]:
             known_to = alias.pop("known_to", None)
             if not alias.get("alias"):
                 continue
-            key = CausalStore.alias_subject_key(str(alias.get("entity_id", "")), str(alias["alias"]))
+            key = alias_subject_key(str(alias.get("entity_id", "")), str(alias["alias"]))
             if not isinstance(known_to, list):
                 known_to = list(
                     _ALIAS_KNOWN_TO.get(
@@ -281,6 +282,12 @@ class LegacyCacheDeltaExtractor(CachedDeltaExtractor):
         else:
             self._temp_dir = None
         super().__init__(extractor, cache_dir, **kwargs)
+
+    def extract_delta(
+        self, system_prompt: str, user_prompt: str, scene_text: str
+    ) -> Any:
+        delta: StepDelta = super().extract_delta(system_prompt, user_prompt, scene_text)
+        return augment_delta_with_alias_beliefs(delta)
 
     def close(self) -> None:
         if self._temp_dir is not None:
