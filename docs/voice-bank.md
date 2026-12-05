@@ -57,6 +57,18 @@ $$
 
 A candidate passes when `D >= VoicePolicy.min_distinctiveness`. Root-TTR (`|V| / sqrt(N)`) is therefore one weighted component, not the whole threshold; long-word density applies only to non-CJK spans.
 
+### Worked Numerical Example (Gate 1)
+
+Compare three English dialogue lines against the default `VoicePolicy` (`min_words=12`, `max_words=60`, `min_distinctiveness=0.40`):
+
+| Candidate Line | $N$ (units) | $|V|$ (unique) | $L$ ($\ge 6$ chars) | $|B|$ (bigrams) | Root-TTR | $D_{\text{non-CJK}}$ | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| *"Yes, my lord, I will do it now."* | `8` | `8` | `0` | `7` | `2.828` | `0.511` | **Reject (Gate 1a):** $N = 8 < 12$ |
+| *"I know that you know that I know that we know what they know now."* | `15` | `8` | `0` | `11` | `2.066` | `0.384` | **Reject (Gate 1b):** $D = 0.384 < 0.40$ |
+| *"I beseech your counsel, venerable wizard, for the realm stands upon a treacherous precipice."* | `14` | `14` | `7` | `13` | `3.742` | **`0.737`** | **Pass Gate 1** $\to$ sent to Gate 2 scorer |
+
+Notice how Gate 1 catches both failure modes deterministically with zero LLM calls: short filler fails the length bound, and repetitive padding fails the distinctiveness threshold even when long enough.
+
 Rejected Gate 1 / Gate 2 candidates can be observed for diagnostics via `IngestionGate.extract_candidates(..., on_rejected=callback)` or the `on_gate_rejected` hook in `EngineHooks`/`BaseEngineHooks`. Span-level length and distinctiveness rejections fire `on_gate_rejected("gate1", ...)`; Gate 2 rejections fire `on_gate_rejected("gate2", ...)` with score and threshold metadata.
 
 ### Text Masking & Normalization
@@ -182,19 +194,19 @@ What `harvest` does:
 ### Lean loop (`timeline.step`)
 
 ```python
-from canonarc import EntityRecord, RetrievalQuery, StepDelta, World
-from canonarc.models import EdgeDelta
+from canonarc import RetrievalQuery, StepDelta, World
+from canonarc.models import EdgeDelta, EntityInput
 
 world = World(":memory:")
 timeline = world.timeline("main")
 
 timeline.entities.register(
-    EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"),
+    EntityInput(entity_id="char_elena", canonical_name="Elena", kind="character"),
     aliases=["Eleni", "Elenu"],
     step=0,
 )
 timeline.entities.register(
-    EntityRecord(entity_id="char_marko", canonical_name="Marko", kind="character"),
+    EntityInput(entity_id="char_marko", canonical_name="Marko", kind="character"),
     aliases=["Marku"],
     step=0,
 )
@@ -258,18 +270,18 @@ Related service methods:
 For an LLM-backed step, `canonarc.workflows.StepRunner` composes retrieval, extraction, harvesting, and the atomic commit:
 
 ```python
-from canonarc import EntityRecord, RetrievalQuery, StepDelta, World
+from canonarc import RetrievalQuery, StepDelta, World
 from canonarc.extractors import CallableExtractor
-from canonarc.models import EdgeDelta
+from canonarc.models import EdgeDelta, EntityInput
 from canonarc.workflows import StepRunner
 
 world = World(":memory:")
 timeline = world.timeline("main")
 timeline.entities.register(
-    EntityRecord(entity_id="char_elena", canonical_name="Elena"), step=0
+    EntityInput(entity_id="char_elena", canonical_name="Elena"), step=0
 )
 timeline.entities.register(
-    EntityRecord(entity_id="char_marko", canonical_name="Marko"), step=0
+    EntityInput(entity_id="char_marko", canonical_name="Marko"), step=0
 )
 timeline.commit_step(
     step=0,
