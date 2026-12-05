@@ -25,13 +25,12 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from ..engine import CanonArcEngine
+    from ..engine.timeline import Timeline
 
 
 def _resolve_entity_provenance(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     *,
-    timeline_id: str,
     at_step: int,
     entities: Sequence[EntityRecord],
 ) -> dict[str, tuple[int | None, str | None]]:
@@ -40,15 +39,13 @@ def _resolve_entity_provenance(
         return {}
 
     step_source_map: dict[int, str] = {}
-    list_cps = getattr(engine.store, "list_step_checkpoints", None)
-    if callable(list_cps):
-        for cp in list_cps(timeline_id=timeline_id, cutoff_step=at_step):
-            meta = cp.metadata or {}
-            for key in _PROVENANCE_METADATA_KEYS:
-                val = meta.get(key)
-                if isinstance(val, str) and val.strip():
-                    step_source_map[cp.step] = val.strip()
-                    break
+    for cp in timeline.checkpoints.list_all(cutoff_step=at_step):
+        meta = cp.metadata or {}
+        for key in _PROVENANCE_METADATA_KEYS:
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                step_source_map[cp.step] = val.strip()
+                break
 
     needs_episode_fallback = any(
         (e.first_seen_step if e.first_seen_step is not None else e.valid_from_step)
@@ -58,7 +55,7 @@ def _resolve_entity_provenance(
     ep_chapter_by_id: dict[str, str] = {}
     ep_chapter_by_step: dict[int, str] = {}
     if needs_episode_fallback:
-        for ep, _ in engine.store.get_lineage_episodes(timeline_id, at_step):
+        for ep in timeline.snapshot(at_step, include_episodes=True).episodes:
             if ep.chapter_id and ep.chapter_id.strip():
                 ch = ep.chapter_id.strip()
                 if ep.episode_id:
@@ -78,11 +75,10 @@ def _resolve_entity_provenance(
 
 
 def render_bible(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     *,
     format: BibleExportFormat,
     at_step: int | None = None,
-    timeline_id: str | None = None,
     kinds: Sequence[str] | None = None,
     include_state: bool = False,
     include_edges: bool | None = None,
@@ -91,20 +87,19 @@ def render_bible(
     include_provenance: bool = False,
     lang: str | None = None,
 ) -> tuple[str, BibleExportResult]:
-    """Renders the active world Bible at `(timeline_id, at_step)` into CSV, JSON, or Markdown."""
+    """Renders the active world Bible at `(timeline.timeline_id, at_step)` into CSV, JSON, or Markdown."""
     eff_include_edges = (
-        engine._policy.has_tier(2) if include_edges is None else include_edges
+        timeline.policy.graph.has_tier(2) if include_edges is None else include_edges
     )
     eff_include_inflections = (
         (format == "json") if include_inflections is None else include_inflections
     )
-    tl = timeline_id or engine.active_timeline
-    tl_info = engine.store.get_timeline(tl)
-    if tl_info is None:
-        raise ValueError(f"Timeline '{tl}' does not exist.")
+    tl = timeline.timeline_id
+    tl_info = timeline.info()
     eff_step = tl_info.head_step if at_step is None else at_step
 
-    entities = engine.store.get_all_active_entities(tl, eff_step)
+    snapshot = timeline.snapshot(eff_step, include_edges=eff_include_edges)
+    entities = list(snapshot.entities)
     kind_filter = {k.strip().lower() for k in kinds if k.strip()} if kinds else None
     if kind_filter is not None:
         entities = [e for e in entities if e.kind.lower() in kind_filter]
@@ -114,7 +109,7 @@ def render_bible(
     aliases_by_entity: dict[str, list[AliasRecord]] = {e.entity_id: [] for e in entities}
     total_aliases = 0
     if include_aliases:
-        raw_aliases = engine.store.get_all_active_aliases(tl, eff_step)
+        raw_aliases = list(snapshot.aliases)
         lang_filter = lang.strip().lower() if lang and lang.strip() else None
         for a in raw_aliases:
             if a.entity_id not in kept_entity_ids:
@@ -130,7 +125,7 @@ def render_bible(
 
     edges: list[DirectedEdgeRecord] = []
     if eff_include_edges and format in ("json", "md"):
-        raw_edges = engine.store.get_all_active_edges(tl, eff_step)
+        raw_edges = list(snapshot.edges)
         if kind_filter is not None:
             edges = [
                 ed
@@ -143,8 +138,7 @@ def render_bible(
 
     provenance_by_entity: dict[str, tuple[int | None, str | None]] = (
         _resolve_entity_provenance(
-            engine,
-            timeline_id=tl,
+            timeline,
             at_step=eff_step,
             entities=entities,
         )
@@ -427,12 +421,11 @@ def _render_markdown(
 
 
 def export_bible(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     path: str | Path,
     *,
     format: Literal["auto", "csv", "json", "md"] = "auto",
     at_step: int | None = None,
-    timeline_id: str | None = None,
     kinds: Sequence[str] | None = None,
     include_state: bool = False,
     include_edges: bool | None = None,
@@ -442,13 +435,12 @@ def export_bible(
     lang: str | None = None,
     excel_bom: bool = False,
 ) -> BibleExportResult:
-    """Exports the active world Bible at `(timeline_id, at_step)` to CSV, JSON, or Markdown."""
+    """Exports the active world Bible at `(timeline.timeline_id, at_step)` to CSV, JSON, or Markdown."""
     eff_format = infer_export_format(path, format)
     content, result = render_bible(
-        engine,
+        timeline,
         format=eff_format,
         at_step=at_step,
-        timeline_id=timeline_id,
         kinds=kinds,
         include_state=include_state,
         include_edges=include_edges,
