@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import DirectedEdgeRecord, StepContext
+from .adapters import BasePromptAdapter
 from .formatting import (
     EpisodeOrdering,
     _format_episode_awareness_tags,
@@ -8,22 +9,19 @@ from .formatting import (
     _scene_agent_ids,
     _validate_episode_ordering,
 )
-from .policy import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 
 
-class InteractiveFictionPreset:
+class InteractiveFictionAdapter(BasePromptAdapter):
     """Preset for Ren'Py, RPG dialogue engines, and text adventures."""
 
     def __init__(
         self,
-        policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "score",
         show_awareness: bool = True,
         show_ignorant: bool = False,
     ) -> None:
-        self.policy: SchemaPolicy = policy or DEFAULT_SCHEMA_POLICY
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
         self.show_awareness: bool = show_awareness
@@ -49,7 +47,7 @@ class InteractiveFictionPreset:
             line += f" (caused by: {edge.caused_by_episode_id})"
         return line
 
-    def format_prompt_context(self, ctx: StepContext) -> str:
+    def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Active Scene Narrative Context (Step: {ctx.step})"]
 
         if ctx.entities:
