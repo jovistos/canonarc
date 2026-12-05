@@ -159,6 +159,20 @@ def _episode_loading_flags(active_rules: Sequence[AuditRule]) -> tuple[bool, boo
     return needs_episodes, needs_edge_ep_refs
 
 
+def _collect_threshold_issues(
+    active_rules: Sequence[AuditRule],
+    ctx: AuditContext,
+    min_rank: int,
+) -> list[AuditIssue]:
+    """Runs every active rule and keeps issues at or above the requested severity."""
+    issues: list[AuditIssue] = []
+    for rule in active_rules:
+        for issue in rule.check(ctx):
+            if _SEVERITY_RANK[issue.severity] >= min_rank:
+                issues.append(issue)
+    return issues
+
+
 def run_audit_step(
     timeline: Timeline,
     step: int,
@@ -188,11 +202,7 @@ def run_audit_step(
     )
     min_rank = _SEVERITY_RANK[min_severity]
 
-    issues: list[AuditIssue] = []
-    for rule in active_rules:
-        for issue in rule.check(ctx):
-            if _SEVERITY_RANK[issue.severity] >= min_rank:
-                issues.append(issue)
+    issues = _collect_threshold_issues(active_rules, ctx, min_rank)
 
     return AuditReport(
         timeline_id=tl,
@@ -261,11 +271,7 @@ def run_audit_draft(
     )
     min_rank = _SEVERITY_RANK[min_severity]
 
-    issues: list[AuditIssue] = []
-    for rule in active_rules:
-        for issue in rule.check(ctx):
-            if _SEVERITY_RANK[issue.severity] >= min_rank:
-                issues.append(issue)
+    issues = _collect_threshold_issues(active_rules, ctx, min_rank)
 
     return AuditReport(
         timeline_id=tl,
