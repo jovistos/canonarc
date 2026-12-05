@@ -1,0 +1,445 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from ...models import EpisodeRecord, StepCheckpoint, VoiceExemplar
+from .schema import LINEAGE_CTE_SQL, _pack_episode_metadata
+
+
+def _snapshot_epistemic_entries(
+    conn: sqlite3.Connection,
+    timeline_id: str,
+    at_step: int,
+) -> list[tuple[sqlite3.Row, list[str]]]:
+    epistemic_query = (
+        LINEAGE_CTE_SQL
+        + """
+        SELECT
+            es.id,
+            es.step,
+            es.scope,
+            es.observer_chain,
+            es.belief_order,
+            es.target_type,
+            es.target_key,
+            es.status,
+            es.source,
+            es.representation,
+            es.as_of_step,
+            es.believed_payload,
+            es.is_deceptive,
+            es.believed_embedding,
+            es.metadata,
+            l.depth
+        FROM epistemic_states es
+        JOIN lineage l
+          ON es.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR es.step <= l.max_step)
+        ORDER BY es.step ASC, l.depth DESC, es.id ASC;
+        """
+    )
+    epistemic_rows = conn.execute(
+        epistemic_query, {"timeline_id": timeline_id, "cutoff_step": at_step}
+    ).fetchall()
+
+    group_ids = [int(r["id"]) for r in epistemic_rows if r["scope"] == "group"]
+    group_members_map: dict[int, list[str]] = {}
+    if group_ids:
+        placeholders = ",".join("?" for _ in group_ids)
+        gm_rows = conn.execute(
+            f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
+            group_ids,
+        ).fetchall()
+        for gmr in gm_rows:
+            group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
+                str(gmr["entity_id"])
+            )
+
+    return [(row, group_members_map.get(int(row["id"]), [])) for row in epistemic_rows]
+
+
+def _snapshot_voice_exemplars(
+    conn: sqlite3.Connection,
+    timeline_id: str,
+    at_step: int,
+) -> list[tuple[VoiceExemplar, bytes]]:
+    voice_query = (
+        LINEAGE_CTE_SQL
+        + """
+        SELECT v.exemplar_id, v.step, v.speaker_id, v.addressee_id,
+               v.text, v.source_text, v.metadata, v.quality_score, v.distinctiveness_score, v.embedding
+        FROM voice_exemplars v
+        JOIN lineage l
+          ON v.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR v.step <= l.max_step)
+        ORDER BY l.depth ASC, v.step ASC;
+        """
+    )
+    voice_rows = conn.execute(
+        voice_query, {"timeline_id": timeline_id, "cutoff_step": at_step}
+    ).fetchall()
+
+    lineage_exemplars: list[tuple[VoiceExemplar, bytes]] = []
+    seen_exemplar_ids: set[str] = set()
+    for row in voice_rows:
+        ex_id = row["exemplar_id"]
+        if ex_id in seen_exemplar_ids:
+            continue
+        seen_exemplar_ids.add(ex_id)
+        lineage_exemplars.append(
+            (
+                VoiceExemplar(
+                    exemplar_id=ex_id,
+                    timeline_id="main",
+                    step=row["step"],
+                    speaker_id=row["speaker_id"],
+                    addressee_id=row["addressee_id"],
+                    text=row["text"],
+                    source_text=row["source_text"],
+                    metadata=json.loads(row["metadata"]),
+                    quality_score=row["quality_score"],
+                    distinctiveness_score=row["distinctiveness_score"],
+                ),
+                bytes(row["embedding"]),
+            )
+        )
+    return lineage_exemplars
+
+
+def collect_snapshot_epistemics_and_voice(
+    conn: sqlite3.Connection,
+    timeline_id: str,
+    at_step: int,
+) -> tuple[list[tuple[sqlite3.Row, list[str]]], list[tuple[VoiceExemplar, bytes]]]:
+    epistemic_entries = _snapshot_epistemic_entries(conn, timeline_id, at_step)
+    lineage_exemplars = _snapshot_voice_exemplars(conn, timeline_id, at_step)
+    return epistemic_entries, lineage_exemplars
+
+
+def _exported_graph_steps(
+    active_revs: Sequence[dict[str, Any]],
+) -> tuple[set[tuple[str, str, int]], set[tuple[str, str]]]:
+    exported_steps: set[tuple[str, str, int]] = set()
+    active_subjects: set[tuple[str, str]] = set()
+    for r in active_revs:
+        key = (str(r["record_type"]), str(r["subject_key"]))
+        active_subjects.add(key)
+        exported_steps.add((key[0], key[1], int(r["valid_from_step"])))
+        if r.get("prior_payload") is not None and r.get("prior_step") is not None:
+            exported_steps.add((key[0], key[1], int(r["prior_step"])))
+    return exported_steps, active_subjects
+
+
+def _watermark_targets(
+    epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+    at_step: int,
+) -> set[tuple[str, str, int]]:
+    wm_targets: set[tuple[str, str, int]] = set()
+    for row, _ in epistemic_rows:
+        ttype = str(row["target_type"])
+        if ttype not in ("entity", "edge", "alias"):
+            continue
+        tkey = str(row["target_key"])
+        if row["as_of_step"] is not None:
+            wm_step = min(int(row["as_of_step"]), at_step)
+        elif row["believed_payload"] is None:
+            wm_step = min(int(row["step"]), at_step)
+        else:
+            continue
+        wm_targets.add((ttype, tkey, wm_step))
+    return wm_targets
+
+
+def _row_to_rev(rev_row: sqlite3.Row) -> dict[str, Any]:
+    payload_obj = json.loads(rev_row["payload"]) if rev_row["payload"] is not None else {}
+    if isinstance(payload_obj, dict):
+        payload_obj.pop("_revision_count_offset", None)
+        payload_obj.pop("_first_seen_step", None)
+    return {
+        "step": int(rev_row["step"]),
+        "record_type": str(rev_row["record_type"]),
+        "subject_key": str(rev_row["subject_key"]),
+        "relation_type": rev_row["relation_type"],
+        "source_id": rev_row["source_id"],
+        "target_id": rev_row["target_id"],
+        "is_tombstone": int(rev_row["is_tombstone"]),
+        "payload": payload_obj,
+    }
+
+
+def _fetch_watermark_rev(
+    conn: sqlite3.Connection,
+    rev_query: str,
+    timeline_id: str,
+    at_step: int,
+    rtype: str,
+    skey: str,
+    wm_step: int,
+) -> sqlite3.Row | None:
+    return conn.execute(
+        rev_query,
+        {
+            "timeline_id": timeline_id,
+            "cutoff_step": at_step,
+            "record_type": rtype,
+            "subject_key": skey,
+            "wm_step": wm_step,
+        },
+    ).fetchone()
+
+
+def collect_snapshot_watermark_revisions(
+    conn: sqlite3.Connection,
+    timeline_id: str,
+    at_step: int,
+    epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+    active_revs: Sequence[dict[str, Any]],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Collects historical graph_revisions needed to preserve stale epistemic watermarks."""
+    exported_steps, active_subjects = _exported_graph_steps(active_revs)
+    wm_targets = _watermark_targets(epistemic_rows, at_step)
+    if not wm_targets:
+        return {}
+
+    rev_query = (
+        LINEAGE_CTE_SQL
+        + """
+        SELECT r.step, r.record_type, r.subject_key, r.relation_type,
+               r.source_id, r.target_id, r.is_tombstone, r.payload
+        FROM graph_revisions r
+        JOIN lineage l
+          ON r.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR r.step <= l.max_step)
+        WHERE r.record_type = :record_type
+          AND r.subject_key = :subject_key
+          AND r.step <= :wm_step
+        ORDER BY l.depth ASC, r.step DESC, r.revision_id DESC
+        LIMIT 1;
+        """
+    )
+
+    extra_by_subject: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
+    for rtype, skey, wm_step in sorted(wm_targets):
+        rev_row = _fetch_watermark_rev(
+            conn, rev_query, timeline_id, at_step, rtype, skey, wm_step
+        )
+        if not rev_row:
+            continue
+        rev_step = int(rev_row["step"])
+        if (rtype, skey, rev_step) in exported_steps:
+            continue
+        subj_bucket = extra_by_subject.setdefault((rtype, skey), {})
+        if rev_step not in subj_bucket:
+            subj_bucket[rev_step] = _row_to_rev(rev_row)
+
+        # If this subject was tombstoned by at_step (not in active_revs), also export
+        # its latest revision (tombstone) so ground truth at at_step stays tombstoned.
+        if (rtype, skey) not in active_subjects and not rev_row["is_tombstone"]:
+            latest_row = _fetch_watermark_rev(
+                conn, rev_query, timeline_id, at_step, rtype, skey, at_step
+            )
+            if latest_row:
+                latest_step = int(latest_row["step"])
+                if latest_step not in subj_bucket:
+                    subj_bucket[latest_step] = _row_to_rev(latest_row)
+
+    return {
+        subj: [bucket[s] for s in sorted(bucket)]
+        for subj, bucket in extra_by_subject.items()
+    }
+
+
+def _active_revision_write_rows(
+    r: dict[str, Any],
+    extras: Sequence[dict[str, Any]],
+) -> list[tuple[int, int, tuple[Any, ...]]]:
+    has_prior = r.get("prior_payload") is not None and r.get("prior_step") is not None
+    exported_rows = len(extras) + (2 if has_prior else 1)
+    rev_offset = max(0, int(r.get("revision_count", 1)) - exported_rows)
+    payload_to_export = dict(r["payload"])
+    if rev_offset > 0:
+        payload_to_export["_revision_count_offset"] = rev_offset
+    orig_first_seen = r.get("first_seen_step")
+    candidate_steps = [int(r["valid_from_step"])]
+    if has_prior:
+        candidate_steps.append(int(r["prior_step"]))
+    candidate_steps.extend(int(ex["step"]) for ex in extras)
+    min_exported_step = min(candidate_steps)
+    if orig_first_seen is not None and int(orig_first_seen) < int(min_exported_step):
+        payload_to_export["_first_seen_step"] = int(orig_first_seen)
+
+    rows_to_write: list[tuple[int, int, tuple[Any, ...]]] = []
+    for ex in extras:
+        rows_to_write.append(
+            (
+                int(ex["step"]),
+                0,
+                (
+                    int(ex["step"]),
+                    ex["record_type"],
+                    ex["subject_key"],
+                    ex.get("relation_type"),
+                    ex["source_id"],
+                    ex["target_id"],
+                    int(ex["is_tombstone"]),
+                    json.dumps(ex["payload"]),
+                ),
+            )
+        )
+    if has_prior:
+        rows_to_write.append(
+            (
+                int(r["prior_step"]),
+                1,
+                (
+                    r["prior_step"],
+                    r["record_type"],
+                    r["subject_key"],
+                    r.get("relation_type"),
+                    r["source_id"],
+                    r["target_id"],
+                    0,
+                    json.dumps(r["prior_payload"]),
+                ),
+            )
+        )
+    rows_to_write.append(
+        (
+            int(r["valid_from_step"]),
+            2,
+            (
+                r["valid_from_step"],
+                r["record_type"],
+                r["subject_key"],
+                r.get("relation_type"),
+                r["source_id"],
+                r["target_id"],
+                0,
+                json.dumps(payload_to_export),
+            ),
+        )
+    )
+    rows_to_write.sort(key=lambda item: (item[0], item[1]))
+    return rows_to_write
+
+
+def _orphan_revision_params(ex: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        int(ex["step"]),
+        ex["record_type"],
+        ex["subject_key"],
+        ex.get("relation_type"),
+        ex["source_id"],
+        ex["target_id"],
+        int(ex["is_tombstone"]),
+        json.dumps(ex["payload"]),
+    )
+
+
+def write_snapshot_graph_revisions(
+    conn: sqlite3.Connection,
+    active_revs: Sequence[dict[str, Any]],
+    extra_revs_by_subject: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
+) -> None:
+    insert_sql = """
+            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
+            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+    extra_map = extra_revs_by_subject or {}
+    active_subjects: set[tuple[str, str]] = set()
+    for r in active_revs:
+        subj_key = (str(r["record_type"]), str(r["subject_key"]))
+        active_subjects.add(subj_key)
+        extras = list(extra_map.get(subj_key, ()))
+        for _, _, params in _active_revision_write_rows(r, extras):
+            conn.execute(insert_sql, params)
+
+    # Write watermarked revisions (and their tombstones) for subjects not active at at_step
+    for subj_key, orphan_extras in extra_map.items():
+        if subj_key in active_subjects:
+            continue
+        for ex in sorted(orphan_extras, key=lambda item: int(item["step"])):
+            conn.execute(insert_sql, _orphan_revision_params(ex))
+
+
+def write_snapshot_episodes(
+    conn: sqlite3.Connection,
+    lineage_episodes: Sequence[tuple[EpisodeRecord, bytes]],
+) -> None:
+    for ep, emb_bytes in lineage_episodes:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO episodes
+            (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+            VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ep.episode_id,
+                ep.step,
+                ep.seq,
+                ep.predicate,
+                ep.summary,
+                ep.location_id,
+                ep.salience,
+                json.dumps(ep.participants),
+                json.dumps(ep.witnesses),
+                json.dumps(_pack_episode_metadata(ep)),
+                emb_bytes,
+            ),
+        )
+
+
+def write_snapshot_epistemics(
+    conn: sqlite3.Connection,
+    epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+) -> None:
+    for row, members in epistemic_rows:
+        cur = conn.execute(
+            """
+            INSERT INTO epistemic_states (
+                timeline_id, step, scope, observer_chain, belief_order,
+                target_type, target_key, status, source, representation,
+                as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
+            )
+            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["step"],
+                row["scope"],
+                row["observer_chain"],
+                row["belief_order"],
+                row["target_type"],
+                row["target_key"],
+                row["status"],
+                row["source"],
+                row["representation"],
+                row["as_of_step"],
+                row["believed_payload"],
+                row["is_deceptive"],
+                row["believed_embedding"],
+                row["metadata"],
+            ),
+        )
+        new_id = int(cur.lastrowid or 0)
+        if members:
+            conn.executemany(
+                "INSERT OR IGNORE INTO epistemic_group_members (epistemic_id, entity_id) VALUES (?, ?)",
+                [(new_id, m) for m in members],
+            )
+
+
+def write_snapshot_checkpoints(
+    conn: sqlite3.Connection,
+    lineage_checkpoints: Sequence[StepCheckpoint],
+) -> None:
+    for cp in lineage_checkpoints:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO step_checkpoints (timeline_id, step, content_hash, metadata_json)
+            VALUES ('main', ?, ?, ?)
+            """,
+            (cp.step, cp.content_hash, json.dumps(cp.metadata)),
+        )
