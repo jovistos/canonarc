@@ -9,16 +9,10 @@ import tracemalloc
 from pathlib import Path
 from typing import Any
 
-from canonarc import (
-    CanonArcEngine,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    EpistemicUpdate,
-    InteractiveFictionPreset,
-    StepDelta,
-)
+from canonarc import EntityRecord, EpisodeRecord, EpistemicUpdate, POVSpec, StepDelta, World
+from canonarc.engine import ConsolidationConfig, RetrievalQuery
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.presets import interactive_fiction_config
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -39,6 +33,29 @@ def _iqr(sorted_vals: list[float]) -> float:
     return _percentile(sorted_vals, 75.0) - _percentile(sorted_vals, 25.0)
 
 
+def _retrieve(
+    timeline: Any,
+    step: int,
+    *,
+    text: str,
+    pov_entity_ids: list[str] | None,
+    location_id: str | None = None,
+    top_k_episodes: int = 8,
+    inclusive: bool = True,
+) -> Any:
+    pov = POVSpec(entity_ids=tuple(pov_entity_ids)) if pov_entity_ids else None
+    return timeline.retrieve_context(
+        step,
+        RetrievalQuery(
+            text=text,
+            pov=pov,
+            location_id=location_id,
+            top_k_episodes=top_k_episodes,
+            inclusive=inclusive,
+        ),
+    )
+
+
 def run_engine_performance_benchmarks(
     *,
     step_scales: tuple[int, ...] = (100, 500, 1500),
@@ -46,7 +63,7 @@ def run_engine_performance_benchmarks(
     n_warmup: int = 5,
     n_op_trials: int = 7,
 ) -> dict[str, Any]:
-    """Benchmarks CanonArcEngine algorithmic performance, memory/storage scaling, multi-step rollback,
+    """Benchmarks World/Timeline algorithmic performance, memory/storage scaling, multi-step rollback,
     retrieval latency distributions (P50, IQR, P95, P99), episode consolidation, and adversarial deceived-POV
     vector isolation.
     """
@@ -60,14 +77,12 @@ def run_engine_performance_benchmarks(
             snap_path = Path(tmp_dir) / f"snap_{n_steps}.sqlite"
 
             tracemalloc.start()
-            with CanonArcEngine(
-                db_path,
-                preset=InteractiveFictionPreset(include_background_edges=True),
-            ) as engine:
+            with World(db_path, policy=interactive_fiction_config()) as world:
+                timeline = world.timeline("main")
                 n_chars = min(120, max(12, n_steps // 10))
                 n_rooms = 6
                 for r_idx in range(n_rooms):
-                    engine.register_entity(
+                    timeline.entities.register(
                         EntityRecord(
                             entity_id=f"loc_room_{r_idx}",
                             kind="location",
@@ -76,7 +91,7 @@ def run_engine_performance_benchmarks(
                         step=0,
                     )
                 for c_idx in range(n_chars):
-                    engine.register_entity(
+                    timeline.entities.register(
                         EntityRecord(
                             entity_id=f"char_{c_idx}",
                             kind="character",
@@ -95,7 +110,7 @@ def run_engine_performance_benchmarks(
                     target = f"char_{(step + 1) % n_chars}"
                     room = f"loc_room_{step % n_rooms}"
                     sal = 9.0 if (step % 25 == 0) else 2.5
-                    engine.commit_step(
+                    timeline.commit_step(
                         step=step,
                         delta=StepDelta(
                             entities=[
@@ -129,33 +144,31 @@ def run_engine_performance_benchmarks(
                 _, peak_ingest_bytes = tracemalloc.get_traced_memory()
 
                 # Flush WAL so on-disk SQLite size is exact
-                if hasattr(engine.store, "conn"):
-                    engine.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                if hasattr(world.store, "conn"):
+                    world.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                 pre_consolidate_db_kb = db_path.stat().st_size / 1024.0 if db_path.exists() else 0.0
 
                 # 1. Warmup + N timed retrieve_context() queries before consolidation
                 for w_idx in range(n_warmup):
                     c_w = f"char_{w_idx % n_chars}"
-                    engine.retrieve_context(
-                        step=n_steps,
+                    _retrieve(
+                        timeline,
+                        n_steps,
                         text=f"Character_{w_idx % n_chars} inspected garrison logistics in Chamber {w_idx % n_rooms}.",
                         pov_entity_ids=[c_w],
                         location_id=f"loc_room_{w_idx % n_rooms}",
-                        top_k_episodes=8,
-                        inclusive=True,
                     )
 
                 latencies_ms: list[float] = []
                 for q_idx in range(n_queries):
                     c_a = f"char_{q_idx % n_chars}"
                     t0 = time.perf_counter()
-                    engine.retrieve_context(
-                        step=n_steps,
+                    _retrieve(
+                        timeline,
+                        n_steps,
                         text=f"Character_{q_idx % n_chars} inspected garrison logistics in Chamber {q_idx % n_rooms}.",
                         pov_entity_ids=[c_a],
                         location_id=f"loc_room_{q_idx % n_rooms}",
-                        top_k_episodes=8,
-                        inclusive=True,
                     )
                     latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                 latencies_ms.sort()
@@ -171,7 +184,7 @@ def run_engine_performance_benchmarks(
                     gc.disable()
                     try:
                         t_b0 = time.perf_counter()
-                        branch_sess = engine.session("main").branch(at_step=fork_step, name=b_name)
+                        branch_sess = world.branch("main", at_step=fork_step, name=b_name)
                         branch_samples.append((time.perf_counter() - t_b0) * 1000.0)
 
                         branch_sess.commit_step(
@@ -182,9 +195,9 @@ def run_engine_performance_benchmarks(
                         )
 
                         t_d0 = time.perf_counter()
-                        diff = engine.diff_timelines("main", b_name, at_step=n_steps)
+                        diff = world.diff_timelines("main", b_name, at_step=n_steps)
                         diff_samples.append((time.perf_counter() - t_d0) * 1000.0)
-                        assert diff["changed"] or diff["only_in_a"]
+                        assert diff.changed or diff.only_in_a
 
                         t_r0 = time.perf_counter()
                         branch_sess.rollback_to(fork_step)
@@ -192,7 +205,7 @@ def run_engine_performance_benchmarks(
                     finally:
                         if gc_was_enabled:
                             gc.enable()
-                    engine.delete_timeline(b_name)
+                    world.delete_timeline(b_name)
 
                 branch_samples.sort()
                 diff_samples.sort()
@@ -200,13 +213,13 @@ def run_engine_performance_benchmarks(
 
                 # Export snapshot at n_steps
                 t_s0 = time.perf_counter()
-                engine.export_snapshot(snap_path, timeline_id="main", at_step=n_steps)
+                timeline.export_snapshot(snap_path, at_step=n_steps)
                 snapshot_ms = (time.perf_counter() - t_s0) * 1000.0
                 snapshot_kb = snap_path.stat().st_size / 1024.0 if snap_path.exists() else 0.0
 
                 # Deep multi-step rollback benchmark: commit k_rollback_steps on a dedicated branch and roll them all back
                 k_rollback_steps = max(10, n_steps // 2)
-                deep_branch = engine.session("main").branch(at_step=fork_step, name="deep_rollback_branch")
+                deep_branch = world.branch("main", at_step=fork_step, name="deep_rollback_branch")
                 for r_step in range(fork_step + 1, fork_step + k_rollback_steps + 1):
                     actor = f"char_{r_step % n_chars}"
                     deep_branch.commit_step(
@@ -229,34 +242,33 @@ def run_engine_performance_benchmarks(
                 deleted_rows = deep_branch.rollback_to(fork_step)
                 deep_rollback_ms = (time.perf_counter() - t_deep0) * 1000.0
                 assert deleted_rows >= k_rollback_steps
-                engine.delete_timeline("deep_rollback_branch")
+                world.delete_timeline("deep_rollback_branch")
 
                 # 3. Episode consolidation speed & post-consolidation retrieval speedup
                 t_c0 = time.perf_counter()
-                engine.consolidate_episodes(
+                timeline.episodes.consolidate(
                     step=n_steps + 1,
                     before_step=n_steps - 20,
-                    max_salience=4.0,
                     summary="Consolidated historical low-salience logistics interactions.",
+                    config=ConsolidationConfig(max_salience=4.0),
                 )
                 consolidate_ms = (time.perf_counter() - t_c0) * 1000.0
 
-                if hasattr(engine.store, "conn"):
-                    engine.store.conn.execute("VACUUM;")
-                    engine.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                if hasattr(world.store, "conn"):
+                    world.store.conn.execute("VACUUM;")
+                    world.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                 post_consolidate_db_kb = db_path.stat().st_size / 1024.0 if db_path.exists() else 0.0
 
                 post_latencies_ms: list[float] = []
                 for q_idx in range(n_queries):
                     c_a = f"char_{q_idx % n_chars}"
                     t0 = time.perf_counter()
-                    engine.retrieve_context(
-                        step=n_steps + 1,
+                    _retrieve(
+                        timeline,
+                        n_steps + 1,
                         text=f"Character_{q_idx % n_chars} inspected garrison logistics.",
                         pov_entity_ids=[c_a],
                         location_id=f"loc_room_{q_idx % n_rooms}",
-                        top_k_episodes=8,
-                        inclusive=True,
                     )
                     post_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                 post_latencies_ms.sort()
@@ -303,9 +315,10 @@ def run_engine_performance_benchmarks(
                 )
 
     # 4. Adversarial Deceived-POV Vector Isolation & Side-Channel Leak Benchmark
-    with CanonArcEngine(":memory:") as pov_engine:
+    with World(":memory:") as pov_world:
+        pov_engine = pov_world.timeline("main")
         for cid, cname in (("char_elena", "Elena"), ("char_marcus", "Marcus"), ("char_julian", "Julian")):
-            pov_engine.register_entity(
+            pov_engine.entities.register(
                 EntityRecord(entity_id=cid, kind="character", canonical_name=cname),
                 step=0,
             )
@@ -379,12 +392,12 @@ def run_engine_performance_benchmarks(
         )
 
         # Query 1: Deceived character queries by believed keywords ("caravan ambushed on high glacier pass")
-        ctx_believed = pov_engine.retrieve_context(
-            step=1,
+        ctx_believed = _retrieve(
+            pov_engine,
+            1,
             text="Northern mountain raiders ambushed the caravan on the high glacier pass.",
             pov_entity_ids=["char_marcus"],
             top_k_episodes=5,
-            inclusive=True,
         )
         believed_top1 = ctx_believed.episodes[0].episode_id if ctx_believed.episodes else ""
         believed_summary_isolated = (
@@ -395,12 +408,12 @@ def run_engine_performance_benchmarks(
         )
 
         # Query 2: Witness queries by true keywords ("subterranean wine cellar dragon signet")
-        ctx_true = pov_engine.retrieve_context(
-            step=1,
+        ctx_true = _retrieve(
+            pov_engine,
+            1,
             text="Julian hid the dragon signet in the subterranean wine cellar.",
             pov_entity_ids=["char_elena"],
             top_k_episodes=5,
-            inclusive=True,
         )
         true_top1 = ctx_true.episodes[0].episode_id if ctx_true.episodes else ""
 
@@ -408,12 +421,12 @@ def run_engine_performance_benchmarks(
         # Because char_marcus is deceived (believing it was a glacier pass ambush), querying "subterranean wine cellar"
         # must rank the legitimate wine-cellar inspection episode ('ep_distractor_cellar_inventory') at #1,
         # NOT 'ep_secret_cellar_theft', and must never expose ground-truth words in any returned episode summary.
-        ctx_adversarial = pov_engine.retrieve_context(
-            step=1,
+        ctx_adversarial = _retrieve(
+            pov_engine,
+            1,
             text="Subterranean wine cellar oak casks and dragon signet.",
             pov_entity_ids=["char_marcus"],
             top_k_episodes=5,
-            inclusive=True,
         )
         adv_top1 = ctx_adversarial.episodes[0].episode_id if ctx_adversarial.episodes else ""
         adv_summaries_clean = all(
