@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Collection, Sequence
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, Field
 from rapidfuzz import fuzz, process
 from rapidfuzz.distance import DamerauLevenshtein
 
 from .embedders import _CJK_CHAR_RE
+from .keys import is_masked_entity_id
 from .models import (
     ENTITY_KIND_PREFIXES,
+    AliasInput,
     AliasRecord,
+    ContinuityWarning,
     EntityRecord,
     FuzzyEntityMatch,
     ResolvedMention,
 )
+from .policy import FuzzyEntityGuardConfig
 from .text_masking import TextNormalizer, apply_text_masking, compile_ignore_patterns
 
 _PREFIX_TO_KIND: dict[str, str] = {}
@@ -27,21 +31,6 @@ _FUZZY_ENTITY_ID_PREFIXES: tuple[str, ...] = (
     "ent_",
 )
 _FUZZY_LEADING_ARTICLES_RE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
-
-
-class FuzzyEntityGuardConfig(BaseModel):
-    """Opt-in configuration for near-duplicate entity name canonicalization / warning."""
-
-    max_edit_distance: int = Field(default=0, ge=0)
-    mode: Literal["canonicalize", "warn"] = "canonicalize"
-    min_length: int = Field(default=5, ge=1)
-    same_initial: bool = True
-    same_kind: bool = True
-    record_alias: bool = True
-
-    @property
-    def enabled(self) -> bool:
-        return self.max_edit_distance > 0
 
 
 def infer_entity_kind_from_id(entity_id: str) -> str | None:
@@ -83,7 +72,7 @@ def find_fuzzy_entity_match(
     raw_name: str | None,
     raw_kind: str | None,
     entities: Sequence[EntityRecord],
-    aliases: Sequence[AliasRecord],
+    aliases: Sequence[AliasInput],
     config: FuzzyEntityGuardConfig,
     *,
     ignored_targets: Collection[str] = (),
@@ -116,7 +105,7 @@ def find_fuzzy_entity_match(
         return None
 
     ignored_set = {t.strip() for t in ignored_targets if isinstance(t, str) and t.strip()}
-    aliases_by_entity: dict[str, list[AliasRecord]] = {}
+    aliases_by_entity: dict[str, list[AliasInput]] = {}
     for al in aliases:
         if al.alias and al.kind != "disguise":
             aliases_by_entity.setdefault(al.entity_id, []).append(al)
@@ -125,7 +114,7 @@ def find_fuzzy_entity_match(
     best_hits: list[tuple[EntityRecord, str, int]] = []
 
     for existing in entities:
-        if existing.entity_id.startswith("masked:"):
+        if is_masked_entity_id(existing.entity_id):
             continue
         if existing.entity_id.lower() == raw_id_low:
             continue
@@ -285,6 +274,8 @@ class MentionResolver(Protocol):
         explicit_mentions: Sequence[str],
         entities: Sequence[EntityRecord],
         aliases: Sequence[AliasRecord],
+        *,
+        lang: str | None = None,
     ) -> list[ResolvedMention]: ...
 
 
@@ -658,3 +649,22 @@ class DefaultLexicalResolver:
             candidates, raw_token_spans, matched_spans, matched_entity_ids, _add
         )
         return resolved
+
+def emit_continuity_warning(match: FuzzyEntityMatch) -> None:
+    """Emits a :class:`ContinuityWarning` describing a near-duplicate or ambiguous entity match."""
+    if match.action == "ambiguous":
+        cands = ", ".join(match.ambiguous_candidates)
+        msg = (
+            f"Ambiguous near-duplicate entity '{match.raw_entity_id}'"
+            + (f" ({match.raw_name!r})" if match.raw_name else "")
+            + f" matches multiple existing entities at edit distance {match.edit_distance}: [{cands}]. "
+            "Skipping automatic canonicalization."
+        )
+    else:
+        msg = (
+            f"Near-duplicate entity '{match.raw_entity_id}'"
+            + (f" ({match.raw_name!r})" if match.raw_name else "")
+            + f" closely matches existing entity '{match.matched_entity_id}' "
+            f"({match.matched_name!r}, matched_on={match.matched_on}, edit_distance={match.edit_distance})."
+        )
+    warnings.warn(msg, ContinuityWarning, stacklevel=4)

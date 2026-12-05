@@ -232,3 +232,23 @@ class OllamaEmbedder:
         if not texts:
             return []
         return self._request(list(texts))
+
+
+def cosine_similarity(
+    embedder: Embedder,
+    q_vec: np.ndarray | None,
+    q_norm: float,
+    emb_bytes: bytes,
+    fallback_text: str,
+) -> float:
+    """Computes cosine similarity against stored float32 bytes, re-embedding on dimension mismatch."""
+    if q_vec is None or q_norm <= 1e-6:
+        return 0.5
+    if len(emb_bytes) > 0:
+        emb = np.frombuffer(emb_bytes, dtype=np.float32)
+        if emb.shape != q_vec.shape:
+            emb = embedder.embed_text(fallback_text)
+    else:
+        emb = embedder.embed_text(fallback_text)
+    e_norm = float(np.linalg.norm(emb))
+    return float(np.dot(q_vec, emb)) / (q_norm * e_norm) if e_norm > 1e-6 else 0.0
