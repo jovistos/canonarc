@@ -119,7 +119,7 @@ TranslationAdapter(
   - `"flat"` *(default)* renders all scene entities in one block.
   - `"cast_and_glossary"` separates characters + active register edges (state header) from non-character entities (glossary header), omitting whichever section is empty.
   - `"by_kind"` groups non-character entities into deterministic `### <Kind>` subsections (`Locations`, `Organizations`, `Artifacts`, `Items`, `Terms & Glossary`, ...) and suppresses redundant inline `[kind]` tags. In `lexicon_only` mode all entities — including characters — are grouped by kind.
-- `lexicon_only=True` renders the Tier 1 glossary block only: no mood values and no active-edge lines (background edges still render only if you explicitly enable them). Pair it with a World policy that also disables those tiers (see [Tier profiles](#7-one-schema-many-tier-profiles)).
+- `lexicon_only=True` renders the Tier 1 glossary block only: no mood values and no active-edge lines (background edges still render only if you explicitly enable them). Pair it with a World policy that also disables those tiers (see [One Schema, Many Tier Profiles](#6-one-schema-many-tier-profiles)).
 - `section_headers` overrides any subset of `DEFAULT_TRANSLATION_SECTION_HEADERS` keys: `"state"`, `"glossary"`, `"background_edges"`, `"episodes"`, `"voice"`.
 - `max_voice_per_speaker` caps exemplars per speaker while preserving rank order. `max_context_chars` trims whole lines (never mid-line) in reverse priority order: **background edges → episodes → voice exemplars → active edges → glossary entities → character entities**, pruning emptied `### <Kind>` subheadings and logging a warning when binding lines are dropped.
 - Empty sections omit their headers; a completely empty `StepContext` returns `empty_text` (default `""`).
@@ -203,7 +203,7 @@ ConversationalAdapter(
 )
 ```
 
-- Renders participants, active (and optionally background) relations, and `#### Prior Utterances:`.
+- Renders participants, active (and optionally background) relations, `#### Conversation History:` for episodes and gap markers, and `#### Prior Utterances:` for Tier 5 voice exemplars.
 - When `order_episodes_by="step"` and `ctx.view` is a `POVView` with `episode_gaps`, unobserved step ranges are interleaved chronologically as `[Turns 2–4: 3 turns occurred while absent/unobserved]` without revealing hidden content.
 - When `len(ctx.pov_chain) >= 2`, renders a perspective header from `ctx.entity_names`. Directly co-witnessed turns are annotated `| co-present`; turns known only through secondhand testimony render as `[Turn 6 | reported at Turn 7 (secondhand by Bob)]` (or `| shared briefing` for group briefings) and never leak the original room witnesses or deception status.
 - Omniscient contexts additionally render `#### Character Beliefs & Misconceptions:`.
@@ -294,7 +294,7 @@ policy = WorldPolicy(
 | Field | Type | Default | Purpose |
 | :--- | :--- | :--- | :--- |
 | `graph` | `GraphPolicy` | `GraphPolicy()` | Active tiers, edge layering, facade/disguise/persona keys. |
-| `epistemic_default` | `Literal["closed", "open"]` | `"open"` | Default epistemic scope when a query does not specify a POV. |
+| `epistemic_default` | `Literal["closed", "open"]` | `"open"` | Default visibility when a POV is active and `POVSpec.epistemic_default` is `None` (unscoped queries without a POV are always omniscient). |
 | `voice` | `VoicePolicy` | `VoicePolicy()` | Tier 5 ingestion gate thresholds and exemplar-ranking weights. |
 | `episodic` | `EpisodicPolicy` | `EpisodicPolicy()` | Tier 6 ranking (`scoring`) and consolidation (`consolidation`). |
 | `fuzzy_guard` | `FuzzyEntityGuardConfig` | `FuzzyEntityGuardConfig()` | Opt-in near-duplicate entity-name canonicalization/warning. |
@@ -602,38 +602,7 @@ Overrides replace whole sub-policies (`voice=...`, `episodic=...`), not individu
 
 ---
 
-## 6. Migration from the Old API
-
-| Old (pre-refactor) | Current equivalent |
-| :--- | :--- |
-| `CanonArcEngine("db.sqlite", preset=...)` | `World("db.sqlite", policy=...).timeline("main")` |
-| `CausalStore(...)` | `World(...)` or `SQLiteStore(...)` |
-| `SchemaPolicy` | `WorldPolicy` |
-| `DomainPreset` protocol | `PromptAdapter` protocol (`ContextRenderer` + extraction methods) |
-| `InteractiveFictionPreset` | `InteractiveFictionAdapter` |
-| `TranslationPreset` | `TranslationAdapter` |
-| `SimulationPreset` | `SimulationAdapter` |
-| `ConversationalPreset` | `ConversationalAdapter` |
-| `NarrativeToMPreset` | `NarrativeToMAdapter` |
-| `preset.policy` attribute | Adapters own no policy; pass `policy=` to `World` |
-| `engine.format_context(ctx)` / `preset.format_prompt_context(ctx)` | `adapter.render(ctx)` |
-| `SchemaPolicy(profile=TierProfile.STATE_ONLY)` | `WorldPolicy.state_only()` (or `WorldPolicy(graph=GraphPolicy(profile=TierProfile.STATE_ONLY))`) |
-| `SchemaPolicy.lexicon_only()` / `.state_only()` | `WorldPolicy.lexicon_only()` / `.state_only()` |
-| `SchemaPolicy.with_tiers(...)` | `GraphPolicy.with_tiers(...)` via `WorldPolicy(graph=GraphPolicy.with_tiers((1, 2, 3, 4, 5)))` |
-| `TierProfile` on the top-level policy | `TierProfile` still exists in `canonarc.policy`, now the `profile` field of `GraphPolicy` |
-| `hard_filter_keys` / `soft_boost_weights` / `fallback_on_empty_hard_filter` / `addressee_boost` / `quality_weight` on `SchemaPolicy` | `VoicePolicy` (`WorldPolicy.voice`) |
-| `edge_layer_order` / `facade_relation` on `SchemaPolicy` | `GraphPolicy` (`WorldPolicy.graph`) |
-| `episodic_policy=EpisodicScoringPolicy(...)` | `episodic=EpisodicPolicy(scoring=EpisodicScoringPolicy(...))` |
-| `DEFAULT_SCHEMA_POLICY` | `DEFAULT_WORLD_POLICY` (`canonarc.policy`, re-exported from `canonarc.presets`) |
-| `engine.build_extraction_messages(...)` | `workflows.build_extraction_messages_impl(...)` or `build_extraction_messages_for_timeline(timeline, ...)` |
-| `extract_and_commit()` | `StepRunner.run_step(...)` or `timeline.commit_step(...)` |
-| `TranslationPreset(policy=SchemaPolicy.lexicon_only())` | `World(..., policy=WorldPolicy.lexicon_only())` **plus** `TranslationAdapter(lexicon_only=True)` |
-
-> **Tier profile vs. `TranslationAdapter` rendering.** Tier profiles are enforced by `WorldPolicy`; `TranslationAdapter(lexicon_only=True)` is a rendering flag. When switching a translation World to `LEXICON_ONLY`, set both, because `World` never mutates or inspects the adapter.
-
----
-
-## 7. One Schema, Many Tier Profiles
+## 6. One Schema, Many Tier Profiles
 
 All tier profiles share a single unified SQLite schema. A database created while running `TierProfile.LEXICON_ONLY` or `TierProfile.STATE_ONLY` can be reopened with `WorldPolicy.full()` (and vice versa) with **no migration** — tiers change what is read, extracted, and retrieved, not the storage shape.
 
@@ -650,3 +619,8 @@ timeline = world.timeline("main")
 ```
 
 The previously stored Tier 1–4 entities, aliases, and checkpoints remain valid; Tier 5/6 data simply starts being populated on subsequent commits.
+
+> [!NOTE]
+> **Tier profile vs. `TranslationAdapter` rendering:** Tier profiles are enforced by `WorldPolicy`; `TranslationAdapter(lexicon_only=True)` is a rendering flag. When switching a translation World to `LEXICON_ONLY`, set both, because `World` never mutates or inspects the adapter.
+>
+> Upgrading from the pre-refactor `CanonArcEngine` / `SchemaPolicy` / `DomainPreset` API? See the [Migration Guide](migration.md).
