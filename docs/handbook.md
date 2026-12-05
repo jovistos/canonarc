@@ -175,9 +175,9 @@ Entities represent characters, factions, organizations, locations, artifacts, or
 - Character archetypes, titles, and persistent physical traits.
 
 ```python
-from canonarc import EntityRecord
+from canonarc.models import EntityInput
 
-arthur = EntityRecord(
+arthur = EntityInput(
     entity_id="char_arthur",
     kind="character",
     canonical_name="Arthur",
@@ -809,9 +809,9 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
   )
   ```
   - **Built-in safety guards:**
-    - `preserve_provenance=True` (default) skips episodes currently referenced by active entity/edge `caused_by_episode_id` pins so causal provenance and `audit_timeline()` stay intact.
+    - `preserve_provenance=True` (default) skips episodes currently referenced by active entity/edge `caused_by_episode_id` pins so causal provenance and `AuditService.audit_timeline()` stay intact.
     - `preserve_deceived=True` (default) preserves episodes carrying `"deceived"` false beliefs.
-    - `anchor_step="last_target"` (default in `consolidate_episodes_auto` / `consolidate_chapter`) stamps the summary at the last compacted episode's chronological step rather than `step`, preventing an Act 1 recap from outranking fresh Act 5 events.
+    - `anchor_step="last_target"` (default in `consolidate_auto` / `consolidate_chapter`) stamps the summary at the last compacted episode's chronological step rather than `step`, preventing an Act 1 recap from outranking fresh Act 5 events.
     - **Branch safety:** Raises `TimelineBranchConflictError` *before* calling the LLM if a child timeline forked after the target episodes (override with `force=True`).
     - **Pluggable / offline summarizers:** Configure `WorldPlugins(episode_consolidator=...)` or pass `consolidator=` per call with `LLMEpisodeConsolidator(client)`, `CallableEpisodeConsolidator(fn)`, or the zero-LLM `HeuristicEpisodeConsolidator()`.
 
@@ -1034,7 +1034,7 @@ Emphasizes tick-based agent state, numerical affinity edges, and collective even
 Agent agent_01 (Alice): state={'energy': 80, 'morale': 'optimistic'}
 Relation [stance] agent_01 -> agent_02: {'affinity': 0.85, 'stance': 'cooperative'}
 Episodic Memory:
-  [Tick 42 | item_transfer] Alice shared her medical supplies with Bob (witnesses=['agent_01', 'agent_02'])
+  [Tick 42 | item_transfer | witnessed by: agent_01, agent_02] Alice shared her medical supplies with Bob
 Past Utterance Anchors:
   agent_01: We should pool our rations before crossing the mountain pass.
 ```
@@ -1087,7 +1087,6 @@ Save this script as `walkthrough_arthur.py` and run `python walkthrough_arthur.p
 ```python
 from canonarc import (
     AliasRecord,
-    EntityRecord,
     EpisodeInput,
     POVSpec,
     RetrievalQuery,
@@ -1095,7 +1094,7 @@ from canonarc import (
     VoiceExemplar,
     World,
 )
-from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.models import EdgeDelta, EntityDelta, EntityInput
 from canonarc.presets import InteractiveFictionAdapter
 
 with World("arthur_study.sqlite") as world:
@@ -1104,7 +1103,7 @@ with World("arthur_study.sqlite") as world:
 
     # 1. Tier 1 & Tier 4: Seed entities, aliases, and a scoped disguise at Step 0
     timeline.entities.register(
-        EntityRecord(
+        EntityInput(
             entity_id="char_arthur",
             canonical_name="Arthur",
             base_attributes={"title": "King", "gender": "M"},
@@ -1114,7 +1113,7 @@ with World("arthur_study.sqlite") as world:
         step=0,
     )
     timeline.entities.register(
-        EntityRecord(
+        EntityInput(
             entity_id="char_merlin",
             canonical_name="Merlin",
             base_attributes={"title": "Court Wizard", "gender": "M"},
@@ -1139,7 +1138,7 @@ with World("arthur_study.sqlite") as world:
         target_key="char_merlin:the grey pilgrim",
     )
     timeline.entities.register(
-        EntityRecord(
+        EntityInput(
             entity_id="char_mordred",
             canonical_name="Mordred",
             base_attributes={"title": "Knight", "gender": "M"},
@@ -1367,7 +1366,7 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 | **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `StorageBackend`, `SQLiteStore`, `GraphRepo`, `EpistemicRepo`, `EpisodeRepo`, `VoiceRepo`, `CheckpointRepo`, `EpisodeQuery`, `ObserverFilter`, `TimelineDiff` | Typed repository boundaries, 9-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, snapshots, deletions, rollbacks |
 | **Embedders** | [`src/canonarc/embedders.py`](../src/canonarc/embedders.py) | `Embedder`, `OfflineNgramEmbedder`, `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `EmbedderMismatchError` | CJK-aware signed CRC32 hashing, batch vectorization, mismatch detection & migration |
 | **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `resolve_speaker_voice_targets` | Multi-script dialogue regex, Gate 1 Root-TTR, automated Gate 2 scoring via `timeline.voice.harvest()`, multi-party dyadic Round-Robin retrieval |
-| **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `LLMEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & automated episode consolidation |
+| **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & offline episode consolidation (`LLMEpisodeConsolidator` lives in `canonarc.workflows`) |
 | **Observability** | [`src/canonarc/observability.py`](../src/canonarc/observability.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy`, `CoLocationObservabilityPolicy` | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
 | **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
 | **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and audits |
