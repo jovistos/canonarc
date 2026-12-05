@@ -7,6 +7,7 @@ from typing import Any
 from ..audit.runner import AuditService
 from ..engine.config import RetrievalQuery, StepCoordinates
 from ..engine.timeline import Timeline
+from ..engine.transaction import StepTransaction
 from ..extractors import DeltaExtractor, UsageCollector
 from ..models import (
     CommitResult,
@@ -172,24 +173,7 @@ class StepRunner:
             ctx = tx.context
 
             if audit_draft and draft_text:
-                auditor = self.auditor or AuditService(self.timeline)
-                report = auditor.audit_draft(
-                    ctx,
-                    draft_text,
-                    source_text=query.text if query is not None else "",
-                    lang=query.lang if query is not None else None,
-                )
-                audit_traces.append(
-                    DraftAuditTrace(
-                        attempt=len(audit_traces) + 1,
-                        label=None,
-                        passed=bool(report.passed),
-                        error_count=int(report.error_count),
-                        warning_count=int(report.warning_count),
-                        info_count=int(report.info_count),
-                        report=report,
-                    )
-                )
+                self._audit_draft(ctx, draft_text, query, audit_traces)
 
             outcome = self.extract_delta(
                 ctx,
@@ -203,30 +187,116 @@ class StepRunner:
             tx.stage_delta(outcome.normalized_delta)
 
             if harvest_voice:
-                with usage.stage("voice_scoring"):
-                    harvest = self.timeline.voice.harvest(
-                        scene_text,
-                        step=step,
-                        context=ctx,
-                        source_text=scene_text,
-                        lang=query.lang if query is not None else None,
-                        prev_text=prev_text,
-                        next_text=next_text,
-                        staged_delta=outcome.normalized_delta,
-                    )
-                voice.candidates_extracted += harvest.candidates_extracted
-                voice.gate1_rejected += harvest.gate1_rejected
-                voice.gate2_rejected += harvest.gate2_rejected
-                if harvest.exemplars:
-                    tx.stage_exemplars(
-                        harvest.exemplars,
-                        bypass_gate=harvest.requires_bypass_gate,
-                    )
-                    voice.harvested_count += len(harvest.exemplars)
-                    voice.harvested_ids.extend(
-                        ex.exemplar_id for ex in harvest.exemplars if ex.exemplar_id
-                    )
+                self._stage_voice_harvest(
+                    tx,
+                    step=step,
+                    scene_text=scene_text,
+                    ctx=ctx,
+                    query=query,
+                    prev_text=prev_text,
+                    next_text=next_text,
+                    outcome=outcome,
+                    usage=usage,
+                    voice=voice,
+                )
 
+        trace = self._build_step_trace(
+            tx,
+            step=step,
+            started=started,
+            rerun_clean=rerun_clean,
+            content_hash=content_hash,
+            checkpoint_metadata=checkpoint_metadata,
+            usage=usage,
+            audit_traces=audit_traces,
+            outcome=outcome,
+            voice=voice,
+        )
+        return StepRunResult(commit=tx.result, trace=trace)
+
+    # --- Step internals ---
+
+    def _audit_draft(
+        self,
+        ctx: StepContext,
+        draft_text: str,
+        query: RetrievalQuery | None,
+        audit_traces: list[DraftAuditTrace],
+    ) -> None:
+        """Audits the draft and appends the attempt trace."""
+        auditor = self.auditor or AuditService(self.timeline)
+        report = auditor.audit_draft(
+            ctx,
+            draft_text,
+            source_text=query.text if query is not None else "",
+            lang=query.lang if query is not None else None,
+        )
+        audit_traces.append(
+            DraftAuditTrace(
+                attempt=len(audit_traces) + 1,
+                label=None,
+                passed=bool(report.passed),
+                error_count=int(report.error_count),
+                warning_count=int(report.warning_count),
+                info_count=int(report.info_count),
+                report=report,
+            )
+        )
+
+    def _stage_voice_harvest(
+        self,
+        tx: StepTransaction,
+        *,
+        step: int,
+        scene_text: str,
+        ctx: StepContext,
+        query: RetrievalQuery | None,
+        prev_text: str,
+        next_text: str,
+        outcome: ExtractionOutcome,
+        usage: UsageCollector,
+        voice: _VoiceStats,
+    ) -> None:
+        """Harvests voice exemplars and stages them with their stats."""
+        with usage.stage("voice_scoring"):
+            harvest = self.timeline.voice.harvest(
+                scene_text,
+                step=step,
+                context=ctx,
+                source_text=scene_text,
+                lang=query.lang if query is not None else None,
+                prev_text=prev_text,
+                next_text=next_text,
+                staged_delta=outcome.normalized_delta,
+            )
+        voice.candidates_extracted += harvest.candidates_extracted
+        voice.gate1_rejected += harvest.gate1_rejected
+        voice.gate2_rejected += harvest.gate2_rejected
+        if harvest.exemplars:
+            tx.stage_exemplars(
+                harvest.exemplars,
+                bypass_gate=harvest.requires_bypass_gate,
+            )
+            voice.harvested_count += len(harvest.exemplars)
+            voice.harvested_ids.extend(
+                ex.exemplar_id for ex in harvest.exemplars if ex.exemplar_id
+            )
+
+    def _build_step_trace(
+        self,
+        tx: StepTransaction,
+        *,
+        step: int,
+        started: float,
+        rerun_clean: bool,
+        content_hash: str | None,
+        checkpoint_metadata: dict[str, Any] | None,
+        usage: UsageCollector,
+        audit_traces: list[DraftAuditTrace],
+        outcome: ExtractionOutcome | None,
+        voice: _VoiceStats,
+    ) -> StepTrace:
+        """Assembles the post-commit workflow trace."""
         commit = tx.result
         duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
 
@@ -237,7 +307,7 @@ class StepRunner:
             "episodes": len(normalized.episodes),
             "epistemic_updates": len(normalized.epistemic_updates),
         }
-        trace = StepTrace(
+        return StepTrace(
             timeline_id=self.timeline.timeline_id,
             step=step,
             lang=tx.lang,
@@ -272,7 +342,6 @@ class StepRunner:
             error=tx.error,
             usage=_build_transaction_usage_summary(usage.events),
         )
-        return StepRunResult(commit=commit, trace=trace)
 
 
 __all__ = [
