@@ -10,6 +10,22 @@ architecture:
 | **Layer 2** | `canonarc.engine`, `canonarc.epistemics` | Immutable `World` composition root, `Timeline` handles and services, retrieval, the two-phase `WritePipeline`, snapshot API, and the POV/epistemic subsystem. |
 | **Layer 3** | `canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.audit`, `canonarc.analysis` | Prompt adapters, LLM orchestration (`StepRunner`), Series Bible I/O, deterministic QA, and conversational analysis toolkits. |
 
+### Contents
+
+- [Package Root (`canonarc`)](#package-root-canonarc)
+- [Layer 0 — Policy (`canonarc.policy`)](#layer-0--policy-canonarcpolicy)
+- [Layer 0 — Models (`canonarc.models`)](#layer-0--models-canonarcmodels)
+- [Layer 1 — Storage (`canonarc.store`)](#layer-1--storage-canonarcstore)
+- [Layer 2 — Engine (`canonarc.engine`)](#layer-2--engine-canonarcengine) & [Timeline Services](#timeline-services)
+- [Layer 2 — Epistemics (`canonarc.epistemics`)](#layer-2--epistemics-canonarcepistemics)
+- [Layer 3 — Workflows (`canonarc.workflows`)](#layer-3--workflows-canonarcworkflows)
+- [Layer 3 — Prompt Adapters (`canonarc.presets`)](#layer-3--prompt-adapters-canonarcpresets)
+- [Layer 3 — Series Bible (`canonarc.bible`)](#layer-3--series-bible-canonarcbible)
+- [Layer 3 — Audit (`canonarc.audit`)](#layer-3--audit-canonarcaudit)
+- [Layer 3 — Conversational Analysis (`canonarc.analysis`)](#layer-3--conversational-analysis-canonarcanalysis)
+- [Extension Protocols, Plugins & Adapters](#extension-protocols-plugins--adapters)
+- [CLI Reference (`canonarc`)](#cli-reference-canonarc)
+
 A minimal current entrypoint:
 
 ```python
@@ -1839,22 +1855,6 @@ canonarc merge story_save.sqlite char_poirot char_hercule_poirot [--timeline mai
 
 ---
 
-## Migrating from the pre-refactor facade
+## Migrating from the Pre-Refactor Facade
 
-| Removed / old | Current equivalent |
-| :--- | :--- |
-| `CanonArcEngine(path, preset=...)` | `World(path, policy=...)` + a `PromptAdapter` |
-| `engine.<domain method>` | `timeline.<service>.<method>` (e.g. `timeline.epistemics.record_belief`) |
-| `engine.retrieve_context(step=, text=, mentions=, pov_entity_ids=)` | `timeline.retrieve_context(step, RetrievalQuery(text=, mentions=, pov=POVSpec.single(...)))` |
-| `engine.commit_step(...)`, `engine.apply_delta(...)` | `timeline.commit_step(...)`; `apply_delta` → `commit_step(..., record_checkpoint=False)` |
-| `engine.branch(..., switch=True)`, `engine.checkout(...)` | `timeline.branch(...)` / `world.branch(...)` returning a `Timeline` handle (no global active timeline) |
-| `engine.session()`, `engine.use_timeline()` | `world.timeline(timeline_id)` immutable handles |
-| `engine.step_transaction()` + `tx.extract_and_commit` / `tx.harvest_voice` / `tx.to_trace_dict()` | `timeline.step()` + `workflows.StepRunner` (`extract_delta`, `run_step`) and `StepTrace` |
-| `engine.format_context(ctx)` | `adapter.render(ctx)` |
-| `engine.build_extraction_messages(...)` / `normalize_delta(...)` | `workflows.extraction.build_extraction_messages_for_timeline(...)` / `workflows.extraction.normalize_delta_for_timeline(...)` |
-| `engine.plan_resume(...)`, `is_step_committed`, `last_committed_step` | `timeline.checkpoints.plan_resume(...)`, `.is_committed`, `.last_step` |
-| `engine.bootstrap_bible/export_bible/sync_bible(...)` | `BibleService(timeline).bootstrap/export/sync(...)` or module functions taking a `Timeline` |
-| `engine.audit_*`, `find_duplicate_candidates` | `AuditService(timeline)` |
-| `SchemaPolicy` | `WorldPolicy` (with `graph`, `voice`, `episodic`, `text`, `fuzzy_guard`) |
-| `MemoryStore` / `CausalStore` | `StorageBackend` / `SQLiteStore` + typed repositories |
-| `EpisodeRecord` in write payloads | `EpisodeInput` (engine assigns `timeline_id`/`step`; the episode repository assigns `seq`) |
+Upgrading from the older `CanonArcEngine` / `SchemaPolicy` / `DomainPreset` API? See the dedicated [Migration Guide](migration.md).
