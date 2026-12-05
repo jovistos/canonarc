@@ -2,35 +2,28 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import replace
+from typing import Any
 
-from ..models import EpistemicSource, EpistemicUpdate, TargetType
+from ...keys import (
+    canonical_observer_chain,
+    edge_subject_key,
+    parse_edge_subject_key,
+    parse_observer_chain,
+)
+from ...models import EpistemicSource, EpistemicUpdate, TargetType
+from ..records import BeliefRow, ObserverFilter, TargetObserversRow, WatermarkedRevisionRow
+from .codec import decode_revision_state
 from .schema import LINEAGE_CTE_SQL, _bind_in_clause
+from .session import SQLiteSession
 
 
-def canonical_observer_chain(chain: Sequence[str]) -> str:
-    """Serializes an observer_chain into its canonical '>' delimited key."""
-    return ">".join(c.strip() for c in chain if isinstance(c, str) and c.strip())
+class SQLiteEpistemicRepo:
+    """SQLite implementation of EpistemicRepo."""
 
-
-def parse_observer_chain(chain_str: str) -> list[str]:
-    """Parses a canonical '>' delimited observer_chain string back into a list of entity IDs."""
-    if not chain_str:
-        return []
-    return [part for part in chain_str.split(">") if part]
-
-
-class _EpistemicStoreMixin:
-    """Unified epistemic_states + epistemic_group_members storage and recursive CTE queries."""
-
-    if TYPE_CHECKING:
-        conn: sqlite3.Connection
-        _lock: threading.RLock
-
-        def transaction(self) -> AbstractContextManager[None]: ...
+    def __init__(self, session: SQLiteSession) -> None:
+        self._session = session
 
     def _insert_epistemic_updates_in_tx(
         self,
@@ -42,7 +35,7 @@ class _EpistemicStoreMixin:
     ) -> list[int]:
         """Inserts EpistemicUpdate rows and group member rows within an active transaction."""
         inserted_ids: list[int] = []
-        cursor = self.conn.cursor()
+        cursor = self._session.conn.cursor()
         for idx, upd in enumerate(updates):
             if upd.scope == "chain":
                 chain_str = canonical_observer_chain(upd.observer_chain)
@@ -97,18 +90,18 @@ class _EpistemicStoreMixin:
                 )
         return inserted_ids
 
-    def record_epistemic_updates(
+    def record_updates(
         self,
+        timeline_id: str,
+        step: int,
         updates: Sequence[EpistemicUpdate],
         *,
-        step: int,
-        timeline_id: str = "main",
         embeddings: Mapping[int, bytes] | None = None,
     ) -> list[int]:
         """Atomically inserts epistemic_states rows and corresponding epistemic_group_members rows."""
         if not updates:
             return []
-        with self.transaction():
+        with self._session.transaction():
             return self._insert_epistemic_updates_in_tx(
                 updates, step=step, timeline_id=timeline_id, embeddings=embeddings
             )
@@ -191,27 +184,27 @@ class _EpistemicStoreMixin:
         )"""
 
     @staticmethod
-    def _row_to_belief_dict(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_belief(row: sqlite3.Row) -> BeliefRow:
         raw_payload = row["believed_payload"]
         raw_meta = row["metadata"]
-        return {
-            "id": row["id"],
-            "timeline_id": row["timeline_id"],
-            "step": row["step"],
-            "scope": row["scope"],
-            "observer_chain": parse_observer_chain(row["observer_chain"]),
-            "belief_order": row["belief_order"],
-            "target_type": row["target_type"],
-            "target_key": row["target_key"],
-            "status": row["status"],
-            "source": row["source"],
-            "representation": row["representation"],
-            "as_of_step": row["as_of_step"],
-            "believed_payload": json.loads(raw_payload) if raw_payload is not None else None,
-            "is_deceptive": bool(row["is_deceptive"]),
-            "believed_embedding": bytes(row["believed_embedding"]) if row["believed_embedding"] else b"",
-            "metadata": json.loads(raw_meta) if raw_meta else {},
-        }
+        return BeliefRow(
+            id=int(row["id"]),
+            timeline_id=str(row["timeline_id"]),
+            step=int(row["step"]),
+            scope=row["scope"],
+            observer_chain=parse_observer_chain(row["observer_chain"]),
+            belief_order=int(row["belief_order"]),
+            target_type=row["target_type"],
+            target_key=str(row["target_key"]),
+            status=row["status"],
+            source=row["source"],
+            representation=row["representation"],
+            as_of_step=row["as_of_step"],
+            believed_payload=json.loads(raw_payload) if raw_payload is not None else None,
+            is_deceptive=bool(row["is_deceptive"]),
+            believed_embedding=bytes(row["believed_embedding"]) if row["believed_embedding"] else b"",
+            metadata=json.loads(raw_meta) if raw_meta else {},
+        )
 
     def get_active_beliefs(
         self,
@@ -222,7 +215,7 @@ class _EpistemicStoreMixin:
         target_types: Sequence[TargetType] | None = None,
         target_keys: Sequence[str] | None = None,
         include_inactive: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[BeliefRow]:
         """Returns the latest active (or all latest if include_inactive) beliefs for observer_chain."""
         params: dict[str, Any] = {"timeline_id": timeline_id, "cutoff_step": cutoff_step}
         cte = self._build_matching_beliefs_cte(
@@ -247,9 +240,9 @@ class _EpistemicStoreMixin:
         ORDER BY target_type ASC, target_key ASC;
         """
         )
-        with self._lock:
-            rows = self.conn.execute(query, params).fetchall()
-        return [self._row_to_belief_dict(r) for r in rows]
+        with self._session.lock:
+            rows = self._session.conn.execute(query, params).fetchall()
+        return [self._row_to_belief(r) for r in rows]
 
     def resolve_watermarked_graph(
         self,
@@ -258,7 +251,7 @@ class _EpistemicStoreMixin:
         observer_chain: Sequence[str],
         *,
         target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
-    ) -> list[dict[str, Any]]:
+    ) -> list[WatermarkedRevisionRow]:
         """Resolves active graph beliefs joined against graph_revisions at each belief's watermark."""
         params: dict[str, Any] = {"timeline_id": timeline_id, "cutoff_step": cutoff_step}
         cte = self._build_matching_beliefs_cte(
@@ -324,45 +317,50 @@ class _EpistemicStoreMixin:
         ORDER BY target_type ASC, target_key ASC;
         """
         )
-        with self._lock:
-            rows = self.conn.execute(query, params).fetchall()
+        with self._session.lock:
+            rows = self._session.conn.execute(query, params).fetchall()
 
-        results: list[dict[str, Any]] = []
+        results: list[WatermarkedRevisionRow] = []
         for r in rows:
-            rev_payload: dict[str, Any] | None = None
+            rev_state: dict[str, Any] | None = None
             if r["rev_payload"] is not None and not r["is_tombstone"]:
-                rev_payload = json.loads(r["rev_payload"])
-                if isinstance(rev_payload, dict):
-                    rev_payload.pop("_revision_count_offset", None)
-                    rev_payload.pop("_first_seen_step", None)
+                raw_payload = json.loads(r["rev_payload"])
+                if isinstance(raw_payload, dict):
+                    raw_payload.pop("_revision_count_offset", None)
+                    raw_payload.pop("_first_seen_step", None)
+                    rev_state = decode_revision_state(
+                        str(r["target_type"]),
+                        raw_payload,
+                        source_id=r["source_id"],
+                    )
             results.append(
-                {
-                    "id": r["id"],
-                    "timeline_id": r["timeline_id"],
-                    "formed_at_step": r["formed_at_step"],
-                    "scope": r["scope"],
-                    "observer_chain": parse_observer_chain(r["observer_chain"]),
-                    "belief_order": r["belief_order"],
-                    "target_type": r["target_type"],
-                    "target_key": r["target_key"],
-                    "status": r["status"],
-                    "source": r["source"],
-                    "representation": r["representation"],
-                    "as_of_step": r["as_of_step"],
-                    "believed_payload": (
+                WatermarkedRevisionRow(
+                    id=int(r["id"]),
+                    timeline_id=str(r["timeline_id"]),
+                    formed_at_step=int(r["formed_at_step"]),
+                    scope=r["scope"],
+                    observer_chain=parse_observer_chain(r["observer_chain"]),
+                    belief_order=int(r["belief_order"]),
+                    target_type=r["target_type"],
+                    target_key=str(r["target_key"]),
+                    status=r["status"],
+                    source=r["source"],
+                    representation=r["representation"],
+                    as_of_step=r["as_of_step"],
+                    believed_payload=(
                         json.loads(r["believed_payload"])
                         if r["believed_payload"] is not None
                         else None
                     ),
-                    "is_deceptive": bool(r["is_deceptive"]),
-                    "metadata": json.loads(r["belief_metadata"]) if r["belief_metadata"] else {},
-                    "rev_step": r["rev_step"],
-                    "relation_type": r["relation_type"],
-                    "source_id": r["source_id"],
-                    "target_id": r["target_id"],
-                    "is_tombstone": bool(r["is_tombstone"]) if r["revision_id"] is not None else False,
-                    "rev_payload": rev_payload,
-                }
+                    is_deceptive=bool(r["is_deceptive"]),
+                    metadata=json.loads(r["belief_metadata"]) if r["belief_metadata"] else {},
+                    rev_step=r["rev_step"],
+                    relation_type=r["relation_type"],
+                    source_id=r["source_id"],
+                    target_id=r["target_id"],
+                    is_tombstone=bool(r["is_tombstone"]) if r["revision_id"] is not None else False,
+                    rev_state=rev_state,
+                )
             )
         return results
 
@@ -370,23 +368,18 @@ class _EpistemicStoreMixin:
         self,
         timeline_id: str,
         cutoff_step: int | None,
-        observer_chains: Sequence[Sequence[str]],
+        observer_filter: ObserverFilter,
         *,
-        pov_mode: Literal["any", "all"] = "any",
         episode_ids: Sequence[str] | None = None,
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Returns active episode beliefs keyed by episode_id across one or more observer chains."""
-        clean_chains = [
-            [c.strip() for c in chain if isinstance(c, str) and c.strip()]
-            for chain in observer_chains
-        ]
-        clean_chains = [c for c in clean_chains if c]
+    ) -> dict[str, list[BeliefRow]]:
+        """Returns active episode beliefs keyed by episode_id across the observer filter."""
+        clean_chains = [list(chain) for chain in observer_filter.observer_chains]
         if not clean_chains:
             return {}
         if episode_ids is not None and len(episode_ids) == 0:
             return {}
 
-        by_episode: dict[str, list[dict[str, Any]]] = {}
+        by_episode: dict[str, list[BeliefRow]] = {}
         per_chain_hits: list[set[str]] = []
 
         for chain in clean_chains:
@@ -399,14 +392,14 @@ class _EpistemicStoreMixin:
             )
             hits: set[str] = set()
             for b in beliefs:
-                ep_id = str(b["target_key"])
+                ep_id = b.target_key
                 hits.add(ep_id)
-                b_copy = dict(b)
-                b_copy["queried_chain"] = list(chain)
-                by_episode.setdefault(ep_id, []).append(b_copy)
+                by_episode.setdefault(ep_id, []).append(
+                    replace(b, queried_chain=list(chain))
+                )
             per_chain_hits.append(hits)
 
-        if pov_mode == "all":
+        if observer_filter.mode == "all":
             common_ids = set.intersection(*per_chain_hits) if per_chain_hits else set()
             return {eid: by_episode[eid] for eid in sorted(common_ids) if eid in by_episode}
         return by_episode
@@ -417,7 +410,7 @@ class _EpistemicStoreMixin:
         cutoff_step: int | None,
         target_type: TargetType,
         target_key: str,
-    ) -> dict[str, Any]:
+    ) -> TargetObserversRow:
         """Resolves active 1st-order observers and divergence flags for a specific target."""
         query = (
             LINEAGE_CTE_SQL
@@ -433,8 +426,8 @@ class _EpistemicStoreMixin:
         ORDER BY es.step ASC, l.depth DESC, es.id ASC;
         """
         )
-        with self._lock:
-            rows = self.conn.execute(
+        with self._session.lock:
+            rows = self._session.conn.execute(
                 query,
                 {
                     "timeline_id": timeline_id,
@@ -448,7 +441,7 @@ class _EpistemicStoreMixin:
             group_members_map: dict[int, list[str]] = {}
             if group_ids:
                 placeholders = ",".join("?" for _ in group_ids)
-                gm_rows = self.conn.execute(
+                gm_rows = self._session.conn.execute(
                     f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
                     group_ids,
                 ).fetchall()
@@ -533,18 +526,18 @@ class _EpistemicStoreMixin:
         has_divergent = public_divergent or any(
             st == "active" and has_p for st, has_p in chain_state.values()
         )
-        return {
-            "is_public": is_public,
-            "public_source": public_source,
-            "observers": observers,
-            "observer_sources": observer_sources,
-            "deceived_observers": deceived_observers,
-            "forgotten_observers": forgotten_observers,
-            "suppressed_observers": suppressed_observers,
-            "has_divergent_belief": has_divergent,
-        }
+        return TargetObserversRow(
+            is_public=is_public,
+            public_source=public_source,
+            observers=observers,
+            observer_sources=observer_sources,
+            deceived_observers=deceived_observers,
+            forgotten_observers=forgotten_observers,
+            suppressed_observers=suppressed_observers,
+            has_divergent_belief=has_divergent,
+        )
 
-    def list_epistemic_observer_chains(
+    def list_observer_chains(
         self,
         timeline_id: str,
         cutoff_step: int | None,
@@ -572,8 +565,8 @@ class _EpistemicStoreMixin:
           );
         """
         )
-        with self._lock:
-            rows = self.conn.execute(
+        with self._session.lock:
+            rows = self._session.conn.execute(
                 query,
                 {"timeline_id": timeline_id, "cutoff_step": cutoff_step},
             ).fetchall()
@@ -591,7 +584,7 @@ class _EpistemicStoreMixin:
 
             if group_ids:
                 placeholders = ",".join("?" for _ in group_ids)
-                gm_rows = self.conn.execute(
+                gm_rows = self._session.conn.execute(
                     f"SELECT DISTINCT entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
                     group_ids,
                 ).fetchall()
@@ -601,3 +594,187 @@ class _EpistemicStoreMixin:
                         chains.add((eid,))
 
         return [list(c) for c in sorted(chains, key=lambda c: (len(c), c))]
+
+    def migrate_entity(
+        self,
+        timeline_id: str,
+        duplicate_id: str,
+        canonical_id: str,
+        *,
+        step: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Lineage-safely rewrites epistemic observer chains, groups, and target keys.
+
+        This repository mutates **only** ``epistemic_states`` and
+        ``epistemic_group_members``; episode rows are migrated separately by the
+        episode repository and orchestrated by the engine inside one transaction.
+        """
+        epistemic_query = (
+            LINEAGE_CTE_SQL
+            + """
+        SELECT es.id, es.timeline_id, es.step, es.scope, es.observer_chain, es.belief_order,
+               es.target_type, es.target_key, es.status, es.source, es.representation,
+               es.as_of_step, es.believed_payload, es.is_deceptive, es.believed_embedding, es.metadata
+        FROM epistemic_states es
+        JOIN lineage l
+          ON es.timeline_id = l.timeline_id
+         AND (l.max_step IS NULL OR es.step <= l.max_step)
+        ORDER BY es.step ASC, l.depth DESC, es.id ASC;
+        """
+        )
+        with self._session.lock:
+            epistemic_rows = self._session.conn.execute(
+                epistemic_query, {"timeline_id": timeline_id, "cutoff_step": step}
+            ).fetchall()
+            group_ids = [int(r["id"]) for r in epistemic_rows if r["scope"] == "group"]
+            group_members_map: dict[int, list[str]] = {}
+            if group_ids:
+                placeholders = ",".join("?" for _ in group_ids)
+                gm_rows = self._session.conn.execute(
+                    f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
+                    group_ids,
+                ).fetchall()
+                for gmr in gm_rows:
+                    group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
+                        str(gmr["entity_id"])
+                    )
+
+        epistemic_rewrites: list[tuple[EpistemicUpdate, bytes]] = []
+        suppress_updates: list[EpistemicUpdate] = []
+        seen_migrated_keys: set[tuple[str, str, str, str]] = set()
+
+        for row in reversed(epistemic_rows):
+            scope = str(row["scope"])
+            raw_chain = parse_observer_chain(str(row["observer_chain"]))
+            raw_members = group_members_map.get(int(row["id"]), [])
+            target_type = str(row["target_type"])
+            target_key = str(row["target_key"])
+
+            chain_has_dup = duplicate_id in raw_chain
+            group_has_dup = duplicate_id in raw_members
+            remapped_target = _remap_target_key(
+                target_type, target_key, duplicate_id, canonical_id
+            )
+            target_changed = remapped_target != target_key
+
+            if not (chain_has_dup or group_has_dup or target_changed):
+                continue
+
+            if scope == "chain":
+                new_chain = [canonical_id if c == duplicate_id else c for c in raw_chain]
+                dedup_key = (
+                    scope,
+                    canonical_observer_chain(new_chain),
+                    target_type,
+                    remapped_target or "",
+                )
+                new_members: list[str] = []
+            elif scope == "group":
+                new_members = []
+                seen_m: set[str] = set()
+                for m in raw_members:
+                    mapped = canonical_id if m == duplicate_id else m
+                    if mapped not in seen_m:
+                        seen_m.add(mapped)
+                        new_members.append(mapped)
+                dedup_key = (
+                    scope,
+                    ",".join(sorted(new_members)),
+                    target_type,
+                    remapped_target or "",
+                )
+                new_chain = []
+            else:
+                new_chain = []
+                new_members = []
+                dedup_key = (scope, "", target_type, remapped_target or "")
+
+            if dedup_key in seen_migrated_keys:
+                continue
+            seen_migrated_keys.add(dedup_key)
+
+            if row["status"] == "active" and remapped_target is not None:
+                payload = (
+                    json.loads(row["believed_payload"])
+                    if row["believed_payload"] is not None
+                    else None
+                )
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+                upd = EpistemicUpdate(
+                    scope=scope,  # type: ignore[arg-type]
+                    observer_chain=new_chain if scope == "chain" else [],
+                    group_members=new_members if scope == "group" else [],
+                    target_type=target_type,  # type: ignore[arg-type]
+                    target_key=remapped_target,
+                    status="active",
+                    source=row["source"],
+                    representation=row["representation"],
+                    as_of_step=row["as_of_step"],
+                    believed_payload=payload,
+                    is_deceptive=bool(row["is_deceptive"]),
+                    metadata=meta,
+                )
+                epistemic_rewrites.append(
+                    (
+                        upd,
+                        bytes(row["believed_embedding"])
+                        if row["believed_embedding"]
+                        else b"",
+                    )
+                )
+
+            if scope == "chain" and chain_has_dup:
+                suppress_updates.append(
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=raw_chain,
+                        target_type=target_type,  # type: ignore[arg-type]
+                        target_key=target_key,
+                        status="suppressed",
+                        source=row["source"],
+                    )
+                )
+
+        migrated_epistemics = len(epistemic_rewrites)
+        if dry_run:
+            return migrated_epistemics
+
+        if epistemic_rewrites or suppress_updates:
+            with self._session.transaction():
+                if epistemic_rewrites:
+                    upds = [u for u, _ in epistemic_rewrites]
+                    embs = {i: emb for i, (_, emb) in enumerate(epistemic_rewrites) if emb}
+                    self._insert_epistemic_updates_in_tx(
+                        upds, step=step, timeline_id=timeline_id, embeddings=embs
+                    )
+                if suppress_updates:
+                    self._insert_epistemic_updates_in_tx(
+                        suppress_updates, step=step, timeline_id=timeline_id
+                    )
+        return migrated_epistemics
+
+
+def _remap_target_key(
+    target_type: str,
+    target_key: str,
+    dup_id: str,
+    canon_id: str,
+) -> str | None:
+    """Remaps duplicate_id inside an epistemic target_key; returns None if an edge collapses to a self-loop."""
+    if target_type == "entity":
+        return canon_id if target_key == dup_id else target_key
+    if target_type == "alias":
+        prefix = f"{dup_id}:"
+        if target_key.startswith(prefix):
+            return f"{canon_id}:{target_key[len(prefix):]}"
+        return target_key
+    if target_type == "edge":
+        parsed = parse_edge_subject_key(target_key)
+        if parsed is not None:
+            new_src = canon_id if parsed.source_id == dup_id else parsed.source_id
+            new_tgt = canon_id if parsed.target_id == dup_id else parsed.target_id
+            if new_src == new_tgt:
+                return None
+            return edge_subject_key(new_src, new_tgt, parsed.relation_type)
+    return target_key

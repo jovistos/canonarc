@@ -1,36 +1,31 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import Any
 
-from ..models import StepCheckpoint
+from ...models import StepCheckpoint
 from .schema import LINEAGE_CTE_SQL
+from .session import SQLiteSession
 
 
-class _CheckpointStoreMixin:
-    """Lineage-aware step checkpoint persistence for resumable pipelines."""
+class SQLiteCheckpointRepo:
+    """SQLite implementation of CheckpointRepo."""
 
-    if TYPE_CHECKING:
-        conn: sqlite3.Connection
-        _lock: threading.RLock
+    def __init__(self, session: SQLiteSession) -> None:
+        self._session = session
 
-        def transaction(self) -> AbstractContextManager[None]: ...
-
-    def record_step_checkpoint(
+    def record(
         self,
+        timeline_id: str,
         step: int,
         *,
-        timeline_id: str = "main",
         content_hash: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> StepCheckpoint:
-        """Records or updates a checkpoint proving `step` was committed on `timeline_id`."""
         meta = dict(metadata) if metadata else {}
-        with self.transaction():
-            self.conn.execute(
+        with self._session.transaction():
+            self._session.conn.execute(
                 """
                 INSERT OR REPLACE INTO step_checkpoints (timeline_id, step, content_hash, metadata_json)
                 VALUES (?, ?, ?, ?)
@@ -44,13 +39,7 @@ class _CheckpointStoreMixin:
             metadata=meta,
         )
 
-    def get_step_checkpoint(
-        self,
-        step: int,
-        *,
-        timeline_id: str = "main",
-    ) -> StepCheckpoint | None:
-        """Returns the lineage-resolved checkpoint for `step` on `timeline_id`, if any."""
+    def get(self, timeline_id: str, step: int) -> StepCheckpoint | None:
         query = (
             LINEAGE_CTE_SQL
             + """
@@ -64,8 +53,8 @@ class _CheckpointStoreMixin:
         LIMIT 1;
         """
         )
-        with self._lock:
-            row = self.conn.execute(
+        with self._session.lock:
+            row = self._session.conn.execute(
                 query,
                 {"timeline_id": timeline_id, "cutoff_step": step, "step": step},
             ).fetchone()
@@ -78,8 +67,7 @@ class _CheckpointStoreMixin:
             metadata=json.loads(row["metadata_json"]),
         )
 
-    def get_last_committed_step(self, *, timeline_id: str = "main") -> int | None:
-        """Returns the highest checkpointed step visible along `timeline_id`'s lineage, or None."""
+    def get_last_step(self, timeline_id: str) -> int | None:
         query = (
             LINEAGE_CTE_SQL
             + """
@@ -90,8 +78,8 @@ class _CheckpointStoreMixin:
          AND (l.max_step IS NULL OR c.step <= l.max_step);
         """
         )
-        with self._lock:
-            row = self.conn.execute(
+        with self._session.lock:
+            row = self._session.conn.execute(
                 query,
                 {"timeline_id": timeline_id, "cutoff_step": None},
             ).fetchone()
@@ -99,13 +87,12 @@ class _CheckpointStoreMixin:
             return None
         return int(row["last_step"])
 
-    def list_step_checkpoints(
+    def list_all(
         self,
+        timeline_id: str,
         *,
-        timeline_id: str = "main",
         cutoff_step: int | None = None,
     ) -> list[StepCheckpoint]:
-        """Returns lineage-resolved checkpoints in ascending step order up to `cutoff_step`."""
         query = (
             LINEAGE_CTE_SQL
             + """,
@@ -130,8 +117,8 @@ class _CheckpointStoreMixin:
         ORDER BY step ASC;
         """
         )
-        with self._lock:
-            rows = self.conn.execute(
+        with self._session.lock:
+            rows = self._session.conn.execute(
                 query,
                 {"timeline_id": timeline_id, "cutoff_step": cutoff_step},
             ).fetchall()

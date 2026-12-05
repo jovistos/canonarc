@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Sequence
 from typing import Any
 
-from ..models import EpisodeRecord
+from ...models import EpisodeRecord
 
 SCHEMA_VERSION = 3
 
@@ -257,15 +258,6 @@ WHERE rn = 1 AND is_tombstone = 0;
 """
 
 
-def _unpack_edge_payload(raw_payload: dict[str, Any]) -> tuple[dict[str, Any], str | None, str | None]:
-    """Separates clean edge state dict from optional _provenance metadata."""
-    state = dict(raw_payload)
-    prov = state.pop("_provenance", None)
-    if isinstance(prov, dict):
-        return state, prov.get("caused_by_episode_id"), prov.get("reason")
-    return state, None, None
-
-
 def _pack_episode_metadata(ep: EpisodeRecord) -> dict[str, Any]:
     """Serializes optional narrative-time and consolidation attributes into episode metadata."""
     meta = dict(ep.metadata)
@@ -318,3 +310,23 @@ def _build_fts_query(query_text: str, *, max_terms: int = 12) -> str:
         if len(terms) >= max_terms:
             break
     return " OR ".join(terms)
+
+
+def run_schema_migrations(conn: sqlite3.Connection) -> None:
+    """Applies idempotent SQLite schema migrations to bring older databases up to SCHEMA_VERSION."""
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(epistemic_states)").fetchall()
+    }
+    if "is_deceptive" not in cols:
+        conn.execute(
+            "ALTER TABLE epistemic_states ADD COLUMN is_deceptive INTEGER NOT NULL DEFAULT 0"
+        )
+    ep_cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(episodes)").fetchall()
+    }
+    if "seq" not in ep_cols:
+        conn.execute(
+            "ALTER TABLE episodes ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+        )

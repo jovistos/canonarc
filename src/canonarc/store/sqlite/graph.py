@@ -1,50 +1,31 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
-import uuid
-from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import Any
 
-from ..models import (
+from ...keys import alias_subject_key, edge_subject_key
+from ...models import (
+    AliasInput,
     AliasRecord,
     DirectedEdgeRecord,
     EntityRecord,
-    EpisodeRecord,
-    EpistemicUpdate,
-    StepDelta,
+    GraphPatch,
 )
+from ..records import HistoryEntry
+from .codec import pack_edge_payload, unpack_edge_payload
 from .schema import (
     LINEAGE_ACTIVE_REVISIONS_CTE,
-    _unpack_edge_payload,
+    LINEAGE_CTE_SQL,
 )
+from .session import SQLiteSession
 
 
-class _GraphStoreMixin:
-    """Lineage-resolved graph revision queries and write-time materialization."""
+class SQLiteGraphRepo:
+    """SQLite implementation of GraphRepo."""
 
-    if TYPE_CHECKING:
-        conn: sqlite3.Connection
-        _lock: threading.RLock
-
-        def transaction(self) -> AbstractContextManager[None]: ...
-        def _insert_episodes_in_tx(
-            self,
-            episodes: Sequence[tuple[EpisodeRecord, bytes]],
-            *,
-            timeline_id: str = "main",
-            auto_witness_epistemics: bool = True,
-        ) -> list[EpisodeRecord]: ...
-        def _insert_epistemic_updates_in_tx(
-            self,
-            updates: Sequence[EpistemicUpdate],
-            *,
-            step: int,
-            timeline_id: str = "main",
-            embeddings: Mapping[int, bytes] | None = None,
-        ) -> list[int]: ...
+    def __init__(self, session: SQLiteSession) -> None:
+        self._session = session
 
     # --- Lineage Queries ---
 
@@ -84,8 +65,8 @@ class _GraphStoreMixin:
         extra_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
         query = LINEAGE_ACTIVE_REVISIONS_CTE.replace("/*EXTRA_FILTERS*/", extra_sql)
 
-        with self._lock:
-            cursor = self.conn.cursor()
+        with self._session.lock:
+            cursor = self._session.conn.cursor()
             cursor.execute(query, params)
             rows = cursor.fetchall()
         results = []
@@ -134,14 +115,6 @@ class _GraphStoreMixin:
             )
         return results
 
-    @staticmethod
-    def edge_subject_key(source_id: str, target_id: str, relation_type: str = "stance") -> str:
-        return f"{source_id}:{relation_type}->{target_id}"
-
-    @staticmethod
-    def alias_subject_key(entity_id: str, alias: str) -> str:
-        return f"{entity_id}:{alias.strip().lower()}"
-
     def _row_to_entity(self, rev: dict[str, Any]) -> EntityRecord:
         p = rev["payload"]
         prior_p = rev.get("prior_payload")
@@ -163,11 +136,11 @@ class _GraphStoreMixin:
         )
 
     def _row_to_edge(self, rev: dict[str, Any], default_relation: str = "stance") -> DirectedEdgeRecord:
-        state, caused_by, reason = _unpack_edge_payload(rev["payload"])
+        state, caused_by, reason = unpack_edge_payload(rev["payload"])
         prior_p = rev.get("prior_payload")
         prior_state = None
         if isinstance(prior_p, dict):
-            prior_state, _, _ = _unpack_edge_payload(prior_p)
+            prior_state, _, _ = unpack_edge_payload(prior_p)
         return DirectedEdgeRecord(
             source_id=rev["source_id"],
             target_id=rev["target_id"],
@@ -193,11 +166,11 @@ class _GraphStoreMixin:
             valid_from_step=rev["valid_from_step"],
         )
 
-    def get_active_entity(
+    def get_entity(
         self,
+        timeline_id: str,
         entity_id: str,
         *,
-        timeline_id: str,
         cutoff_step: int,
     ) -> EntityRecord | None:
         revisions = self.get_active_revisions(
@@ -207,16 +180,16 @@ class _GraphStoreMixin:
             return self._row_to_entity(revisions[0])
         return None
 
-    def get_active_edge(
+    def get_edge(
         self,
+        timeline_id: str,
         source_id: str,
         target_id: str,
         *,
         relation_type: str = "stance",
-        timeline_id: str,
         cutoff_step: int,
     ) -> DirectedEdgeRecord | None:
-        subject_key = self.edge_subject_key(source_id, target_id, relation_type)
+        subject_key = edge_subject_key(source_id, target_id, relation_type)
         revisions = self.get_active_revisions(
             timeline_id, cutoff_step, record_type="edge", subject_key=subject_key
         )
@@ -231,12 +204,12 @@ class _GraphStoreMixin:
                 return self._row_to_edge(legacy_revs[0], default_relation=relation_type)
         return None
 
-    def get_active_edges_between(
+    def get_edges_between(
         self,
+        timeline_id: str,
         source_id: str,
         target_id: str,
         *,
-        timeline_id: str,
         cutoff_step: int,
     ) -> list[DirectedEdgeRecord]:
         revisions = self.get_active_revisions(
@@ -248,7 +221,7 @@ class _GraphStoreMixin:
         )
         return [self._row_to_edge(rev) for rev in revisions]
 
-    def get_all_active_entities(
+    def get_all_entities(
         self,
         timeline_id: str,
         cutoff_step: int | None,
@@ -256,7 +229,7 @@ class _GraphStoreMixin:
         revs = self.get_active_revisions(timeline_id, cutoff_step, record_type="entity")
         return [self._row_to_entity(r) for r in revs]
 
-    def get_all_active_edges(
+    def get_all_edges(
         self,
         timeline_id: str,
         cutoff_step: int | None,
@@ -274,7 +247,7 @@ class _GraphStoreMixin:
             for r in revs
         ]
 
-    def get_all_active_aliases(
+    def get_all_aliases(
         self,
         timeline_id: str,
         cutoff_step: int | None,
@@ -282,12 +255,13 @@ class _GraphStoreMixin:
         revs = self.get_active_revisions(timeline_id, cutoff_step, record_type="alias")
         return [self._row_to_alias(r) for r in revs]
 
-    def get_active_graph_state(
+    def get_active_state(
         self,
         timeline_id: str,
         cutoff_step: int | None,
         *,
         edge_types: Sequence[str] | None = None,
+        include_edges: bool = True,
     ) -> tuple[list[EntityRecord], list[AliasRecord], list[DirectedEdgeRecord]]:
         """Single-pass CTE retrieval of all active entities, aliases, and edges."""
         revs = self.get_active_revisions(timeline_id, cutoff_step)
@@ -301,7 +275,7 @@ class _GraphStoreMixin:
                 entities.append(self._row_to_entity(rev))
             elif rtype == "alias":
                 aliases.append(self._row_to_alias(rev))
-            elif rtype == "edge":
+            elif rtype == "edge" and include_edges:
                 rel = rev.get("relation_type") or "stance"
                 if allowed_edge_types is None or rel in allowed_edge_types:
                     edges.append(self._row_to_edge(rev, default_relation=rel))
@@ -315,11 +289,11 @@ class _GraphStoreMixin:
         timeline_id: str,
         step: int,
         entity_id: str,
-        alias: str | AliasRecord,
+        alias: str | AliasInput,
         default_kind: str = "epithet",
     ) -> None:
         """Inserts an alias revision preserving kind, lang, and persona_name."""
-        if isinstance(alias, AliasRecord):
+        if isinstance(alias, AliasInput):
             alias_str = alias.alias.strip()
             target_entity_id = alias.entity_id or entity_id
             alias_payload: dict[str, Any] = {"alias": alias_str, "kind": alias.kind}
@@ -332,7 +306,7 @@ class _GraphStoreMixin:
             target_entity_id = entity_id
             alias_payload = {"alias": alias_str, "kind": default_kind}
 
-        subject_key = self.alias_subject_key(target_entity_id, alias_str)
+        subject_key = alias_subject_key(target_entity_id, alias_str)
         existing_revs = self.get_active_revisions(
             timeline_id, step, record_type="alias", subject_key=subject_key
         )
@@ -347,51 +321,13 @@ class _GraphStoreMixin:
             if existing_payload == alias_payload:
                 return
 
-        self.conn.execute(
+        self._session.conn.execute(
             """
             INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
             VALUES (?, ?, 'alias', ?, ?, NULL, 0, ?)
             """,
             (timeline_id, step, subject_key, target_entity_id, json.dumps(alias_payload)),
         )
-
-    def register_entity(
-        self,
-        entity: EntityRecord,
-        *,
-        aliases: Sequence[str | AliasRecord] = (),
-        step: int = 0,
-        timeline_id: str = "main",
-    ) -> None:
-        payload: dict[str, Any] = {
-            "kind": entity.kind,
-            "canonical_name": entity.canonical_name,
-            "base_attributes": entity.base_attributes,
-            "state": entity.state,
-        }
-        if entity.private_state:
-            payload["private_state"] = entity.private_state
-        if entity.caused_by_episode_id is not None:
-            payload["caused_by_episode_id"] = entity.caused_by_episode_id
-        if entity.reason is not None:
-            payload["reason"] = entity.reason
-
-        with self.transaction():
-            self.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 0, ?)
-                """,
-                (timeline_id, step, entity.entity_id, entity.entity_id, json.dumps(payload)),
-            )
-            for alias in aliases:
-                self._insert_alias_revision(
-                    timeline_id=timeline_id,
-                    step=step,
-                    entity_id=entity.entity_id,
-                    alias=alias,
-                    default_kind="permanent",
-                )
 
     def _apply_entity_delta_in_tx(
         self,
@@ -401,31 +337,44 @@ class _GraphStoreMixin:
         timeline_id: str,
     ) -> None:
         if ed.remove:
-            self.conn.execute(
+            tombstone_payload = dict(ed.tombstone_payload) if ed.tombstone_payload else {}
+            self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 1, '{}')
+                VALUES (?, ?, 'entity', ?, ?, NULL, 1, ?)
                 """,
-                (timeline_id, step, ed.entity_id, ed.entity_id),
+                (timeline_id, step, ed.entity_id, ed.entity_id, json.dumps(tombstone_payload)),
             )
             return
 
-        active = self.get_active_entity(ed.entity_id, timeline_id=timeline_id, cutoff_step=step)
-        base_attrs = dict(active.base_attributes) if active else {}
+        active = self.get_entity(timeline_id, ed.entity_id, cutoff_step=step)
+        base_attrs = (
+            {} if ed.replace_base_attributes else (dict(active.base_attributes) if active else {})
+        )
         base_attrs.update(ed.base_attributes)
 
-        current_state = dict(active.state) if (active and ed.merge_state) else {}
+        current_state = (
+            {}
+            if (ed.replace_state or not ed.merge_state)
+            else (dict(active.state) if active else {})
+        )
         current_state.update(ed.state)
         current_state = {k: v for k, v in current_state.items() if v is not None}
 
-        current_private = dict(active.private_state) if (active and ed.merge_state) else {}
+        current_private = (
+            {}
+            if (ed.replace_state or not ed.merge_state)
+            else (dict(active.private_state) if active else {})
+        )
         current_private.update(ed.private_state)
         current_private = {k: v for k, v in current_private.items() if v is not None}
 
         canonical_name = ed.canonical_name or (active.canonical_name if active else ed.entity_id)
         kind = ed.kind or (active.kind if active else "character")
 
-        has_state_mutation = bool(ed.state or ed.private_state or not ed.merge_state)
+        has_state_mutation = bool(
+            ed.state or ed.private_state or not ed.merge_state or ed.replace_state
+        )
         caused_by = ed.caused_by_episode_id
         if caused_by is None and active and ed.merge_state and not has_state_mutation:
             caused_by = active.caused_by_episode_id
@@ -455,7 +404,7 @@ class _GraphStoreMixin:
             if reason is not None:
                 payload["reason"] = reason
 
-            self.conn.execute(
+            self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
                 VALUES (?, ?, 'entity', ?, ?, NULL, 0, ?)
@@ -473,8 +422,8 @@ class _GraphStoreMixin:
             )
 
         for alias in ed.remove_aliases:
-            alias_key = self.alias_subject_key(ed.entity_id, alias)
-            self.conn.execute(
+            alias_key = alias_subject_key(ed.entity_id, alias)
+            self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
                 VALUES (?, ?, 'alias', ?, ?, NULL, 1, '{}')
@@ -489,9 +438,9 @@ class _GraphStoreMixin:
         step: int,
         timeline_id: str,
     ) -> None:
-        subject_key = self.edge_subject_key(rd.source_id, rd.target_id, rd.relation_type)
+        subject_key = edge_subject_key(rd.source_id, rd.target_id, rd.relation_type)
         if rd.remove:
-            self.conn.execute(
+            self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
                 VALUES (?, ?, 'edge', ?, ?, ?, ?, 1, '{}')
@@ -500,11 +449,11 @@ class _GraphStoreMixin:
             )
             return
 
-        active_edge = self.get_active_edge(
+        active_edge = self.get_edge(
+            timeline_id,
             rd.source_id,
             rd.target_id,
             relation_type=rd.relation_type,
-            timeline_id=timeline_id,
             cutoff_step=step,
         )
         edge_state = dict(active_edge.state) if (active_edge and rd.merge) else {}
@@ -522,14 +471,13 @@ class _GraphStoreMixin:
         if active_edge is not None and edge_state == active_edge.state:
             return
 
-        edge_payload = dict(edge_state)
-        if caused_by is not None or reason is not None:
-            edge_payload["_provenance"] = {
-                "caused_by_episode_id": caused_by,
-                "reason": reason,
-            }
+        edge_payload = pack_edge_payload(
+            edge_state,
+            caused_by_episode_id=caused_by,
+            reason=reason,
+        )
 
-        self.conn.execute(
+        self._session.conn.execute(
             """
             INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
             VALUES (?, ?, 'edge', ?, ?, ?, ?, 0, ?)
@@ -537,94 +485,89 @@ class _GraphStoreMixin:
             (timeline_id, step, subject_key, rd.relation_type, rd.source_id, rd.target_id, json.dumps(edge_payload)),
         )
 
-    def apply_delta(
+    def apply_patch(
         self,
+        timeline_id: str,
         step: int,
-        delta: StepDelta,
-        *,
-        timeline_id: str = "main",
-        episode_embeddings: dict[str, bytes] | None = None,
-        epistemic_embeddings: Mapping[int, bytes] | None = None,
-        auto_witness_epistemics: bool = True,
-    ) -> list[EpisodeRecord]:
-        """Applies StepDelta by resolving current active state and writing complete materialized revisions."""
-        committed_episodes: list[EpisodeRecord] = []
-
-        with self.transaction():
-            if delta.episodes:
-                to_insert: list[tuple[EpisodeRecord, bytes]] = []
-                for ep in delta.episodes:
-                    ep_id = ep.episode_id or f"ep_{step}_{uuid.uuid4().hex[:8]}"
-                    item = ep.model_copy(
-                        update={"episode_id": ep_id, "step": step, "timeline_id": timeline_id}
-                    )
-                    emb = (episode_embeddings or {}).get(ep_id) or (episode_embeddings or {}).get(
-                        ep.episode_id, b""
-                    )
-                    to_insert.append((item, emb))
-                committed_episodes = self._insert_episodes_in_tx(
-                    to_insert,
-                    timeline_id=timeline_id,
-                    auto_witness_epistemics=auto_witness_epistemics,
-                )
-
-            if delta.epistemic_updates:
-                self._insert_epistemic_updates_in_tx(
-                    delta.epistemic_updates,
-                    step=step,
-                    timeline_id=timeline_id,
-                    embeddings=epistemic_embeddings,
-                )
-
-            for ed in delta.entities:
+        patch: GraphPatch,
+    ) -> None:
+        """Applies entity and edge mutations from a graph patch by writing materialized revisions."""
+        with self._session.transaction():
+            for ed in patch.entities:
                 self._apply_entity_delta_in_tx(ed, step=step, timeline_id=timeline_id)
-
-            for rd in delta.edges:
+            for rd in patch.edges:
                 self._apply_edge_delta_in_tx(rd, step=step, timeline_id=timeline_id)
 
-        return committed_episodes
-
-    def tombstone_entity(
+    def get_history(
         self,
-        entity_id: str,
+        timeline_id: str,
+        subject_key: str,
         *,
-        step: int,
-        timeline_id: str = "main",
-        payload: dict[str, Any] | None = None,
-    ) -> None:
-        """Writes an entity tombstone revision at (timeline_id, step) with optional metadata payload."""
-        with self.transaction():
-            self.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 1, ?)
-                """,
-                (timeline_id, step, entity_id, entity_id, json.dumps(payload or {})),
-            )
-
-    def tombstone_edge(
-        self,
-        source_id: str,
-        target_id: str,
-        relation_type: str = "stance",
-        *,
-        step: int,
-        timeline_id: str = "main",
-    ) -> None:
-        """Writes tombstone revision(s) closing an active edge (including legacy stance keys if present)."""
-        keys_to_close = [self.edge_subject_key(source_id, target_id, relation_type)]
-        if relation_type == "stance":
-            legacy_key = f"{source_id}->{target_id}"
-            if self.get_active_revisions(
-                timeline_id, step, record_type="edge", subject_key=legacy_key
-            ):
-                keys_to_close.append(legacy_key)
-        with self.transaction():
-            for key in keys_to_close:
-                self.conn.execute(
-                    """
-                    INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
-                    VALUES (?, ?, 'edge', ?, ?, ?, ?, 1, '{}')
-                    """,
-                    (timeline_id, step, key, relation_type, source_id, target_id),
+        record_type: str | None = None,
+    ) -> list[HistoryEntry]:
+        """Returns the full chronological interval history of a subject_key along the lineage."""
+        type_filter = "AND r.record_type = :record_type" if record_type is not None else ""
+        query = (
+            LINEAGE_CTE_SQL
+            + f""",
+        visible_revs AS (
+            SELECT
+                r.*,
+                ROW_NUMBER() OVER (
+                    PARTITION BY r.record_type, r.step
+                    ORDER BY l.depth ASC, r.revision_id DESC
+                ) AS step_rn
+            FROM graph_revisions r
+            JOIN lineage l
+              ON r.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR r.step <= l.max_step)
+            WHERE r.subject_key = :subject_key
+            {type_filter}
+        ),
+        projected AS (
+            SELECT
+                revision_id,
+                timeline_id,
+                record_type,
+                step AS valid_from_step,
+                LEAD(step - 1) OVER (
+                    PARTITION BY record_type
+                    ORDER BY step ASC, revision_id ASC
+                ) AS valid_to_step,
+                is_tombstone,
+                payload
+            FROM visible_revs
+            WHERE step_rn = 1
+        )
+        SELECT * FROM projected ORDER BY valid_from_step ASC, revision_id ASC;
+        """
+        )
+        params: dict[str, Any] = {
+            "timeline_id": timeline_id,
+            "cutoff_step": None,
+            "subject_key": subject_key,
+        }
+        if record_type is not None:
+            params["record_type"] = record_type
+        with self._session.lock:
+            cursor = self._session.conn.cursor()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+        results: list[HistoryEntry] = []
+        for r in rows:
+            is_tombstone = bool(r["is_tombstone"])
+            valid_to = r["valid_to_step"]
+            if is_tombstone:
+                valid_to = r["valid_from_step"]
+            results.append(
+                HistoryEntry(
+                    revision_id=int(r["revision_id"]),
+                    timeline_id=str(r["timeline_id"]),
+                    record_type=str(r["record_type"]),
+                    valid_from_step=int(r["valid_from_step"]),
+                    valid_to_step=int(valid_to) if valid_to is not None else None,
+                    is_tombstone=is_tombstone,
+                    payload=json.loads(r["payload"]),
                 )
+            )
+        return results
