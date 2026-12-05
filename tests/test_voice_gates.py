@@ -1,4 +1,5 @@
 from canonarc.models import VoiceExemplar
+from canonarc.policy import VoicePolicy
 from canonarc.voice import IngestionGate, OfflineNgramEmbedder, VoiceBank
 
 
@@ -131,12 +132,13 @@ def test_cjk_ingestion_gate_and_boilerplate_rejection():
 
 
 def test_dialogue_candidate_speaker_attribution_and_indexing():
-    """extract_dialogue_candidates attributes speaker_id/addressee_id and bridges to index_voice_exemplars."""
-    from canonarc import CanonArcEngine, EntityRecord
+    """extract_candidates attributes speaker_id/addressee_id and bridges to voice.index."""
+    from canonarc import EntityRecord, World
 
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
 
     scene = (
         'Merlin turned to Arthur and said, "The ancient parchment reveals an ominous portent '
@@ -144,7 +146,7 @@ def test_dialogue_candidate_speaker_attribution_and_indexing():
         '"I will not yield to fear while the knights of the realm still stand beside me," '
         'Arthur replied.'
     )
-    candidates = engine.extract_dialogue_candidates(scene, step=1)
+    candidates = tl.voice.extract_candidates(scene, step=1)
     assert len(candidates) == 2
 
     assert candidates[0].speaker_id == "char_merlin"
@@ -155,21 +157,20 @@ def test_dialogue_candidate_speaker_attribution_and_indexing():
         c.to_voice_exemplar(step=1, metadata={"register": "formal"}, quality_score=9.5)
         for c in candidates
     ]
-    indexed = engine.index_voice_exemplars(step=1, exemplars=exemplars)
+    indexed = tl.voice.index(1, exemplars)
     assert len(indexed) == 2
     assert indexed[0].speaker_id == "char_merlin"
     assert indexed[1].speaker_id == "char_arthur"
-    engine.close()
+    world.close()
 
 
 def test_voice_bank_register_fallback_note_and_disable():
     """Switching to a new register falls back with a warning note by default, or returns [] if disabled."""
     from canonarc.models import StepContext
     from canonarc.presets import (
-        InteractiveFictionPreset,
-        SchemaPolicy,
-        SimulationPreset,
-        TranslationPreset,
+        InteractiveFictionAdapter,
+        SimulationAdapter,
+        TranslationAdapter,
     )
 
     embedder = OfflineNgramEmbedder()
@@ -199,12 +200,12 @@ def test_voice_bank_register_fallback_note_and_disable():
     assert "fallback_note" not in ex_formal.metadata
 
     ctx = StepContext(timeline_id="main", step=2, voice_exemplars=ranked)
-    for preset in (InteractiveFictionPreset(), TranslationPreset(), SimulationPreset()):
-        rendered = preset.format_prompt_context(ctx)
+    for preset in (InteractiveFictionAdapter(), TranslationAdapter(), SimulationAdapter()):
+        rendered = preset.render(ctx)
         assert "[Note: different register]" in rendered
 
     # Strict policy with fallback disabled returns []
-    strict_policy = SchemaPolicy(fallback_on_empty_hard_filter=False)
+    strict_policy = VoicePolicy(fallback_on_empty_hard_filter=False)
     strict_ranked = bank.rank_exemplars(
         query_text="Hey buddy!",
         candidates=candidates,
@@ -216,26 +217,23 @@ def test_voice_bank_register_fallback_note_and_disable():
 
 
 def test_retrieve_context_voice_constraints_channel_filtering():
-    """Scene-level voice_constraints filter Tier 5 exemplars via SchemaPolicy hard_filter_keys."""
-    from canonarc import (
-        CanonArcEngine,
-        EdgeDelta,
-        EntityRecord,
-        SchemaPolicy,
-        SimulationPreset,
-        StepDelta,
-    )
+    """Scene-level voice_constraints filter Tier 5 exemplars via VoicePolicy hard_filter_keys."""
+    from canonarc import EntityRecord, StepDelta, World, WorldPolicy
+    from canonarc.engine import RetrievalQuery
+    from canonarc.models import EdgeDelta
+    from canonarc.policy import VoicePolicy
 
-    policy = SchemaPolicy(
+    policy = VoicePolicy(
         hard_filter_keys=("channel",),
         soft_boost_weights={"stance": 0.20, "urgency": 0.15},
         fallback_on_empty_hard_filter=True,
     )
-    engine = CanonArcEngine(":memory:", preset=SimulationPreset(policy=policy))
-    engine.register_entity(EntityRecord(entity_id="agent_alice", canonical_name="Alice"), step=0)
-    engine.register_entity(EntityRecord(entity_id="agent_bob", canonical_name="Bob"), step=0)
-    engine.commit_step(
-        step=1,
+    world = World(":memory:", policy=WorldPolicy(voice=policy))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="agent_alice", canonical_name="Alice"), step=0)
+    tl.entities.register(EntityRecord(entity_id="agent_bob", canonical_name="Bob"), step=0)
+    tl.commit_step(
+        1,
         delta=StepDelta(
             edges=[
                 EdgeDelta(
@@ -263,27 +261,31 @@ def test_retrieve_context_voice_constraints_channel_filtering():
         ],
     )
 
-    radio_ctx = engine.retrieve_context(
-        step=2,
-        mentions=["Alice", "Bob"],
-        voice_constraints={"channel": "radio", "urgency": "high"},
+    radio_ctx = tl.retrieve_context(
+        2,
+        RetrievalQuery(
+            mentions=("Alice", "Bob"),
+            voice_constraints=(("channel", "radio"), ("urgency", "high")),
+        ),
     )
     assert len(radio_ctx.voice_exemplars) == 1
     assert radio_ctx.voice_exemplars[0].metadata["channel"] == "radio"
 
-    f2f_ctx = engine.session("main").retrieve_context(
-        step=2,
-        mentions=["Alice", "Bob"],
-        voice_constraints={"channel": "face_to_face", "urgency": "low"},
+    f2f_ctx = world.timeline("main").retrieve_context(
+        2,
+        RetrievalQuery(
+            mentions=("Alice", "Bob"),
+            voice_constraints=(("channel", "face_to_face"), ("urgency", "low")),
+        ),
     )
     assert len(f2f_ctx.voice_exemplars) == 1
     assert f2f_ctx.voice_exemplars[0].metadata["channel"] == "face_to_face"
 
     # Also works when speaker has no outgoing edges
-    engine.register_entity(EntityRecord(entity_id="agent_solo", canonical_name="Solo"), step=1)
-    engine.index_voice_exemplars(
-        step=2,
-        exemplars=[
+    tl.entities.register(EntityRecord(entity_id="agent_solo", canonical_name="Solo"), step=1)
+    tl.voice.index(
+        2,
+        [
             VoiceExemplar(
                 step=2,
                 speaker_id="agent_solo",
@@ -300,24 +302,27 @@ def test_retrieve_context_voice_constraints_channel_filtering():
             ),
         ],
     )
-    solo_ctx = engine.retrieve_context(
-        step=3,
-        mentions=["Solo"],
-        voice_constraints={"channel": "radio"},
+    solo_ctx = tl.retrieve_context(
+        3,
+        RetrievalQuery(
+            mentions=("Solo",),
+            voice_constraints=(("channel", "radio"),),
+        ),
     )
     assert len(solo_ctx.voice_exemplars) == 1
     assert solo_ctx.voice_exemplars[0].metadata["channel"] == "radio"
-    engine.close()
+    world.close()
 
 
 def test_european_balkan_dash_dialogue_and_interjection_stripping():
     """En-dash/em-dash/quotation-dash dialogue strips narrator beats and routes them to attribution."""
-    from canonarc import CanonArcEngine, EntityRecord
+    from canonarc import EntityRecord, World
 
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_artur", canonical_name="Artur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_elena", canonical_name="Elena"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_marko", canonical_name="Marko"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_artur", canonical_name="Artur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_elena", canonical_name="Elena"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_marko", canonical_name="Marko"), step=0)
 
     scene = (
         "– Ne znam – reče Artur tiho – šta da radim ako nas čuvari pronađu pre svitanja u ovoj kuli.\n"
@@ -325,7 +330,7 @@ def test_european_balkan_dash_dialogue_and_interjection_stripping():
         "Marko se okrenu prema njima:\n"
         "― Između 10–15 vojnika već patrolira duž zidina, pa moramo krenuti zaista oprezno i bez buke."
     )
-    candidates = engine.extract_dialogue_candidates(scene, step=1)
+    candidates = tl.voice.extract_candidates(scene, step=1)
     assert len(candidates) == 3
 
     # 1. En-dash 3-part line: middle narrator beat stripped from text and used for attribution
@@ -341,7 +346,7 @@ def test_european_balkan_dash_dialogue_and_interjection_stripping():
     # 3. Quotation-dash line with narrative lead-in preserved and unspaced range '10–15' intact
     assert "10–15" in candidates[2].text
     assert candidates[2].speaker_id == "char_marko"
-    engine.close()
+    world.close()
 
 
 def test_dash_dialogue_preserves_rhetorical_aside_ending_in_question():
@@ -355,7 +360,7 @@ def test_dash_dialogue_preserves_rhetorical_aside_ending_in_question():
 
 def test_serbian_german_quotes_and_attribution_window_no_bleed():
     """Supports both „…“ and „…” quotes and prevents next „ quote from bleeding into after_win."""
-    from canonarc import CanonArcEngine, EntityRecord
+    from canonarc import EntityRecord, World
 
     gate = IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.40)
 
@@ -370,18 +375,19 @@ def test_serbian_german_quotes_and_attribution_window_no_bleed():
         "„Ne verujem da ćemo ikada pronaći izlaz iz ove mračne i zaboravljene tvrđave!“ "
         "„Elena, moramo odmah požuriti pre nego što stražari zatvore sve gradske kapije večeras!“ viknu Marko."
     )
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_elena", canonical_name="Elena"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_marko", canonical_name="Marko"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_elena", canonical_name="Elena"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_marko", canonical_name="Marko"), step=0)
 
-    cands = engine.extract_dialogue_candidates(scene, step=1)
+    cands = tl.voice.extract_candidates(scene, step=1)
     assert len(cands) == 2
     # First quote has no speaker after it; Elena inside the second quote MUST NOT bleed into its attribution
     assert cands[0].speaker_id is None
     assert cands[0].addressee_id is None
     # Second quote is attributed to Marko
     assert cands[1].speaker_id == "char_marko"
-    engine.close()
+    world.close()
 
 
 def test_inward_and_outward_guillemets_and_mixed_quotes():

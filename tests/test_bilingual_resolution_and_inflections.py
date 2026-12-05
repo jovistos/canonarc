@@ -4,29 +4,27 @@ import json
 from pathlib import Path
 from typing import Any
 
-from canonarc import (
-    AliasRecord,
+from canonarc import AliasRecord, EntityRecord, StepDelta, World, WorldPlugins
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage
+from canonarc.inflections import (
     CallableInflectionGenerator,
-    CanonArcEngine,
-    DefaultLexicalResolver,
-    EntityDelta,
-    EntityRecord,
     InflectionRequest,
-    LLMInflectionGenerator,
-    OpenAICompatibleExtractor,
-    ResolvedMention,
-    StepDelta,
-    TokenUsage,
-    TranslationPreset,
     build_batch_inflection_prompt,
     build_inflection_prompt,
 )
+from canonarc.models import EntityDelta, ResolvedMention
+from canonarc.presets import translation_config
+from canonarc.resolver import DefaultLexicalResolver
+from canonarc.workflows.inflection import LLMInflectionGenerator
+from compat import apply_delta
 
 
 def test_alias_record_lang_roundtrip_and_filtering() -> None:
     """AliasRecord.lang persists in CausalStore and filters cleanly by lang in DefaultLexicalResolver."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(
             entity_id="char_elena",
             canonical_name="Elena",
@@ -40,7 +38,7 @@ def test_alias_record_lang_roundtrip_and_filtering() -> None:
         step=0,
     )
 
-    stored_aliases = engine.store.get_all_active_aliases("main", 0)
+    stored_aliases = world.store.graph.get_all_aliases("main", 0)
     by_alias = {a.alias.lower(): a for a in stored_aliases}
     assert by_alias["the chancellor"].lang == "en"
     assert by_alias["kancelarka"].lang == "sr"
@@ -50,46 +48,51 @@ def test_alias_record_lang_roundtrip_and_filtering() -> None:
     assert by_alias["jelena"].kind == "permanent"
 
     # Source-language retrieval ("en") matches English + universal aliases, skips Serbian-only aliases
-    ctx_en = engine.retrieve_context(step=1, text="The Chancellor entered.", lang="en")
+    ctx_en = tl.retrieve_context(1, RetrievalQuery(text="The Chancellor entered.", lang="en"))
     assert [e.entity_id for e in ctx_en.entities] == ["char_elena"]
 
-    ctx_en_skip_sr = engine.retrieve_context(
-        step=1,
-        text="Kancelarka je ušla.",
-        lang="en",
-        fallback_on_empty_mentions="none",
+    ctx_en_skip_sr = tl.retrieve_context(
+        1,
+        RetrievalQuery(
+            text="Kancelarka je ušla.",
+            lang="en",
+            fallback_on_empty_mentions="none",
+        ),
     )
     assert ctx_en_skip_sr.entities == []
 
     # Target-language retrieval ("sr") matches Serbian + target_name + universal aliases, skips English-only aliases
-    ctx_sr = engine.retrieve_context(step=1, text="Kancelarka je ušla.", lang="sr")
+    ctx_sr = tl.retrieve_context(1, RetrievalQuery(text="Kancelarka je ušla.", lang="sr"))
     assert [e.entity_id for e in ctx_sr.entities] == ["char_elena"]
 
-    ctx_sr_target = engine.retrieve_context(step=1, text="Jelena je klimnula glavom.", lang="sr")
+    ctx_sr_target = tl.retrieve_context(1, RetrievalQuery(text="Jelena je klimnula glavom.", lang="sr"))
     assert [e.entity_id for e in ctx_sr_target.entities] == ["char_elena"]
 
-    ctx_sr_skip_en = engine.retrieve_context(
-        step=1,
-        text="The Chancellor entered.",
-        lang="sr",
-        fallback_on_empty_mentions="none",
+    ctx_sr_skip_en = tl.retrieve_context(
+        1,
+        RetrievalQuery(
+            text="The Chancellor entered.",
+            lang="sr",
+            fallback_on_empty_mentions="none",
+        ),
     )
     assert ctx_sr_skip_en.entities == []
 
     # Language-neutral alias works in both languages
-    assert [e.entity_id for e in engine.retrieve_context(step=1, text="Lady E smiled.", lang="en").entities] == [
-        "char_elena"
-    ]
-    assert [e.entity_id for e in engine.retrieve_context(step=1, text="Lady E se osmehnu.", lang="sr").entities] == [
-        "char_elena"
-    ]
-    engine.close()
+    assert [
+        e.entity_id for e in tl.retrieve_context(1, RetrievalQuery(text="Lady E smiled.", lang="en")).entities
+    ] == ["char_elena"]
+    assert [
+        e.entity_id for e in tl.retrieve_context(1, RetrievalQuery(text="Lady E se osmehnu.", lang="sr")).entities
+    ] == ["char_elena"]
+    world.close()
 
 
 def test_target_name_automatic_indexing_without_manual_aliases() -> None:
-    """base_attributes['target_name'] resolves automatically in retrieve_context and extract_dialogue_candidates."""
-    engine = CanonArcEngine(":memory:", preset=TranslationPreset())
-    engine.register_entity(
+    """base_attributes['target_name'] resolves automatically in retrieve_context and extract_candidates."""
+    world = World(":memory:", policy=translation_config())
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(
             entity_id="char_elena",
             canonical_name="Elena",
@@ -97,7 +100,7 @@ def test_target_name_automatic_indexing_without_manual_aliases() -> None:
         ),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_marcus",
             canonical_name="Marcus",
@@ -110,11 +113,11 @@ def test_target_name_automatic_indexing_without_manual_aliases() -> None:
         'Jelena pogleda Markusa preko stola. '
         '"Ovaj ugovor ne može da čeka do jutra, moramo odmah doneti konačnu odluku pre nego što savet zasedne!"'
     )
-    candidates = engine.extract_dialogue_candidates(sr_scene, step=1)
+    candidates = tl.voice.extract_candidates(sr_scene, step=1)
     assert len(candidates) == 1
     assert candidates[0].speaker_id == "char_elena"
     assert candidates[0].addressee_id == "char_marcus"
-    engine.close()
+    world.close()
 
 
 def test_short_name_inflection_fallback_and_false_positive_guards() -> None:
@@ -175,9 +178,10 @@ def test_callable_inflection_generator_and_registration_oneshot() -> None:
         return table.get(name, [name])
 
     gen = CallableInflectionGenerator(fake_inflect)
-    engine = CanonArcEngine(":memory:", preset=TranslationPreset(), inflection_generator=gen)
+    world = World(":memory:", policy=translation_config(), plugins=WorldPlugins(inflection_generator=gen))
+    tl = world.timeline("main")
 
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_petar",
             canonical_name="Peter",
@@ -186,7 +190,7 @@ def test_callable_inflection_generator_and_registration_oneshot() -> None:
         step=0,
         target_lang="sr",
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_elena",
             canonical_name="Elena",
@@ -201,7 +205,7 @@ def test_callable_inflection_generator_and_registration_oneshot() -> None:
     assert calls[1] == ("Jelena", "sr", "F")
 
     # Verify aliases stored with lang='sr', base target_name='permanent', generated forms='inflection'
-    stored = {a.alias: a for a in engine.store.get_all_active_aliases("main", 0)}
+    stored = {a.alias: a for a in world.store.graph.get_all_aliases("main", 0)}
     assert stored["Petar"].kind == "permanent"
     assert stored["Jelena"].kind == "permanent"
     assert "Petrov" in stored and stored["Petrov"].lang == "sr" and stored["Petrov"].kind == "inflection"
@@ -224,12 +228,12 @@ def test_callable_inflection_generator_and_registration_oneshot() -> None:
             "char_elena",
         ),
     ]:
-        cands = engine.extract_dialogue_candidates(chunk, step=1, lang="sr")
+        cands = tl.voice.extract_candidates(chunk, step=1, lang="sr")
         assert len(cands) == 1
         assert cands[0].speaker_id == expected_speaker
 
     assert len(calls) == 2  # Still only called once per registered entity!
-    engine.close()
+    world.close()
 
 
 def test_llm_inflection_generator_parsing_and_disk_cache(tmp_path: Path) -> None:
@@ -280,15 +284,16 @@ def test_llm_inflection_generator_parsing_and_disk_cache(tmp_path: Path) -> None
 
 
 def test_zero_seed_expand_entity_inflections_and_custom_resolver_compat() -> None:
-    """Option A: apply_delta stays offline, expand_entity_inflections() expands on demand, and 4-arg MentionResolvers still work."""
+    """Option A: apply_delta stays offline, expand_inflections() expands on demand, and 4-arg MentionResolvers still work."""
     calls: list[str] = []
     gen = CallableInflectionGenerator(
         lambda name, lang: (calls.append(name) or [name, f"{name}a", f"{name}u"])
     )
-    engine = CanonArcEngine(":memory:", inflection_generator=gen)
+    world = World(":memory:", plugins=WorldPlugins(inflection_generator=gen))
+    tl = world.timeline("main")
 
     # Zero-Seed entity introduced via apply_delta does NOT call LLM during commit
-    engine.apply_delta(
+    apply_delta(tl, 
         step=1,
         delta=StepDelta(
             entities=[
@@ -303,20 +308,20 @@ def test_zero_seed_expand_entity_inflections_and_custom_resolver_compat() -> Non
     assert calls == []
 
     # Explicit one-shot expansion persists inflected aliases
-    added = engine.expand_entity_inflections("char_marko", step=1)
+    added = tl.entities.expand_inflections("char_marko", step=1)
     assert calls == ["Marko"]
     assert {a.alias for a in added} >= {"Marko", "Markoa", "Markou"}
     assert all(a.lang == "sr" for a in added)
 
     # Backwards compatibility: custom 4-arg MentionResolver without `lang` kwarg still works
     class LegacyResolver:
-        def resolve(self, text, explicit_mentions, entities, aliases):
+        def resolve(self, text, explicit_mentions, entities, aliases, *, lang=None):
             return [ResolvedMention(surface_text="Marko", entity_id="char_marko", matched_via="canonical")]
 
-    engine.mention_resolver = LegacyResolver()
-    ctx = engine.retrieve_context(step=2, text="Marko nodded.", lang="sr")
+    tl = world.with_plugins(mention_resolver=LegacyResolver()).timeline("main")
+    ctx = tl.retrieve_context(2, RetrievalQuery(text="Marko nodded.", lang="sr"))
     assert [e.entity_id for e in ctx.entities] == ["char_marko"]
-    engine.close()
+    world.close()
 
 
 def test_llm_inflection_generator_batching_cache_sharing_and_fallback(tmp_path: Path) -> None:
@@ -389,10 +394,11 @@ def test_llm_inflection_generator_batching_cache_sharing_and_fallback(tmp_path: 
     assert gen2.api_calls == 0
     assert gen2.cache_hits == 1
 
-    # seed_entities() uses batched generation (7 fresh entities with batch_size=3 -> 3 calls instead of 7)
+    # entities.seed() uses batched generation (7 fresh entities with batch_size=3 -> 3 calls instead of 7)
     drop_id_once["dropped"] = True  # disable drop for clean count
     gen3 = LLMInflectionGenerator(BatchStubExtractor())
-    engine = CanonArcEngine(":memory:", inflection_generator=gen3)
+    world = World(":memory:", plugins=WorldPlugins(inflection_generator=gen3))
+    tl = world.timeline("main")
     entities = [
         EntityRecord(
             entity_id=f"char_{i}",
@@ -401,16 +407,16 @@ def test_llm_inflection_generator_batching_cache_sharing_and_fallback(tmp_path: 
         )
         for i in range(7)
     ]
-    engine.seed_entities(entities, step=0, batch_size=3)
+    tl.entities.seed(entities, step=0, batch_size=3)
     assert gen3.api_calls == 3  # ceil(7 / 3) == 3
 
-    aliases = engine.store.get_all_active_aliases("main", 0)
+    aliases = world.store.graph.get_all_aliases("main", 0)
     by_alias = {a.alias: a for a in aliases}
     assert by_alias["Junak0"].kind == "permanent"
     assert by_alias["Junak0a"].kind == "inflection"
     assert by_alias["Junak6u"].kind == "inflection"
 
     # DefaultLexicalResolver still resolves kind='inflection' aliases
-    ctx = engine.retrieve_context(step=1, text="Videli smo Junak0a na trgu.", lang="sr")
+    ctx = tl.retrieve_context(1, RetrievalQuery(text="Videli smo Junak0a na trgu.", lang="sr"))
     assert [e.entity_id for e in ctx.entities] == ["char_0"]
-    engine.close()
+    world.close()

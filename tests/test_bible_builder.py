@@ -4,18 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from canonarc import (
-    AliasRecord,
-    BibleBuilder,
-    BibleSection,
-    CachedDeltaExtractor,
-    CallableExtractor,
-    CallableInflectionGenerator,
-    CanonArcEngine,
-    EntityRecord,
-    TokenUsage,
-    bootstrap_bible,
-)
+from canonarc import AliasRecord, EntityRecord, World, WorldPlugins
+from canonarc.bible import BibleBuilder, BibleSection, BibleService, bootstrap_bible
+from canonarc.extractors import CachedDeltaExtractor, CallableExtractor, TokenUsage
+from canonarc.inflections import CallableInflectionGenerator
 
 
 class _MockJsonClient:
@@ -240,14 +232,14 @@ def test_bible_draft_export_round_trip_with_sync_bible(tmp_path: Path) -> None:
     json_path = draft.export(tmp_path / "bible.json")
     csv_path = draft.export(tmp_path / "glossary.csv")
 
-    eng_json = CanonArcEngine(":memory:")
-    rep_json = eng_json.sync_bible(json_path, step=0)
+    world_json = World(":memory:")
+    rep_json = BibleService(world_json.timeline("main")).sync(json_path, step=0)
     assert rep_json.created_entities == ["char_arthur"]
 
-    eng_csv = CanonArcEngine(":memory:")
-    rep_csv = eng_csv.sync_bible(csv_path, step=0)
+    world_csv = World(":memory:")
+    rep_csv = BibleService(world_csv.timeline("main")).sync(csv_path, step=0)
     assert rep_csv.created_entities == ["char_arthur"]
-    ents = eng_csv.store.get_all_active_entities("main", 0)
+    ents = world_csv.store.graph.get_all_entities("main", 0)
     assert ents[0].base_attributes["target_name"] == "Artur"
     assert ents[0].base_attributes["notes"] == "Heir to the throne"
 
@@ -256,10 +248,11 @@ def test_bootstrap_bible_commits_inflects_detects_duplicates_and_inherits(tmp_pa
     inflector = CallableInflectionGenerator(
         lambda name, lang, **kw: [name, f"{name}a", f"{name}u"]
     )
-    engine = CanonArcEngine(":memory:", inflection_generator=inflector)
+    world = World(":memory:", plugins=WorldPlugins(inflection_generator=inflector))
+    tl = world.timeline("main")
 
     # Pre-seed an entity (simulating Book 1 cast)
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_lyra",
             kind="character",
@@ -299,7 +292,7 @@ def test_bootstrap_bible_commits_inflects_detects_duplicates_and_inherits(tmp_pa
 
     client = _MockJsonClient([ch1])
     export_file = tmp_path / "bootstrapped.json"
-    report = engine.bootstrap_bible(
+    report = BibleService(tl).bootstrap(
         [BibleSection(section_id="ch_01", text="Lyra met Alexander and Aleksander.")],
         client=client,
         source_lang="en",
@@ -316,13 +309,13 @@ def test_bootstrap_bible_commits_inflects_detects_duplicates_and_inherits(tmp_pa
     assert report.sync_report.inflections_generated > 0
 
     # Inherited Book 1 lock preserved
-    ents = {e.entity_id: e for e in engine.store.get_all_active_entities("main", 0)}
+    ents = {e.entity_id: e for e in world.store.graph.get_all_entities("main", 0)}
     assert ents["char_lyra"].base_attributes["target_name"] == "Lira"
     assert any(c.entity_id == "char_lyra" and c.field == "target_name" for c in report.draft.conflicts)
 
     # Inflections generated on newly committed entities
     alex_aliases = {
-        a.alias for a in engine.store.get_all_active_aliases("main", 0) if a.entity_id == "char_alexander"
+        a.alias for a in world.store.graph.get_all_aliases("main", 0) if a.entity_id == "char_alexander"
     }
     assert {"Aleksandar", "Aleksandara", "Aleksandaru"}.issubset(alex_aliases)
 
@@ -338,11 +331,13 @@ def test_bootstrap_bible_accepts_cached_extractor_and_commit_false(tmp_path: Pat
 
     # CallableExtractor implements JsonCompletionClient; wrapping in CachedDeltaExtractor must still work
     wrapped = CachedDeltaExtractor(CallableExtractor(_fake_extract), cache_dir=tmp_path / "delta_cache")
-    engine = CanonArcEngine(":memory:", extractor=wrapped)
+    world = World(":memory:")
+    tl = world.timeline("main")
 
     report = bootstrap_bible(
-        engine,
+        tl,
         ["Vesper walked through the fog."],
+        client=wrapped,
         commit=False,
         export_path=tmp_path / "review_me.json",
     )
@@ -350,7 +345,7 @@ def test_bootstrap_bible_accepts_cached_extractor_and_commit_false(tmp_path: Pat
     assert report.sync_report is None
     assert report.duplicate_candidates == []
     assert len(report.draft.entities) == 1
-    assert engine.store.get_all_active_entities("main", 0) == []
+    assert world.store.graph.get_all_entities("main", 0) == []
     assert (tmp_path / "review_me.json").is_file()
 
 

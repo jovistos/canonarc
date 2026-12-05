@@ -2,20 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from canonarc import (
-    COMMON_MARKUP_PATTERNS,
-    COMMON_PLACEHOLDER_PATTERNS,
+from canonarc import EntityRecord, StepDelta, World, WorldPolicy
+from canonarc.audit import (
     AuditContext,
-    CanonArcEngine,
-    EntityDelta,
-    EntityRecord,
+    AuditService,
     OmissionGuardRule,
     PlaceholderPreservationRule,
-    StepDelta,
-    TranslationPreset,
     UntranslatedSourceRule,
     default_audit_rules,
 )
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EntityDelta
+from canonarc.policy import TextPolicy
+from canonarc.text_masking import COMMON_MARKUP_PATTERNS, COMMON_PLACEHOLDER_PATTERNS
 
 
 def _make_ctx(
@@ -267,11 +266,11 @@ def test_omission_guard_strips_ignored_markup_before_ratio() -> None:
 
 
 def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path: Path) -> None:
-    engine = CanonArcEngine(
-        db_path=str(tmp_path / "unified_qa.db"),
-        preset=TranslationPreset(),
-        ignore_patterns=COMMON_MARKUP_PATTERNS,
-        audit_rules=[
+    world = World(str(tmp_path / "unified_qa.db"), policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    tl = world.timeline("main")
+    audit = AuditService(
+        tl,
+        rules=[
             *default_audit_rules(),
             PlaceholderPreservationRule(patterns=COMMON_PLACEHOLDER_PATTERNS),
             UntranslatedSourceRule(),
@@ -279,8 +278,8 @@ def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path:
         ],
     )
 
-    with engine.step_transaction(0, text="Seed", lang="sr-Latn") as tx:
-        tx.commit(
+    with tl.step(0, RetrievalQuery(text="Seed", lang="sr-Latn")) as tx:
+        tx.stage_delta(
             StepDelta(
                 entities=[
                     EntityDelta(
@@ -298,13 +297,13 @@ def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path:
         "where {guard_name} was waiting with a brass key."
     )
 
-    with engine.step_transaction(1, text=source, lang="sr-Latn") as tx:
+    with tl.step(1, RetrievalQuery(text=source, lang="sr-Latn")) as tx:
         # Bad draft: exonym leak ("Phoebe"), mutated placeholder ("[[SLIKA_1]]"), missing "{guard_name}"
         bad_draft = (
             "[[SLIKA_1]] Phoebe otvori teška hrastova vrata i pogleda niz hodnik "
             "gde je stražar čekao sa mesinganim ključem."
         )
-        r1 = tx.audit_draft(bad_draft, label="v1")
+        r1 = audit.audit_draft(tx.context, bad_draft, label="v1", source_text=tx.text)
         assert not r1.passed
         codes = {i.code for i in r1.issues}
         assert "exonym_leak" in codes
@@ -321,10 +320,10 @@ def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path:
             "[[IMG_1]] Fibi otvori teška hrastova vrata i pogleda niz hodnik "
             "gde je {guard_name} čekao sa mesinganim ključem."
         )
-        r2 = tx.audit_draft(good_draft, label="v2")
+        r2 = audit.audit_draft(tx.context, good_draft, label="v2", source_text=tx.text)
         assert r2.passed
         assert r2.format_repair_instructions() == ""
 
-        tx.commit(StepDelta())
+        tx.set_checkpoint()
 
-    engine.close()
+    world.close()
