@@ -1,35 +1,175 @@
+"""Layer 3 extraction toolkit.
+
+Owns prompt rendering, extraction JSON-schema generation, and the deterministic
+normalization pass that canonicalizes an extractor-produced :class:`StepDelta`.
+Layer 2 (``engine``) must never import this module.
+"""
+
 from __future__ import annotations
 
 import hashlib
 import json
-import warnings
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal, Protocol, runtime_checkable
 
+from ..engine.snapshot import TimelineSnapshot
+from ..keys import (
+    alias_subject_key,
+    edge_subject_key,
+    is_masked_entity_id,
+    parse_alias_subject_key,
+    parse_edge_subject_key,
+)
 from ..models import (
-    AliasRecord,
-    ContinuityWarning,
+    AliasInput,
     EntityRecord,
-    EpisodeRecord,
+    EpisodeInput,
     FuzzyEntityMatch,
     StepContext,
     StepDelta,
 )
-from ..presets.policy import build_extraction_schema
+from ..policy import FuzzyEntityGuardConfig, GraphPolicy, WorldPolicy
 from ..resolver import (
-    FuzzyEntityGuardConfig,
     _ignored_duplicate_targets,
+    emit_continuity_warning,
     find_fuzzy_entity_match,
     infer_entity_kind_from_id,
 )
 from .traces import KnownEntityScope
 
-if TYPE_CHECKING:
-    from .core import CanonArcEngine
 
+@dataclass(frozen=True)
+class ExtractionSchemaOptions:
+    """Declarative controls for pruning the StepDelta JSON schema sent to LLM extractors.
+
+    Engine-managed / retrieval-only fields live on :class:`EpisodeRecord`, so the
+    extraction schema is built from :class:`EpisodeInput` and never needs string-level
+    field stripping.
+    """
+
+    include_aliases: bool = True
+    include_base_attributes: bool = True
+    include_entity_removal: bool = True
+    include_flashbacks: bool = True
+    include_hierarchy: bool = True
+    include_salience: bool = True
+    include_metadata: bool = False
+    include_epistemic_advanced: bool = False
+    compact: bool = True
+
+
+@dataclass(frozen=True)
+class ExtractionConfig:
+    """Layer 3 extraction configuration (schema pruning + fuzzy entity guard)."""
+
+    schema: ExtractionSchemaOptions = field(default_factory=ExtractionSchemaOptions)
+    fuzzy_guard: FuzzyEntityGuardConfig = field(default_factory=FuzzyEntityGuardConfig)
+
+
+
+
+DEFAULT_EXTRACTION_INSTRUCTIONS = (
+    "Extract a StepDelta JSON object capturing any new or updated entities, "
+    "directed relationship edges, discrete narrative episodes, and epistemic belief updates "
+    "introduced in the scene. Reuse exact canonical entity_ids from the provided roster."
+)
+
+
+def _prune_object_props(schema_obj: dict[str, Any] | None, keys: Sequence[str]) -> None:
+    if not isinstance(schema_obj, dict):
+        return
+    props = schema_obj.get("properties")
+    if isinstance(props, dict):
+        for k in keys:
+            props.pop(k, None)
+    req = schema_obj.get("required")
+    if isinstance(req, list):
+        removed = set(keys)
+        new_req = [r for r in req if r not in removed]
+        if new_req:
+            schema_obj["required"] = new_req
+        else:
+            schema_obj.pop("required", None)
+
+
+def build_extraction_schema(
+    graph: GraphPolicy | None = None,
+    extraction: ExtractionConfig | None = None,
+) -> dict[str, Any]:
+    """Builds a pruned StepDelta JSON schema for LLM extraction.
+
+    The schema is derived from write-side models (:class:`EpisodeInput`), so
+    engine-managed / retrieval-only episode fields are absent by construction.
+    Disabled tiers and optional fields are pruned according to ``graph`` and
+    ``extraction``.
+    """
+    eff_graph = graph or GraphPolicy()
+    opts = (extraction or ExtractionConfig()).schema
+
+    raw_schema = StepDelta.model_json_schema()
+    defs = raw_schema.get("$defs", {})
+
+    # Tier-based pruning
+    if not eff_graph.has_tier(6):
+        _prune_object_props(
+            raw_schema,
+            ("episodes", "epistemic_updates", "is_flashback", "story_time", "chapter_id", "scene_id"),
+        )
+        defs.pop("EpisodeInput", None)
+        defs.pop("EpistemicUpdate", None)
+    if not eff_graph.has_tier(2):
+        _prune_object_props(raw_schema, ("edges",))
+        defs.pop("EdgeDelta", None)
+
+    # Declarative ExtractionSchemaOptions pruning
+    if not opts.include_aliases:
+        _prune_object_props(defs.get("EntityDelta"), ("add_aliases", "remove_aliases"))
+        defs.pop("AliasInput", None)
+    if not opts.include_base_attributes:
+        _prune_object_props(defs.get("EntityDelta"), ("base_attributes",))
+    if not opts.include_entity_removal:
+        _prune_object_props(defs.get("EntityDelta"), ("remove", "merge_state"))
+        _prune_object_props(defs.get("EdgeDelta"), ("remove", "merge"))
+    if not opts.include_flashbacks:
+        _prune_object_props(raw_schema, ("is_flashback", "story_time"))
+        _prune_object_props(defs.get("EpisodeInput"), ("story_time",))
+    if not opts.include_hierarchy:
+        _prune_object_props(raw_schema, ("chapter_id", "scene_id"))
+        _prune_object_props(defs.get("EpisodeInput"), ("chapter_id", "scene_id"))
+    if not opts.include_salience:
+        _prune_object_props(defs.get("EpisodeInput"), ("salience",))
+    if not opts.include_metadata:
+        _prune_object_props(defs.get("EpisodeInput"), ("metadata",))
+        _prune_object_props(defs.get("EpistemicUpdate"), ("metadata",))
+    if not opts.include_epistemic_advanced:
+        _prune_object_props(defs.get("EpistemicUpdate"), ("representation", "as_of_step"))
+
+    return raw_schema
+
+
+
+@runtime_checkable
+class ContextRenderer(Protocol):
+    """Renders a :class:`StepContext` into prompt text (pure, adapter-owned rendering)."""
+
+    def render(self, ctx: StepContext) -> str: ...
+
+
+@runtime_checkable
+class PromptAdapter(ContextRenderer, Protocol):
+    """Layer 3 LLM adapter pairing context rendering with extraction instructions & schema.
+
+    Owned by the Layer 3 extraction toolkit; Layer 2 code never needs to import or
+    type against this protocol.
+    """
+
+    def extraction_instructions(self) -> str: ...
+
+    def extraction_schema(self, config: WorldPolicy) -> dict[str, Any]: ...
 
 def format_compact_entity_roster(
-    engine: CanonArcEngine,
+    snapshot: TimelineSnapshot,
     ctx: StepContext,
     *,
     seen_entity_ids: set[str],
@@ -42,11 +182,9 @@ def format_compact_entity_roster(
     if max_roster_entities is not None and max_roster_entities < 0:
         raise ValueError("max_roster_entities must be non-negative.")
 
-    cutoff_step = max(0, ctx.step - 1)
-    active_entities = engine.store.get_all_active_entities(ctx.timeline_id, cutoff_step)
     candidates: list[EntityRecord] = []
-    for e in active_entities:
-        if e.entity_id.startswith("masked:") or e.entity_id in seen_entity_ids:
+    for e in snapshot.entities:
+        if is_masked_entity_id(e.entity_id) or e.entity_id in seen_entity_ids:
             continue
         if scope == "characters_compact" and e.kind != "character":
             continue
@@ -98,10 +236,13 @@ def format_compact_entity_roster(
 
 
 def build_extraction_messages_impl(
-    engine: CanonArcEngine,
+    snapshot: TimelineSnapshot,
+    policy: WorldPolicy,
     ctx: StepContext,
     scene_text: str,
     *,
+    adapter: PromptAdapter | None = None,
+    extraction: ExtractionConfig | None = None,
     prev_text: str = "",
     next_text: str = "",
     compact_schema: bool | None = None,
@@ -115,21 +256,33 @@ def build_extraction_messages_impl(
             "Expected 'scene', 'characters_compact', or 'all_compact'."
         )
 
-    policy = engine._policy
-    raw_schema = build_extraction_schema(policy)
-    use_compact = policy.extraction_schema.compact if compact_schema is None else compact_schema
+    graph = policy.graph
+    eff_extraction = extraction or ExtractionConfig()
+    raw_schema = (
+        adapter.extraction_schema(policy)
+        if adapter is not None
+        else build_extraction_schema(graph, eff_extraction)
+    )
+    use_compact = (
+        eff_extraction.schema.compact if compact_schema is None else compact_schema
+    )
 
     schema_json = (
         json.dumps(raw_schema, separators=(",", ":"))
         if use_compact
         else json.dumps(raw_schema, indent=2)
     )
-    system_prompt = f"{engine.preset.extraction_instructions()}\n\n### Target StepDelta JSON Schema:\n\n{schema_json}"
+    instructions = (
+        adapter.extraction_instructions()
+        if adapter is not None
+        else DEFAULT_EXTRACTION_INSTRUCTIONS
+    )
+    system_prompt = f"{instructions}\n\n### Target StepDelta JSON Schema:\n\n{schema_json}"
 
     seen_entity_ids: set[str] = set()
     entity_lines: list[str] = []
     for e in (*ctx.entities, *ctx.related_entities):
-        if e.entity_id.startswith("masked:") or e.entity_id in seen_entity_ids:
+        if e.is_masked or is_masked_entity_id(e.entity_id) or e.entity_id in seen_entity_ids:
             continue
         seen_entity_ids.add(e.entity_id)
         entity_lines.append(f"- {e.entity_id} (name: {e.canonical_name}, kind: {e.kind})")
@@ -139,7 +292,7 @@ def build_extraction_messages_impl(
             for ep in ctx.episodes
             if ep.episode_id
         ]
-        if policy.has_tier(6)
+        if graph.has_tier(6)
         else []
     )
 
@@ -148,7 +301,7 @@ def build_extraction_messages_impl(
         "\n".join(entity_lines) if entity_lines else "(none)",
     ]
     compact_roster = format_compact_entity_roster(
-        engine,
+        snapshot,
         ctx,
         seen_entity_ids=seen_entity_ids,
         scope=known_entity_scope,
@@ -213,7 +366,7 @@ def _register_entity_delta_in_lookup(lookup: dict[str, str], ed: Any, target_id:
     if isinstance(ed_target, str) and ed_target.strip():
         lookup.setdefault(ed_target.strip().lower(), target_id)
     for alias_item in ed.add_aliases:
-        if isinstance(alias_item, AliasRecord):
+        if isinstance(alias_item, AliasInput):
             if alias_item.alias and alias_item.kind != "disguise":
                 lookup.setdefault(alias_item.alias.strip().lower(), target_id)
         elif isinstance(alias_item, str) and alias_item.strip():
@@ -233,35 +386,16 @@ def _build_entity_lookup(
     return lookup
 
 
-def _emit_continuity_warning(match: FuzzyEntityMatch) -> None:
-    if match.action == "ambiguous":
-        cands = ", ".join(match.ambiguous_candidates)
-        msg = (
-            f"Ambiguous near-duplicate entity '{match.raw_entity_id}'"
-            + (f" ({match.raw_name!r})" if match.raw_name else "")
-            + f" matches multiple existing entities at edit distance {match.edit_distance}: [{cands}]. "
-            "Skipping automatic canonicalization."
-        )
-    else:
-        msg = (
-            f"Near-duplicate entity '{match.raw_entity_id}'"
-            + (f" ({match.raw_name!r})" if match.raw_name else "")
-            + f" closely matches existing entity '{match.matched_entity_id}' "
-            f"({match.matched_name!r}, matched_on={match.matched_on}, edit_distance={match.edit_distance})."
-        )
-    warnings.warn(msg, ContinuityWarning, stacklevel=4)
-
-
 def _apply_fuzzy_guard_to_entity_deltas(
     entity_deltas: Sequence[Any],
     entities: Sequence[EntityRecord],
-    aliases: Sequence[AliasRecord],
+    aliases: Sequence[AliasInput],
     lookup: dict[str, str],
     config: FuzzyEntityGuardConfig,
     matches_out: list[FuzzyEntityMatch] | None,
-) -> tuple[list[Any], list[EntityRecord], list[AliasRecord]]:
+) -> tuple[list[Any], list[EntityRecord], list[AliasInput]]:
     active_pool: list[EntityRecord] = list(entities)
-    alias_pool: list[AliasRecord] = list(aliases)
+    alias_pool: list[AliasInput] = list(aliases)
     existing_alias_names: dict[str, set[str]] = {}
     for al in aliases:
         if al.alias:
@@ -301,7 +435,7 @@ def _apply_fuzzy_guard_to_entity_deltas(
                 )
             )
             for alias_item in ed.add_aliases:
-                if isinstance(alias_item, AliasRecord):
+                if isinstance(alias_item, AliasInput):
                     if alias_item.alias:
                         alias_pool.append(alias_item)
                         existing_alias_names.setdefault(ed.entity_id, set()).add(
@@ -309,7 +443,7 @@ def _apply_fuzzy_guard_to_entity_deltas(
                         )
                 elif isinstance(alias_item, str) and alias_item.strip():
                     alias_pool.append(
-                        AliasRecord(alias=alias_item.strip(), entity_id=ed.entity_id, kind="epithet")
+                        AliasInput(alias=alias_item.strip(), entity_id=ed.entity_id, kind="epithet")
                     )
                     existing_alias_names.setdefault(ed.entity_id, set()).add(
                         alias_item.strip().lower()
@@ -331,16 +465,16 @@ def _apply_fuzzy_guard_to_entity_deltas(
                 typo_low = typo_name.lower()
                 known_for_target = existing_alias_names.setdefault(target_id, set())
                 delta_alias_lows = {
-                    (a.alias.strip().lower() if isinstance(a, AliasRecord) else a.strip().lower())
+                    (a.alias.strip().lower() if isinstance(a, AliasInput) else a.strip().lower())
                     for a in new_add_aliases
-                    if (a.alias.strip() if isinstance(a, AliasRecord) else a.strip())
+                    if (a.alias.strip() if isinstance(a, AliasInput) else a.strip())
                 }
                 if (
                     typo_low != match.matched_name.strip().lower()
                     and typo_low not in known_for_target
                     and typo_low not in delta_alias_lows
                 ):
-                    typo_rec = AliasRecord(
+                    typo_rec = AliasInput(
                         alias=typo_name,
                         entity_id=target_id,
                         kind="permanent",
@@ -365,7 +499,7 @@ def _apply_fuzzy_guard_to_entity_deltas(
             )
             guarded_deltas.append(rewritten_ed)
         else:
-            _emit_continuity_warning(match)
+            emit_continuity_warning(match)
             if matches_out is not None:
                 matches_out.append(match)
             _register_entity_delta_in_lookup(lookup, ed, ed.entity_id)
@@ -375,14 +509,14 @@ def _apply_fuzzy_guard_to_entity_deltas(
 
 
 def _normalize_episodes(
-    episodes: Sequence[EpisodeRecord],
+    episodes: Sequence[EpisodeInput],
     norm_id: Callable[[str], str],
     *,
     timeline_id: str,
     step: int | None,
-) -> tuple[list[EpisodeRecord], dict[str, str]]:
+) -> tuple[list[EpisodeInput], dict[str, str]]:
     ep_id_map: dict[str, str] = {}
-    norm_episodes: list[EpisodeRecord] = []
+    norm_episodes: list[EpisodeInput] = []
     for idx, ep in enumerate(episodes):
         old_id = ep.episode_id
         if old_id:
@@ -399,8 +533,6 @@ def _normalize_episodes(
             "witnesses": [norm_id(w) for w in ep.witnesses],
             "location_id": norm_id(ep.location_id) if ep.location_id else None,
         }
-        if step is not None:
-            ep_updates["step"] = step
         norm_episodes.append(ep.model_copy(update=ep_updates))
     return norm_episodes, ep_id_map
 
@@ -479,36 +611,37 @@ def _normalize_and_merge_entity_deltas(
 
 
 def normalize_delta_impl(
-    engine: CanonArcEngine,
+    snapshot: TimelineSnapshot,
     delta: StepDelta,
     *,
     step: int | None = None,
-    timeline_id: str | None = None,
     fuzzy_match_max_edit_distance: int | None = None,
     fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
     fuzzy_match_record_alias: bool | None = None,
     matches_out: list[FuzzyEntityMatch] | None = None,
 ) -> StepDelta:
     """Normalizes canonical names/aliases into entity_ids and resolves intra-step episode IDs."""
-    tl = timeline_id or engine.active_timeline
-    entities = engine.store.get_all_active_entities(tl, step)
-    aliases = engine.store.get_all_active_aliases(tl, step)
+    policy = snapshot.policy
+    if policy is None:
+        raise ValueError("TimelineSnapshot is missing a policy for delta normalization.")
+    tl = snapshot.timeline_id
+    entities = list(snapshot.entities)
+    aliases = list(snapshot.aliases)
 
-    base_cfg = engine.fuzzy_entity_guard
-    eff_cfg = base_cfg.model_copy(
-        update={
-            "max_edit_distance": (
-                base_cfg.max_edit_distance
-                if fuzzy_match_max_edit_distance is None
-                else fuzzy_match_max_edit_distance
-            ),
-            "mode": base_cfg.mode if fuzzy_match_mode is None else fuzzy_match_mode,
-            "record_alias": (
-                base_cfg.record_alias
-                if fuzzy_match_record_alias is None
-                else fuzzy_match_record_alias
-            ),
-        }
+    base_cfg = policy.fuzzy_guard
+    eff_cfg = replace(
+        base_cfg,
+        max_edit_distance=(
+            base_cfg.max_edit_distance
+            if fuzzy_match_max_edit_distance is None
+            else fuzzy_match_max_edit_distance
+        ),
+        mode=base_cfg.mode if fuzzy_match_mode is None else fuzzy_match_mode,
+        record_alias=(
+            base_cfg.record_alias
+            if fuzzy_match_record_alias is None
+            else fuzzy_match_record_alias
+        ),
     )
 
     if eff_cfg.enabled:
@@ -541,7 +674,7 @@ def normalize_delta_impl(
         warn_key = (key, match.action)
         if warn_key not in warned_keys:
             warned_keys.add(warn_key)
-            _emit_continuity_warning(match)
+            emit_continuity_warning(match)
             if matches_out is not None:
                 matches_out.append(match)
         return raw
@@ -568,20 +701,43 @@ def normalize_delta_impl(
         )
         for rd in delta.edges
     ]
+    alias_owner_by_surface: dict[str, str] = {}
+    for a in alias_pool:
+        if a.alias:
+            alias_owner_by_surface.setdefault(a.alias.strip().lower(), a.entity_id)
+    for ed in source_entities:
+        for alias_item in ed.add_aliases:
+            if isinstance(alias_item, AliasInput):
+                alias_owner_by_surface.setdefault(
+                    alias_item.alias.strip().lower(), ed.entity_id
+                )
+            elif isinstance(alias_item, str) and alias_item.strip():
+                alias_owner_by_surface.setdefault(alias_item.strip().lower(), ed.entity_id)
+
     def _norm_target_key(target_type: str, target_key: str) -> str:
         if target_type == "episode":
             return ep_id_map.get(target_key, target_key)
         if target_type == "entity":
             return _norm_id(target_key)
-        if target_type == "alias" and ":" in target_key:
-            ent_part, alias_part = target_key.split(":", 1)
-            return f"{_norm_id(ent_part)}:{alias_part.strip().lower()}"
-        if target_type == "edge" and "->" in target_key:
-            left, tgt = target_key.rsplit("->", 1)
-            if ":" in left:
-                src, rel = left.split(":", 1)
-                return f"{_norm_id(src)}:{rel}->{_norm_id(tgt)}"
-            return f"{_norm_id(left)}->{_norm_id(tgt)}"
+        if target_type == "alias":
+            parsed_alias = parse_alias_subject_key(target_key)
+            if parsed_alias is not None:
+                return alias_subject_key(
+                    _norm_id(parsed_alias.entity_id), parsed_alias.alias
+                )
+            surface = target_key.strip().lower()
+            owner = alias_owner_by_surface.get(surface)
+            if owner is not None:
+                return alias_subject_key(_norm_id(owner), surface)
+            return target_key
+        if target_type == "edge":
+            parsed_edge = parse_edge_subject_key(target_key)
+            if parsed_edge is not None:
+                return edge_subject_key(
+                    _norm_id(parsed_edge.source_id),
+                    _norm_id(parsed_edge.target_id),
+                    parsed_edge.relation_type,
+                )
         return target_key
 
     norm_epistemics = [
@@ -605,3 +761,66 @@ def normalize_delta_impl(
         chapter_id=delta.chapter_id,
         scene_id=delta.scene_id,
     )
+
+
+def normalize_delta_for_timeline(
+    timeline: Any,
+    delta: StepDelta,
+    *,
+    step: int | None = None,
+    fuzzy_match_max_edit_distance: int | None = None,
+    fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
+    fuzzy_match_record_alias: bool | None = None,
+    matches_out: list[FuzzyEntityMatch] | None = None,
+) -> StepDelta:
+    """Convenience Layer 3 wrapper applying :func:`normalize_delta_impl` to a Timeline handle."""
+    return normalize_delta_impl(
+        timeline.snapshot(step, include_edges=False),
+        delta,
+        step=step,
+        fuzzy_match_max_edit_distance=fuzzy_match_max_edit_distance,
+        fuzzy_match_mode=fuzzy_match_mode,
+        fuzzy_match_record_alias=fuzzy_match_record_alias,
+        matches_out=matches_out,
+    )
+
+
+def build_extraction_messages_for_timeline(
+    timeline: Any,
+    ctx: StepContext,
+    scene_text: str,
+    *,
+    adapter: PromptAdapter | None = None,
+    extraction: ExtractionConfig | None = None,
+    prev_text: str = "",
+    next_text: str = "",
+    compact_schema: bool | None = None,
+    known_entity_scope: KnownEntityScope = "scene",
+    max_roster_entities: int | None = None,
+) -> tuple[str, str]:
+    """Convenience Layer 3 wrapper building extraction messages from a Timeline handle."""
+    return build_extraction_messages_impl(
+        timeline.snapshot(max(0, ctx.step - 1), include_edges=False),
+        timeline.policy,
+        ctx,
+        scene_text,
+        adapter=adapter,
+        extraction=extraction,
+        prev_text=prev_text,
+        next_text=next_text,
+        compact_schema=compact_schema,
+        known_entity_scope=known_entity_scope,
+        max_roster_entities=max_roster_entities,
+    )
+
+def build_extraction_prompt_for_timeline(
+    timeline: Any,
+    ctx: StepContext,
+    scene_text: str,
+    **kwargs: Any,
+) -> str:
+    """Convenience Layer 3 wrapper returning a single combined extraction prompt."""
+    system_prompt, user_prompt = build_extraction_messages_for_timeline(
+        timeline, ctx, scene_text, **kwargs
+    )
+    return f"{system_prompt}\n\n{user_prompt}"
