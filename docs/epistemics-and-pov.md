@@ -33,13 +33,30 @@ Every `EpistemicUpdate` records orthogonal epistemic attributes:
 
 When resolved via `tl.epistemics.resolve_pov(observer_chain, at_step=...) -> list[ResolvedBelief]`, `truth_status` is derived deterministically against ground truth:
 
-| `truth_status` | Condition |
-| :--- | :--- |
-| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive episode payload override (`is_deceptive=False`, including `metadata["relayed_summary"]`) against an existing ground-truth episode |
-| `"stale"` | No payload override and the believed value diverges from current ground truth (or a watermarked revision exists when there is no current ground truth); or a non-deceptive, watermarked graph override that diverges |
-| `"deceived"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) and `source == "testimony"` |
-| `"false"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) with `source != "testimony"` (e.g. `source == "inference"`), or a non-deceptive, non-watermarked graph override diverging from ground truth |
-| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists and there is no payload override, or a non-deceptive episode override with no ground-truth episode |
+| `truth_status` | Condition | Story Example |
+| :--- | :--- | :--- |
+| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive episode payload override (`is_deceptive=False`, including `metadata["relayed_summary"]`) against an existing ground-truth episode | Anne watches the marble move to the box, or Charlie receives a truthful partial recap of the council meeting. |
+| `"stale"` | No payload override and the believed value diverges from current ground truth (or a watermarked revision exists when there is no current ground truth); or a non-deceptive, watermarked graph override that diverges | Sally saw the marble in the basket at Step 1 (`as_of_step=1`); Anne moved it to the box at Step 2 while Sally was away. |
+| `"deceived"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) and `source == "testimony"` | Mordred is told the cover story *"Merlin burned the egg"* (`is_deceptive=True`, `source="testimony"`). |
+| `"false"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) with `source != "testimony"` (e.g. `source == "inference"`), or a non-deceptive, non-watermarked graph override diverging from ground truth | A detective misinterprets a clue and infers the wrong suspect (`source="inference"`, `is_deceptive=True`). |
+| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists and there is no payload override, or a non-deceptive episode override with no ground-truth episode | A belief references a target that was never committed or has been tombstoned with no watermark. |
+
+```mermaid
+flowchart TD
+    Start["Resolve belief vs. ground truth"] --> Match{"believed_value ==<br/>ground_truth?"}
+    Match -- "Yes" --> Aligned["aligned"]
+    Match -- "No" --> EpSafe{"Non-deceptive episode<br/>override with existing<br/>ground-truth episode?"}
+    EpSafe -- "Yes" --> Aligned
+    EpSafe -- "No" --> Dec{"is_deceptive=True<br/>override?"}
+    Dec -- "Yes" --> Src{"source == 'testimony'?"}
+    Src -- "Yes" --> Deceived["deceived"]
+    Src -- "No" --> False["false"]
+    Dec -- "No" --> WM{"Watermarked (as_of_step)<br/>or no override with<br/>ground truth?"}
+    WM -- "Yes" --> Stale["stale"]
+    WM -- "No" --> HasOv{"Non-watermarked<br/>graph override?"}
+    HasOv -- "Yes" --> False
+    HasOv -- "No" --> Unknown["unknown"]
+```
 
 ---
 
