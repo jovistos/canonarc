@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from itertools import pairwise
 from typing import Any
 
@@ -134,19 +134,11 @@ class IngestionGate:
 
         return before_raw.strip(), after_raw.strip()
 
-    def extract_candidates(
+    def _effective_filters(
         self,
-        text: str,
-        *,
-        source_text: str = "",
-        prev_text: str = "",
-        next_text: str = "",
-        speaker_resolver: Callable[[str, str], tuple[str | None, str | None, str | None]] | None = None,
-        on_rejected: Callable[[str, str, dict[str, Any]], None] | None = None,
-        ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
-        text_normalizer: TextNormalizer | None = None,
-    ) -> list[DialogueCandidate]:
-        """Extracts quoted dialogue spans and applies Gate 1 (length + distinctiveness pre-filter)."""
+        ignore_patterns: Sequence[str | re.Pattern[str]] | None,
+        text_normalizer: TextNormalizer | None,
+    ) -> tuple[tuple[re.Pattern[str], ...], TextNormalizer | None]:
         extra_patterns = compile_ignore_patterns(ignore_patterns) if ignore_patterns else ()
         if self.ignore_patterns and extra_patterns:
             seen_pat = set(self.ignore_patterns)
@@ -156,20 +148,36 @@ class IngestionGate:
         else:
             eff_patterns = extra_patterns or self.ignore_patterns
         eff_normalizer = text_normalizer if text_normalizer is not None else self.text_normalizer
+        return eff_patterns, eff_normalizer
 
-        if eff_patterns or eff_normalizer is not None:
-            text = strip_ignored_spans(text, eff_patterns, normalizer=eff_normalizer)
-            if source_text:
-                source_text = strip_ignored_spans(
-                    source_text, eff_patterns, normalizer=eff_normalizer
-                )
-            if prev_text:
-                prev_text = strip_ignored_spans(prev_text, eff_patterns, normalizer=eff_normalizer)
-            if next_text:
-                next_text = strip_ignored_spans(next_text, eff_patterns, normalizer=eff_normalizer)
+    @staticmethod
+    def _strip_context(
+        text: str,
+        source_text: str,
+        prev_text: str,
+        next_text: str,
+        *,
+        eff_patterns: Sequence[re.Pattern[str]],
+        eff_normalizer: TextNormalizer | None,
+    ) -> tuple[str, str, str, str]:
+        if not (eff_patterns or eff_normalizer is not None):
+            return text, source_text, prev_text, next_text
+        text = strip_ignored_spans(text, eff_patterns, normalizer=eff_normalizer)
+        if source_text:
+            source_text = strip_ignored_spans(
+                source_text, eff_patterns, normalizer=eff_normalizer
+            )
+        if prev_text:
+            prev_text = strip_ignored_spans(prev_text, eff_patterns, normalizer=eff_normalizer)
+        if next_text:
+            next_text = strip_ignored_spans(next_text, eff_patterns, normalizer=eff_normalizer)
+        return text, source_text, prev_text, next_text
 
-        candidates: list[DialogueCandidate] = []
-        seen_spans: set[str] = set()
+    @staticmethod
+    def _iter_dialogue_matches(
+        text: str,
+    ) -> Iterator[tuple[str, str, bool, int, int]]:
+        """Yields ``(span, inline_attribution, is_dash, start, end)`` for each quote occurrence."""
         consumed_quote_delimiters: set[int] = set()
 
         first_open_g = text.find("«")
@@ -202,81 +210,146 @@ class IngestionGate:
                 else:
                     span, inline_attribution = raw_span, ""
 
-                if not span or span in seen_spans:
-                    continue
-                seen_spans.add(span)
+                yield span, inline_attribution, is_dash_pattern, match.start(), match.end()
 
-                units, is_cjk = _tokenize_units(span)
-                unit_count = len(units)
-                effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
-                if not (self.min_words <= unit_count <= effective_max):
-                    if on_rejected is not None:
-                        on_rejected(
-                            span,
-                            f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
-                            {"unit_count": unit_count, "min_words": self.min_words, "max_words": effective_max},
-                        )
-                    continue
+    @staticmethod
+    def _score_distinctiveness(units: Sequence[str], is_cjk: bool) -> tuple[float, float]:
+        """Returns ``(distinctiveness, lexical_diversity)`` for a tokenized span."""
+        unit_count = len(units)
+        unique_units = set(units)
+        root_ttr = len(unique_units) / math.sqrt(unit_count)
+        lexical_diversity = len(unique_units) / unit_count
+        bigrams = set(pairwise(units))
+        bigram_diversity = len(bigrams) / max(1, unit_count - 1)
 
-                unique_units = set(units)
-                root_ttr = len(unique_units) / math.sqrt(unit_count)
-                lexical_diversity = len(unique_units) / unit_count
-                bigrams = set(pairwise(units))
-                bigram_diversity = len(bigrams) / max(1, unit_count - 1)
+        if is_cjk:
+            distinctiveness = min(1.0, (root_ttr / 5.0) * 0.6 + bigram_diversity * 0.4)
+        else:
+            long_words = [w for w in units if len(w) >= 6]
+            long_ratio = len(long_words) / unit_count
+            distinctiveness = min(
+                1.0,
+                (root_ttr / 5.0) * 0.55 + long_ratio * 0.25 + bigram_diversity * 0.20,
+            )
+        return distinctiveness, lexical_diversity
 
-                if is_cjk:
-                    distinctiveness = min(1.0, (root_ttr / 5.0) * 0.6 + bigram_diversity * 0.4)
-                else:
-                    long_words = [w for w in units if len(w) >= 6]
-                    long_ratio = len(long_words) / unit_count
-                    distinctiveness = min(
-                        1.0,
-                        (root_ttr / 5.0) * 0.55 + long_ratio * 0.25 + bigram_diversity * 0.20,
-                    )
+    @staticmethod
+    def _reject(
+        on_rejected: Callable[[str, str, dict[str, Any]], None] | None,
+        span: str,
+        reason: str,
+        payload: dict[str, Any],
+    ) -> None:
+        if on_rejected is not None:
+            on_rejected(span, reason, payload)
 
-                if distinctiveness < self.min_distinctiveness:
-                    if on_rejected is not None:
-                        on_rejected(
-                            span,
-                            f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
-                            {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
-                        )
-                    continue
+    def _resolve_speaker(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        *,
+        inline_attribution: str,
+        is_dash_pattern: bool,
+        prev_text: str,
+        next_text: str,
+        speaker_resolver: Callable[[str, str], tuple[str | None, str | None, str | None]] | None,
+    ) -> tuple[str | None, str | None, str | None]:
+        if speaker_resolver is None:
+            return None, None, None
+        before_win, after_win = self._attribution_windows(
+            text,
+            start,
+            end,
+            prev_text=prev_text,
+            next_text=next_text,
+            is_dash_dialogue=is_dash_pattern,
+        )
+        if inline_attribution:
+            after_win = (
+                f"{inline_attribution} {after_win}".strip()
+                if after_win
+                else inline_attribution
+            )
+        return speaker_resolver(before_win, after_win)
 
-                speaker_id: str | None = None
-                addressee_id: str | None = None
-                speaker_surface: str | None = None
-                if speaker_resolver is not None:
-                    before_win, after_win = self._attribution_windows(
-                        text,
-                        match.start(),
-                        match.end(),
-                        prev_text=prev_text,
-                        next_text=next_text,
-                        is_dash_dialogue=is_dash_pattern,
-                    )
-                    if inline_attribution:
-                        after_win = (
-                            f"{inline_attribution} {after_win}".strip()
-                            if after_win
-                            else inline_attribution
-                        )
-                    speaker_id, addressee_id, speaker_surface = speaker_resolver(
-                        before_win, after_win
-                    )
-                candidates.append(
-                    DialogueCandidate(
-                        candidate_id=str(uuid.uuid4())[:8],
-                        text=span,
-                        source_text=source_text,
-                        word_count=unit_count,
-                        distinctiveness_score=round(distinctiveness, 3),
-                        lexical_diversity=round(lexical_diversity, 3),
-                        speaker_id=speaker_id,
-                        addressee_id=addressee_id,
-                        speaker_surface=speaker_surface,
-                    )
+    def extract_candidates(
+        self,
+        text: str,
+        *,
+        source_text: str = "",
+        prev_text: str = "",
+        next_text: str = "",
+        speaker_resolver: Callable[[str, str], tuple[str | None, str | None, str | None]] | None = None,
+        on_rejected: Callable[[str, str, dict[str, Any]], None] | None = None,
+        ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
+        text_normalizer: TextNormalizer | None = None,
+    ) -> list[DialogueCandidate]:
+        """Extracts quoted dialogue spans and applies Gate 1 (length + distinctiveness pre-filter)."""
+        eff_patterns, eff_normalizer = self._effective_filters(ignore_patterns, text_normalizer)
+        text, source_text, prev_text, next_text = self._strip_context(
+            text,
+            source_text,
+            prev_text,
+            next_text,
+            eff_patterns=eff_patterns,
+            eff_normalizer=eff_normalizer,
+        )
+
+        candidates: list[DialogueCandidate] = []
+        seen_spans: set[str] = set()
+
+        for span, inline_attribution, is_dash_pattern, start, end in self._iter_dialogue_matches(text):
+            if not span or span in seen_spans:
+                continue
+            seen_spans.add(span)
+
+            units, is_cjk = _tokenize_units(span)
+            unit_count = len(units)
+            effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
+            if not (self.min_words <= unit_count <= effective_max):
+                self._reject(
+                    on_rejected,
+                    span,
+                    f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
+                    {"unit_count": unit_count, "min_words": self.min_words, "max_words": effective_max},
                 )
+                continue
+
+            distinctiveness, lexical_diversity = self._score_distinctiveness(units, is_cjk)
+
+            if distinctiveness < self.min_distinctiveness:
+                self._reject(
+                    on_rejected,
+                    span,
+                    f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
+                    {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
+                )
+                continue
+
+            speaker_id, addressee_id, speaker_surface = self._resolve_speaker(
+                text,
+                start,
+                end,
+                inline_attribution=inline_attribution,
+                is_dash_pattern=is_dash_pattern,
+                prev_text=prev_text,
+                next_text=next_text,
+                speaker_resolver=speaker_resolver,
+            )
+            candidates.append(
+                DialogueCandidate(
+                    candidate_id=str(uuid.uuid4())[:8],
+                    text=span,
+                    source_text=source_text,
+                    word_count=unit_count,
+                    distinctiveness_score=round(distinctiveness, 3),
+                    lexical_diversity=round(lexical_diversity, 3),
+                    speaker_id=speaker_id,
+                    addressee_id=addressee_id,
+                    speaker_surface=speaker_surface,
+                )
+            )
 
         return candidates
 
