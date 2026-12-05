@@ -1,63 +1,27 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import Any, Literal
 
-from ..keys import alias_subject_key, edge_subject_key, parse_edge_subject_key
+from ..keys import alias_subject_key, edge_subject_key
 from ..models import (
-    AliasRecord,
     BeliefGap,
-    DirectedEdgeRecord,
-    EntityRecord,
     EpistemicDiffReport,
     EpistemicRepresentation,
     EpistemicScope,
     EpistemicSource,
     EpistemicStatus,
     ResolvedBelief,
-    TargetAwarenessReport,
     TargetType,
-    TruthStatus,
     extract_episode_override_summary,
 )
 from ..store import StorageBackend, WatermarkedGraphRepo
-from ..store.records import WatermarkedRevisionRow
-
-
-def _derive_truth_status(
-    *,
-    target_type: TargetType,
-    believed_value: dict[str, Any] | str,
-    ground_truth_value: dict[str, Any] | str | None,
-    has_payload_override: bool,
-    has_watermarked_rev: bool,
-    source: EpistemicSource,
-    is_deceptive: bool = False,
-) -> TruthStatus:
-    """Deterministically derives truth_status from believed_value vs. ground truth."""
-    if ground_truth_value is None:
-        if has_payload_override:
-            if is_deceptive:
-                return "deceived" if source == "testimony" else "false"
-            if target_type == "episode":
-                return "unknown"
-            return "stale" if has_watermarked_rev else "false"
-        if has_watermarked_rev:
-            return "stale"
-        return "unknown"
-
-    if has_payload_override:
-        if believed_value == ground_truth_value:
-            return "aligned"
-        if is_deceptive:
-            return "deceived" if source == "testimony" else "false"
-        if target_type == "episode":
-            return "aligned"
-        return "stale" if has_watermarked_rev else "false"
-
-    if believed_value != ground_truth_value:
-        return "stale"
-    return "aligned"
+from ._awareness import query_awareness  # noqa: F401  (re-exported for the public resolver API)
+from ._resolver_support import (
+    _classify_gap_kind,
+    _derive_truth_status,
+    _resolve_watermarked_graph_fallback,
+)
 
 
 def resolve_pov(
@@ -76,6 +40,76 @@ def resolve_pov(
         return []
     order = len(clean_chain)
 
+    gt_values, gt_valid_from, disguise_alias_keys = _materialize_ground_truth(
+        store, timeline_id, cutoff_step, include_episodes=include_episodes
+    )
+
+    # Track explicitly suppressed/forgotten targets so epistemic_default='open' respects them
+    all_latest = store.epistemics.get_active_beliefs(
+        timeline_id, cutoff_step, clean_chain, include_inactive=True
+    )
+    inactive_keys: set[tuple[str, str]] = {
+        (b.target_type, b.target_key)
+        for b in all_latest
+        if b.status != "active"
+    }
+
+    # 1. Graph beliefs (entity, edge, alias) with optional backend watermark join,
+    #    falling back to per-watermark graph lookups on backends without it.
+    resolved, seen_targets = _resolve_graph_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        clean_chain,
+        order=order,
+        gt_values=gt_values,
+        include_ground_truth=include_ground_truth,
+    )
+
+    # 2. Episode beliefs
+    ep_resolved, ep_seen_targets = _resolve_episode_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        clean_chain,
+        order=order,
+        gt_values=gt_values,
+        include_ground_truth=include_ground_truth,
+    )
+    resolved.extend(ep_resolved)
+    seen_targets.update(ep_seen_targets)
+
+    # 3. Open-world fallback for untracked entities, edges, and non-disguise aliases
+    if epistemic_default == "open":
+        resolved.extend(
+            _resolve_open_world_beliefs(
+                gt_values,
+                gt_valid_from,
+                disguise_alias_keys=disguise_alias_keys,
+                seen_targets=seen_targets,
+                inactive_keys=inactive_keys,
+                cutoff_step=cutoff_step,
+                order=order,
+                clean_chain=clean_chain,
+                include_ground_truth=include_ground_truth,
+            )
+        )
+
+    resolved.sort(key=lambda b: (b.target_type, b.target_key))
+    return resolved
+
+
+_GroundTruthValues = dict[tuple[TargetType, str], dict[str, Any] | str]
+
+
+def _materialize_ground_truth(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    *,
+    include_episodes: bool,
+) -> tuple[_GroundTruthValues, dict[tuple[TargetType, str], int], set[str]]:
+    """Builds ground-truth values, valid-from steps, and disguise alias keys."""
     gt_entities, gt_aliases, gt_edges = store.graph.get_active_state(
         timeline_id, cutoff_step
     )
@@ -85,7 +119,7 @@ def resolve_pov(
         else []
     )
 
-    gt_values: dict[tuple[TargetType, str], dict[str, Any] | str] = {}
+    gt_values: _GroundTruthValues = {}
     gt_valid_from: dict[tuple[TargetType, str], int] = {}
     disguise_alias_keys: set[str] = set()
 
@@ -122,21 +156,23 @@ def resolve_pov(
         gt_values[key] = ep.summary
         gt_valid_from[key] = ep.step
 
-    # Track explicitly suppressed/forgotten targets so epistemic_default='open' respects them
-    all_latest = store.epistemics.get_active_beliefs(
-        timeline_id, cutoff_step, clean_chain, include_inactive=True
-    )
-    inactive_keys: set[tuple[str, str]] = {
-        (b.target_type, b.target_key)
-        for b in all_latest
-        if b.status != "active"
-    }
+    return gt_values, gt_valid_from, disguise_alias_keys
 
+
+def _resolve_graph_beliefs(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    clean_chain: Sequence[str],
+    *,
+    order: int,
+    gt_values: _GroundTruthValues,
+    include_ground_truth: bool,
+) -> tuple[list[ResolvedBelief], set[tuple[str, str]]]:
+    """Resolves entity/edge/alias beliefs, joining watermarked revisions when available."""
     resolved: list[ResolvedBelief] = []
     seen_targets: set[tuple[str, str]] = set()
 
-    # 1. Graph beliefs (entity, edge, alias) with optional backend watermark join,
-    #    falling back to per-watermark graph lookups on backends without it.
     if isinstance(store.epistemics, WatermarkedGraphRepo):
         wm_rows = store.epistemics.resolve_watermarked_graph(
             timeline_id, cutoff_step, clean_chain
@@ -198,7 +234,23 @@ def resolve_pov(
             )
         )
 
-    # 2. Episode beliefs
+    return resolved, seen_targets
+
+
+def _resolve_episode_beliefs(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    clean_chain: Sequence[str],
+    *,
+    order: int,
+    gt_values: _GroundTruthValues,
+    include_ground_truth: bool,
+) -> tuple[list[ResolvedBelief], set[tuple[str, str]]]:
+    """Resolves episode beliefs, honoring override summaries and deceptive testimony."""
+    resolved: list[ResolvedBelief] = []
+    seen_targets: set[tuple[str, str]] = set()
+
     ep_beliefs = store.epistemics.get_active_beliefs(
         timeline_id, cutoff_step, clean_chain, target_types=("episode",)
     )
@@ -213,6 +265,7 @@ def resolve_pov(
         has_override = believed_payload is not None or override_summary is not None
         is_deceptive_override = b.is_deceptive
 
+        believed_val: dict[str, Any] | str
         if override_summary is not None:
             believed_val = override_summary
         elif believed_payload is not None:
@@ -250,80 +303,53 @@ def resolve_pov(
             )
         )
 
-    # 3. Open-world fallback for untracked entities, edges, and non-disguise aliases
-    if epistemic_default == "open":
-        for (ttype, tkey), gt_val in gt_values.items():
-            if ttype == "episode":
-                continue
-            if (ttype, tkey) in seen_targets or (ttype, tkey) in inactive_keys:
-                continue
-            if ttype == "alias" and tkey in disguise_alias_keys:
-                continue
-            resolved.append(
-                ResolvedBelief(
-                    observer_chain=list(clean_chain),
-                    belief_order=order,
-                    scope="public",
-                    target_type=ttype,
-                    target_key=tkey,
-                    status="active",
-                    source="perception",
-                    representation="implicit",
-                    truth_status="aligned",
-                    as_of_step=cutoff_step,
-                    formed_at_step=gt_valid_from.get((ttype, tkey), 0),
-                    believed_value=dict(gt_val) if isinstance(gt_val, dict) else gt_val,
-                    ground_truth_value=(
-                        (dict(gt_val) if isinstance(gt_val, dict) else gt_val)
-                        if include_ground_truth
-                        else None
-                    ),
-                )
-            )
-
-    resolved.sort(key=lambda b: (b.target_type, b.target_key))
-    return resolved
+    return resolved, seen_targets
 
 
-def _classify_gap_kind(
-    ba: ResolvedBelief | None,
-    bb: ResolvedBelief | None,
+def _resolve_open_world_beliefs(
+    gt_values: _GroundTruthValues,
+    gt_valid_from: dict[tuple[TargetType, str], int],
     *,
-    perspective: Literal["subjective", "omniscient"],
-) -> Literal["missing", "stale", "deceived", "false", "divergent"]:
-    if ba is None or bb is None:
-        return "missing"
+    disguise_alias_keys: set[str],
+    seen_targets: set[tuple[str, str]],
+    inactive_keys: set[tuple[str, str]],
+    cutoff_step: int,
+    order: int,
+    clean_chain: Sequence[str],
+    include_ground_truth: bool,
+) -> list[ResolvedBelief]:
+    """Adds implicit public beliefs for ground-truth targets not explicitly tracked."""
+    resolved: list[ResolvedBelief] = []
+    for (ttype, tkey), gt_val in gt_values.items():
+        if ttype == "episode":
+            continue
+        if (ttype, tkey) in seen_targets or (ttype, tkey) in inactive_keys:
+            continue
+        if ttype == "alias" and tkey in disguise_alias_keys:
+            continue
+        resolved.append(
+            ResolvedBelief(
+                observer_chain=list(clean_chain),
+                belief_order=order,
+                scope="public",
+                target_type=ttype,
+                target_key=tkey,
+                status="active",
+                source="perception",
+                representation="implicit",
+                truth_status="aligned",
+                as_of_step=cutoff_step,
+                formed_at_step=gt_valid_from.get((ttype, tkey), 0),
+                believed_value=dict(gt_val) if isinstance(gt_val, dict) else gt_val,
+                ground_truth_value=(
+                    (dict(gt_val) if isinstance(gt_val, dict) else gt_val)
+                    if include_ground_truth
+                    else None
+                ),
+            )
+        )
 
-    if perspective == "omniscient":
-        statuses = (ba.truth_status, bb.truth_status)
-        if "deceived" in statuses:
-            return "deceived"
-        if "false" in statuses:
-            return "false"
-        if "stale" in statuses:
-            return "stale"
-        return "divergent"
-
-    # Subjective (anti-metagaming): classify strictly from A's 1st-order belief (ba)
-    # vs. A's 2nd-order belief about B (bb), never consulting omniscient ground truth.
-    if bb.as_of_step is None:
-        if bb.source == "testimony":
-            return "deceived"
-        if bb.source == "inference":
-            return "false"
-    if (
-        bb.as_of_step is not None
-        and ba.as_of_step is not None
-        and bb.as_of_step < ba.as_of_step
-    ):
-        return "stale"
-    if bb.formed_at_step < ba.formed_at_step and bb.source in ("perception", "memory"):
-        return "stale"
-    if bb.source == "testimony":
-        return "deceived"
-    if bb.source == "inference":
-        return "false"
-    return "divergent"
+    return resolved
 
 
 def epistemic_diff(
@@ -365,26 +391,55 @@ def epistemic_diff(
 
     allowed_types: set[TargetType] | None = set(target_types) if target_types is not None else None
 
-    map_a: dict[tuple[TargetType, str], ResolvedBelief] = {}
-    for b in beliefs_a_list:
-        if allowed_types is None or b.target_type in allowed_types:
-            map_a[(b.target_type, b.target_key)] = b
+    map_a = _beliefs_by_target(beliefs_a_list, allowed_types)
+    map_b = _beliefs_by_target(beliefs_b_list, allowed_types)
 
-    map_b: dict[tuple[TargetType, str], ResolvedBelief] = {}
-    for b in beliefs_b_list:
-        if allowed_types is None or b.target_type in allowed_types:
-            map_b[(b.target_type, b.target_key)] = b
+    gaps = _build_belief_gaps(
+        map_a,
+        map_b,
+        perspective=perspective,
+        include_ground_truth=include_gt,
+    )
 
-    all_keys = sorted(set(map_a.keys()) | set(map_b.keys()))
+    return EpistemicDiffReport(
+        timeline_id=timeline_id,
+        step=cutoff_step,
+        observer_a=observer_a,
+        observer_b=observer_b,
+        perspective=perspective,
+        gaps=gaps,
+    )
+
+
+def _beliefs_by_target(
+    beliefs: Sequence[ResolvedBelief],
+    allowed_types: set[TargetType] | None,
+) -> dict[tuple[TargetType, str], ResolvedBelief]:
+    """Indexes beliefs by (target_type, target_key), optionally filtering target types."""
+    indexed: dict[tuple[TargetType, str], ResolvedBelief] = {}
+    for b in beliefs:
+        if allowed_types is None or b.target_type in allowed_types:
+            indexed[(b.target_type, b.target_key)] = b
+    return indexed
+
+
+def _build_belief_gaps(
+    map_a: dict[tuple[TargetType, str], ResolvedBelief],
+    map_b: dict[tuple[TargetType, str], ResolvedBelief],
+    *,
+    perspective: Literal["subjective", "omniscient"],
+    include_ground_truth: bool,
+) -> list[BeliefGap]:
+    """Builds per-target gaps for beliefs that differ or are missing on one side."""
     gaps: list[BeliefGap] = []
-    for ttype, tkey in all_keys:
+    for ttype, tkey in sorted(set(map_a.keys()) | set(map_b.keys())):
         ba = map_a.get((ttype, tkey))
         bb = map_b.get((ttype, tkey))
         if ba is not None and bb is not None and ba.believed_value == bb.believed_value:
             continue
         gap_kind = _classify_gap_kind(ba, bb, perspective=perspective)
         gt_val: dict[str, Any] | str | None = None
-        if include_gt:
+        if include_ground_truth:
             if ba is not None and ba.ground_truth_value is not None:
                 gt_val = ba.ground_truth_value
             elif bb is not None and bb.ground_truth_value is not None:
@@ -399,131 +454,7 @@ def epistemic_diff(
                 ground_truth_value=gt_val,
             )
         )
-
-    return EpistemicDiffReport(
-        timeline_id=timeline_id,
-        step=cutoff_step,
-        observer_a=observer_a,
-        observer_b=observer_b,
-        perspective=perspective,
-        gaps=gaps,
-    )
-
-
-def query_awareness(
-    store: StorageBackend,
-    timeline_id: str,
-    cutoff_step: int,
-    target_type: TargetType,
-    target_key: str,
-    *,
-    candidate_observers: Sequence[str] | None = None,
-    agent_kinds: Collection[str] = ("character", "agent"),
-    epistemic_default: Literal["closed", "open"] = "open",
-    sources: Collection[EpistemicSource] | None = None,
-) -> TargetAwarenessReport:
-    """Inverse epistemic query: resolves who is directly/indirectly aware, deceived, forgotten, suppressed, or ignorant of a target.
-
-    Consistent with ``resolve_pov``:
-    - ``target_type="episode"`` is always closed-world (unless explicitly marked ``scope="public"``).
-    - ``target_type`` in ``("entity", "edge", "alias")`` honors ``epistemic_default="open"`` for
-      active ground-truth targets (excluding ``kind="disguise"`` aliases).
-    - When ``sources`` is provided, ``direct_aware``, ``indirect_aware``, and ``aware_by_source``
-      are filtered to those epistemic sources without misclassifying filtered-out aware observers
-      as ``ignorant``.
-    """
-    raw = store.epistemics.get_target_observers(timeline_id, cutoff_step, target_type, target_key)
-    is_public = raw.is_public
-    public_source: EpistemicSource = raw.public_source or "perception"
-    deceived: set[str] = set(raw.deceived_observers)
-    forgotten: set[str] = set(raw.forgotten_observers)
-    suppressed: set[str] = set(raw.suppressed_observers)
-    has_divergent = raw.has_divergent_belief
-
-    resolved_sources: dict[str, EpistemicSource] = {
-        eid: src
-        for eid, src in raw.observer_sources.items()
-        if eid not in deceived
-    }
-
-    need_graph = candidate_observers is None or (
-        epistemic_default == "open" and target_type != "episode"
-    )
-    gt_entities: list[EntityRecord] = []
-    gt_aliases: list[AliasRecord] = []
-    gt_edges: list[DirectedEdgeRecord] = []
-    if need_graph:
-        gt_entities, gt_aliases, gt_edges = store.graph.get_active_state(
-            timeline_id, cutoff_step
-        )
-
-    if candidate_observers is not None:
-        candidates = {
-            c.strip() for c in candidate_observers if isinstance(c, str) and c.strip()
-        }
-    else:
-        kind_set = set(agent_kinds)
-        candidates = {e.entity_id for e in gt_entities if e.kind in kind_set}
-
-    open_world_visible = False
-    if epistemic_default == "open" and target_type != "episode":
-        if target_type == "entity":
-            open_world_visible = any(e.entity_id == target_key for e in gt_entities)
-        elif target_type == "edge":
-            open_world_visible = any(
-                edge_subject_key(e.source_id, e.target_id, e.relation_type)
-                == target_key
-                for e in gt_edges
-            )
-        elif target_type == "alias":
-            open_world_visible = any(
-                alias_subject_key(a.entity_id, a.alias) == target_key
-                and a.kind != "disguise"
-                for a in gt_aliases
-            )
-
-    excluded = deceived | forgotten | suppressed
-    if is_public:
-        for eid in candidates - excluded:
-            if eid not in resolved_sources:
-                resolved_sources[eid] = public_source
-    elif open_world_visible:
-        for eid in candidates - excluded:
-            if eid not in resolved_sources:
-                resolved_sources[eid] = "perception"
-
-    ignorant_set = candidates - set(resolved_sources) - excluded
-
-    source_filter = set(sources) if sources is not None else None
-    aware_by_source: dict[EpistemicSource, list[str]] = {}
-    direct_aware: list[str] = []
-    indirect_aware: list[str] = []
-
-    for eid in sorted(resolved_sources):
-        src = resolved_sources[eid]
-        if source_filter is not None and src not in source_filter:
-            continue
-        aware_by_source.setdefault(src, []).append(eid)
-        if src == "perception":
-            direct_aware.append(eid)
-        else:
-            indirect_aware.append(eid)
-
-    return TargetAwarenessReport(
-        timeline_id=timeline_id,
-        step=cutoff_step,
-        target_type=target_type,
-        target_key=target_key,
-        is_public=is_public,
-        direct_aware=direct_aware,
-        indirect_aware=indirect_aware,
-        aware_by_source=aware_by_source,
-        deceived=sorted(deceived),
-        forgotten=sorted(forgotten),
-        suppressed=sorted(suppressed),
-        ignorant=sorted(ignorant_set),
-        has_divergent_belief=has_divergent,
-    )
+    return gaps
 
 
 def _is_subset_aligned_dict(
@@ -589,105 +520,3 @@ def collect_omniscient_beliefs(
         )
     )
     return collected
-
-def _resolve_watermarked_graph_fallback(
-    store: StorageBackend,
-    timeline_id: str,
-    cutoff_step: int | None,
-    observer_chain: Sequence[str],
-    *,
-    target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
-) -> list[WatermarkedRevisionRow]:
-    """Pure-API fallback for backends without :class:`WatermarkedGraphRepo`.
-
-    Uses only ``get_active_beliefs`` plus per-watermark ``GraphRepo`` lookups, so a
-    non-SQL backend never has to implement a cross-table join optimization.
-    """
-    beliefs = store.epistemics.get_active_beliefs(
-        timeline_id,
-        cutoff_step,
-        observer_chain,
-        target_types=target_types,
-    )
-    rows: list[WatermarkedRevisionRow] = []
-    for belief in beliefs:
-        if belief.as_of_step is not None:
-            watermark: int | None = belief.as_of_step
-        elif belief.believed_payload is None:
-            watermark = belief.step
-        else:
-            watermark = None
-
-        rev_state: dict[str, Any] | None = None
-        rev_step: int | None = None
-        relation_type: str | None = None
-        source_id: str | None = None
-        target_id: str | None = None
-        is_tombstone = False
-
-        if watermark is not None:
-            if belief.target_type == "entity":
-                entity = store.graph.get_entity(
-                    timeline_id, belief.target_key, cutoff_step=watermark
-                )
-                if entity is not None:
-                    rev_state = dict(entity.state)
-                    rev_step = entity.valid_from_step
-                    source_id = entity.entity_id
-            elif belief.target_type == "edge":
-                parsed = parse_edge_subject_key(belief.target_key)
-                if parsed is not None:
-                    edge = store.graph.get_edge(
-                        timeline_id,
-                        parsed.source_id,
-                        parsed.target_id,
-                        relation_type=parsed.relation_type,
-                        cutoff_step=watermark,
-                    )
-                    if edge is not None:
-                        rev_state = dict(edge.state)
-                        rev_step = edge.valid_from_step
-                        relation_type = edge.relation_type
-                        source_id = edge.source_id
-                        target_id = edge.target_id
-            elif belief.target_type == "alias":
-                for alias in store.graph.get_all_aliases(timeline_id, watermark):
-                    if alias_subject_key(alias.entity_id, alias.alias) != belief.target_key:
-                        continue
-                    rev_state = {
-                        "alias": alias.alias,
-                        "entity_id": alias.entity_id,
-                        "kind": alias.kind,
-                    }
-                    if alias.persona_name is not None:
-                        rev_state["persona_name"] = alias.persona_name
-                    rev_step = alias.valid_from_step
-                    source_id = alias.entity_id
-                    break
-
-        rows.append(
-            WatermarkedRevisionRow(
-                id=belief.id,
-                timeline_id=belief.timeline_id,
-                formed_at_step=belief.step,
-                scope=belief.scope,
-                observer_chain=list(belief.observer_chain),
-                belief_order=belief.belief_order,
-                target_type=belief.target_type,
-                target_key=belief.target_key,
-                status=belief.status,
-                source=belief.source,
-                representation=belief.representation,
-                as_of_step=belief.as_of_step,
-                believed_payload=belief.believed_payload,
-                is_deceptive=belief.is_deceptive,
-                metadata=dict(belief.metadata),
-                rev_step=rev_step,
-                relation_type=relation_type,
-                source_id=source_id,
-                target_id=target_id,
-                is_tombstone=is_tombstone,
-                rev_state=rev_state,
-            )
-        )
-    return rows
