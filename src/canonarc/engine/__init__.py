@@ -1,33 +1,53 @@
 from __future__ import annotations
 
-from ..extractors import DeltaExtractor
+from ..policy import FuzzyEntityGuardConfig
 from ..resolver import (
     DefaultLexicalResolver,
-    FuzzyEntityGuardConfig,
     MentionResolver,
     find_fuzzy_entity_match,
 )
-from .core import CanonArcEngine
-from .session import TimelineSession
-from .traces import (
-    DraftAuditTrace,
-    KnownEntityScope,
-    StepTransactionTrace,
-    compute_step_hash,
+from .config import (
+    ConsolidationConfig,
+    POVSpec,
+    RetrievalQuery,
+    StepCoordinates,
+    WorldPolicy,
 )
+from .embeddings import EmbeddingManager
+from .resume import compute_step_hash
+from .runtime import TextProcessor
+from .services.checkpoints import CheckpointService
+from .services.entities import EntityService
+from .services.episodes import EpisodeService
+from .services.epistemics import EpistemicService
+from .services.voice import VoiceHarvestResult, VoiceService
+from .snapshot import TimelineSnapshot
+from .timeline import Timeline
 from .transaction import StepTransaction
+from .world import World, WorldPlugins
 
 __all__ = [
-    "CanonArcEngine",
+    "CheckpointService",
+    "ConsolidationConfig",
     "DefaultLexicalResolver",
-    "DeltaExtractor",
-    "DraftAuditTrace",
+    "EmbeddingManager",
+    "EntityService",
+    "EpisodeService",
+    "EpistemicService",
     "FuzzyEntityGuardConfig",
-    "KnownEntityScope",
     "MentionResolver",
+    "POVSpec",
+    "RetrievalQuery",
+    "StepCoordinates",
     "StepTransaction",
-    "StepTransactionTrace",
-    "TimelineSession",
+    "TextProcessor",
+    "Timeline",
+    "TimelineSnapshot",
+    "VoiceHarvestResult",
+    "VoiceService",
+    "World",
+    "WorldPlugins",
+    "WorldPolicy",
     "compute_step_hash",
     "find_fuzzy_entity_match",
 ]
