@@ -4,6 +4,8 @@ Standard RAG and GraphRAG frameworks operate as an **omniscient narrator**: if a
 
 `canonarc` solves this with a **unified epistemic layer** (`epistemic_states` + `epistemic_group_members`) that models **who knows what, how they know it, higher-order beliefs (Order 1, 2, 3+), common knowledge, stale beliefs, deception, and disguise piercing** across Tiers 1–6.
 
+The examples below use the current layered API: an immutable **`World`** composition root, an immutable **`Timeline`** handle bound to one timeline, and per-domain services (`tl.entities`, `tl.epistemics`, `tl.episodes`, `tl.voice`, `tl.checkpoints`). There is no engine facade; every write goes through `tl.commit_step(...)`, and a handle obtained from `world.timeline("main")` is never mutated in place.
+
 ---
 
 ## 1. Unified Epistemic Model (`EpistemicUpdate` & `ResolvedBelief`)
@@ -14,9 +16,11 @@ All epistemic beliefs — whether about an `entity`, `edge`, `alias`, or `episod
 
 | Scope | Meaning | Storage & Resolution |
 | :--- | :--- | :--- |
-| `"chain"` | Private or asymmetric belief for an exact `observer_chain` (e.g., `["char_bob"]` at Order 1, `["char_bob", "char_alice"]` at Order 2, or `["char_bob", "char_alice", "char_bob"]` at Order 3). | Stored with canonical `observer_chain` (`"char_bob>char_alice"`) and `belief_order = len(chain)`. Matches only that exact chain. |
-| `"group"` | **Common Knowledge** ($C_G(\varphi)$) shared among `group_members`. | Stored in $O(N)$ rows in `epistemic_group_members` instead of $O(N^k)$. Automatically matches **any** arbitrary-depth `observer_chain` where `set(observer_chain) ⊆ group_members`. |
+| `"chain"` | Private or asymmetric belief for an exact `observer_chain` (e.g., `["char_bob"]` at Order 1, `["char_bob", "char_alice"]` at Order 2, or `["char_bob", "char_alice", "char_bob"]` at Order 3). | Stored with a canonical `observer_chain` (`"char_bob>char_alice"`) and `belief_order = len(chain)`. Matches only that exact chain. |
+| `"group"` | **Common Knowledge** ($C_G(\varphi)$) shared among `group_members`. | Stored as one `epistemic_states` row plus $O(N)$ rows in `epistemic_group_members` instead of $O(N^k)$. Automatically matches **any** arbitrary-depth `observer_chain` where `set(observer_chain) ⊆ group_members`. |
 | `"public"` | Universal common knowledge. | Single row matching any `observer_chain`. |
+
+A `ResolvedBelief` always reports `belief_order = len(observer_chain)` for the chain that was queried, even when the underlying row is a group/public belief (whose stored `belief_order` is `0`).
 
 ### Orthogonal Metadata & Deterministic `truth_status`
 
@@ -24,18 +28,18 @@ Every `EpistemicUpdate` records orthogonal epistemic attributes:
 - **`status`**: `"active"` | `"forgotten"` | `"suppressed"` (later `"forgotten"` / `"suppressed"` rows retract prior beliefs for that chain without affecting other observers or higher-order beliefs about what others think they remember).
 - **`source`**: `"perception"` | `"testimony"` | `"inference"` | `"memory"` | `"imagination"` | `"narration"`.
 - **`representation`**: `"explicit"` | `"implicit"`.
-- **`as_of_step`**: Temporal watermark referencing `graph_revisions` history — enables **zero-duplication stale beliefs** when ground truth mutates later while an observer is absent.
+- **`as_of_step`**: Temporal watermark into `graph_revisions` history for `entity`/`edge`/`alias` targets — enables **zero-duplication stale beliefs** when ground truth mutates later while an observer is absent.
 - **`believed_payload` & `is_deceptive`**: Optional JSON override for deception (`is_deceptive=True` with `source="testimony"`), false inference (`source="inference"`), or truthful partial/relayed testimony summaries (`believed_payload={"summary": "..."}` with default `is_deceptive=False`). For overridden episodes (`target_type="episode"` with `believed_payload={"summary": "..."}`, or `metadata={"relayed_summary": "..."}`), `canonarc` embeds the override summary into `believed_embedding` at write time for **0% ground-truth vector leakage**.
 
-When resolved via `engine.resolve_pov(observer_chain, at_step=...) -> list[ResolvedBelief]`, `truth_status` is derived deterministically against ground truth:
+When resolved via `tl.epistemics.resolve_pov(observer_chain, at_step=...) -> list[ResolvedBelief]`, `truth_status` is derived deterministically against ground truth:
 
 | `truth_status` | Condition |
 | :--- | :--- |
-| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive episode summary override (`is_deceptive=False` / `metadata["relayed_summary"]`) against an existing ground-truth episode |
-| `"stale"` | Watermarked revision at `as_of_step` (with no payload override, or a non-deceptive graph override) diverges from current ground truth |
-| `"deceived"` | `is_deceptive=True` override diverges from ground truth and `source == "testimony"` |
-| `"false"` | Diverging override with `source != "testimony"` (e.g. `source == "inference"`), or a non-deceptive, non-watermarked graph override diverging from ground truth |
-| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists (or non-deceptive episode override with no ground-truth episode) |
+| `"aligned"` | `believed_value == ground_truth_value`, or a non-deceptive episode payload override (`is_deceptive=False`, including `metadata["relayed_summary"]`) against an existing ground-truth episode |
+| `"stale"` | No payload override and the believed value diverges from current ground truth (or a watermarked revision exists when there is no current ground truth); or a non-deceptive, watermarked graph override that diverges |
+| `"deceived"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) and `source == "testimony"` |
+| `"false"` | `is_deceptive=True` override that does not match an existing ground-truth value (or has no ground truth) with `source != "testimony"` (e.g. `source == "inference"`), or a non-deceptive, non-watermarked graph override diverging from ground truth |
+| `"unknown"` | Neither a ground-truth value nor a watermarked revision exists and there is no payload override, or a non-deceptive episode override with no ground-truth episode |
 
 ---
 
@@ -43,19 +47,24 @@ When resolved via `engine.resolve_pov(observer_chain, at_step=...) -> list[Resol
 
 ```python
 from canonarc import (
-    CanonArcEngine,
-    EntityDelta,
-    EntityRecord,
     EpistemicUpdate,
+    POVSpec,
+    RetrievalQuery,
     StepDelta,
+    World,
+    WorldPolicy,
 )
+from canonarc.models import EntityDelta, EntityInput
 
-# Pass epistemic_default="closed" for strict partial observability (default is "open")
-engine = CanonArcEngine(":memory:", epistemic_default="closed")
-engine.register_entity(EntityRecord(entity_id="char_sally", canonical_name="Sally"), step=0)
-engine.register_entity(EntityRecord(entity_id="char_anne", canonical_name="Anne"), step=0)
-engine.register_entity(
-    EntityRecord(
+# Pass policy=WorldPolicy(epistemic_default="closed") for strict partial
+# observability (the WorldPolicy default is "open").
+world = World(":memory:", policy=WorldPolicy(epistemic_default="closed"))
+tl = world.timeline("main")
+
+tl.entities.register(EntityInput(entity_id="char_sally", canonical_name="Sally"), step=0)
+tl.entities.register(EntityInput(entity_id="char_anne", canonical_name="Anne"), step=0)
+tl.entities.register(
+    EntityInput(
         entity_id="item_marble",
         kind="artifact",
         canonical_name="Marble",
@@ -65,7 +74,7 @@ engine.register_entity(
 )
 
 # Step 1: Sally and Anne co-witness the marble in the basket (1 common-knowledge row)
-engine.record_common_knowledge(
+tl.epistemics.record_common_knowledge(
     step=1,
     group_members=["char_sally", "char_anne"],
     target_type="entity",
@@ -73,10 +82,10 @@ engine.record_common_knowledge(
     as_of_step=1,
 )
 
-# Step 2: Sally leaves; Anne secretly moves the marble to the box
-engine.apply_delta(
+# Step 2: Sally does not observe; Anne secretly moves the marble to the box
+tl.commit_step(
     2,
-    StepDelta(
+    delta=StepDelta(
         entities=[EntityDelta(entity_id="item_marble", state={"location": "box"})],
         epistemic_updates=[
             EpistemicUpdate(
@@ -88,29 +97,34 @@ engine.apply_delta(
             )
         ],
     ),
+    record_checkpoint=False,
 )
 
 # Order 1: Anne is aligned ("box"); Sally is stale ("basket")
-anne = {b.target_key: b for b in engine.resolve_pov(["char_anne"], at_step=2)}
-sally = {b.target_key: b for b in engine.resolve_pov(["char_sally"], at_step=2)}
+anne = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_anne"], at_step=2)}
+sally = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_sally"], at_step=2)}
 assert anne["item_marble"].believed_value == {"location": "box"}
 assert anne["item_marble"].truth_status == "aligned"
 assert sally["item_marble"].believed_value == {"location": "basket"}
 assert sally["item_marble"].truth_status == "stale"
 
 # Order 2 & Order 3: Anne believes Sally believes (and believes Anne believes) "basket"
-order2 = {b.target_key: b for b in engine.resolve_pov(["char_anne", "char_sally"], at_step=2)}
-order3 = {b.target_key: b for b in engine.resolve_pov(["char_anne", "char_sally", "char_anne"], at_step=2)}
+order2 = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_anne", "char_sally"], at_step=2)}
+order3 = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_anne", "char_sally", "char_anne"], at_step=2)}
 assert order2["item_marble"].believed_value == {"location": "basket"}
 assert order3["item_marble"].believed_value == {"location": "basket"}
 
-# Project directly into StepContext via pov_chain
-ctx = engine.retrieve_context(
-    step=3,
-    mentions=["Marble"],
-    pov_chain=["char_anne", "char_sally"],
-    epistemic_default="closed",
+# Project a higher-order POV directly into StepContext via POVSpec.nested(...)
+ctx = tl.retrieve_context(
+    3,
+    RetrievalQuery(
+        text="Marble",
+        mentions=("Marble",),
+        pov=POVSpec.nested("char_anne", "char_sally", epistemic_default="closed"),
+        top_k_episodes=5,
+    ),
 )
+assert ctx.is_pov and ctx.view.pov_mode == "all"
 assert ctx.entities[0].state == {"location": "basket"}
 ```
 
@@ -118,21 +132,23 @@ assert ctx.entities[0].state == {"location": "basket"}
 
 ## 3. Episodic Witnessing, Deception & Selective Forgetting
 
-Direct `participants` and `witnesses` on an `EpisodeRecord` are automatically compiled into a single `scope="group"` common-knowledge row (when `len >= 2`) or `scope="chain"` row (when `len == 1`).
+Under the default `ExplicitWitnessPolicy`, direct `participants` and `witnesses` on an episode are automatically compiled into a single `scope="group"` common-knowledge row (when the unique witness set has `len >= 2`) or a `scope="chain"` row (when it has `len == 1`).
 
 ```python
-from canonarc import CanonArcEngine, EntityRecord, EpisodeRecord, StepDelta
+from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityInput
 
-engine = CanonArcEngine(":memory:")
+world = World(":memory:")
+tl = world.timeline("main")
 for cid, name in [("char_arthur", "Arthur"), ("char_merlin", "Merlin"), ("char_mordred", "Mordred")]:
-    engine.register_entity(EntityRecord(entity_id=cid, canonical_name=name), step=0)
+    tl.entities.register(EntityInput(entity_id=cid, canonical_name=name), step=0)
 
 # Step 10: Secret council meeting witnessed only by Arthur and Merlin
-engine.commit_step(
+tl.commit_step(
     step=10,
     delta=StepDelta(
         episodes=[
-            EpisodeRecord(
+            EpisodeInput(
                 episode_id="ep_dragon_egg",
                 predicate="secret_vault",
                 summary="Merlin sealed the dragon egg inside the beneath-altar vault.",
@@ -142,10 +158,11 @@ engine.commit_step(
             )
         ]
     ),
+    record_checkpoint=False,
 )
 
 # Step 20: Mordred is deceived with a cover story (believed_embedding computed at write time)
-engine.record_belief(
+tl.epistemics.record_belief(
     step=20,
     observer_chain=["char_mordred"],
     target_type="episode",
@@ -156,27 +173,32 @@ engine.record_belief(
 )
 
 # Mordred's POV at Step 25 recalls the cover story, never the vault!
-ctx_mordred = engine.retrieve_context(
-    step=25,
-    text="Mordred wondered about the northern furnace.",
-    mentions=["Mordred"],
-    pov_entity_ids=["char_mordred"],
+ctx_mordred = tl.retrieve_context(
+    25,
+    RetrievalQuery(
+        text="Mordred wondered about the northern furnace.",
+        mentions=("Mordred",),
+        pov=POVSpec.single("char_mordred"),
+    ),
 )
 assert ctx_mordred.episodes[0].summary == "Merlin destroyed the dragon egg in the northern furnace."
+assert ctx_mordred.view.episode_provenance["ep_dragon_egg"].is_deceived is True
 
 # Step 30: Mordred's memory of the event is magically suppressed
-engine.record_belief(
+tl.epistemics.record_belief(
     step=30,
     observer_chain=["char_mordred"],
     target_type="episode",
     target_key="ep_dragon_egg",
     status="suppressed",
 )
-ctx_after_wipe = engine.retrieve_context(
-    step=35,
-    text="Mordred thought about the dragon egg.",
-    mentions=["Mordred"],
-    pov_entity_ids=["char_mordred"],
+ctx_after_wipe = tl.retrieve_context(
+    35,
+    RetrievalQuery(
+        text="Mordred thought about the dragon egg.",
+        mentions=("Mordred",),
+        pov=POVSpec.single("char_mordred"),
+    ),
 )
 assert ctx_after_wipe.episodes == []
 ```
@@ -185,20 +207,28 @@ assert ctx_after_wipe.episodes == []
 
 ## 4. Disguises & Persona Masking (`target_type="alias"`)
 
-In espionage, mystery, and RPG narratives, a character can operate under a disguise (`AliasRecord(kind="disguise", persona_name=...)`). Disguise piercing is controlled by `target_type="alias"` beliefs in `epistemic_states` (keyed by `CausalStore.alias_subject_key(entity_id, alias)`):
+In espionage, mystery, and RPG narratives, a character can operate under a disguise (`AliasRecord(kind="disguise", persona_name=...)`). Disguise piercing is controlled by `target_type="alias"` beliefs in `epistemic_states` (keyed by `canonarc.keys.alias_subject_key(entity_id, alias)`):
 
 - **Fooled Observers (no active piercing belief):**
   - The entity is masked to `entity_id="masked:<true_id>"` and `canonical_name=persona_name` (e.g., `"The Old Beggar"`).
   - All `base_attributes`, `private_state`, and hidden `stance` edges belonging to the true identity are stripped.
   - Only outward `facade` edges are used for voice exemplar selection.
-- **Pierced Observers (active `target_type="alias"` belief without a deceptive override):**
+- **Pierced Observers (active `target_type="alias"` belief whose resolved `truth_status` is neither `"deceived"` nor `"false"`, and which is not itself a masked override):**
   - The mention resolves to the true `entity_id` (`"char_odysseus"`), with `entity.disguised_as = "The Old Beggar"`.
 
 ```python
-from canonarc import AliasRecord, CausalStore, EntityDelta, StepDelta
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.keys import alias_subject_key
+from canonarc.models import AliasRecord, EntityDelta, EntityInput
+
+# World defaults to epistemic_default="open": untracked entities fall back to ground truth.
+world = World(":memory:")
+tl = world.timeline("main")
+for cid, name in [("char_odysseus", "Odysseus"), ("char_eurycleia", "Eurycleia"), ("char_telemachus", "Telemachus")]:
+    tl.entities.register(EntityInput(entity_id=cid, canonical_name=name), step=0)
 
 # Step 10: Odysseus adopts a beggar disguise
-engine.commit_step(
+tl.commit_step(
     step=10,
     delta=StepDelta(
         entities=[
@@ -215,84 +245,129 @@ engine.commit_step(
             )
         ]
     ),
+    record_checkpoint=False,
 )
 
 # Only Odysseus and Eurycleia pierce the disguise
-alias_key = CausalStore.alias_subject_key("char_odysseus", "the old beggar")
-engine.record_common_knowledge(
+alias_key = alias_subject_key("char_odysseus", "the old beggar")
+tl.epistemics.record_common_knowledge(
     step=10,
     group_members=["char_odysseus", "char_eurycleia"],
     target_type="alias",
     target_key=alias_key,
 )
 
+# Telemachus is fooled: a synthetic masked entity, no true identity state
+ctx_fooled = tl.retrieve_context(
+    20,
+    RetrievalQuery(
+        text="The old beggar waited by the gate.",
+        mentions=("the old beggar",),
+        pov=POVSpec.single("char_telemachus"),
+    ),
+)
+assert ctx_fooled.entities[0].entity_id == "masked:char_odysseus"
+assert ctx_fooled.entities[0].canonical_name == "The Old Beggar"
+
+# Odysseus pierces it: the true entity is exposed and annotated with the persona
+ctx_pierced = tl.retrieve_context(
+    20,
+    RetrievalQuery(
+        text="The old beggar waited by the gate.",
+        mentions=("the old beggar",),
+        pov=POVSpec.single("char_odysseus"),
+    ),
+)
+assert ctx_pierced.entities[0].entity_id == "char_odysseus"
+assert ctx_pierced.entities[0].disguised_as == "The Old Beggar"
+
 # Later at Step 40, Telemachus pierces the disguise too
-engine.record_belief(
+tl.epistemics.record_belief(
     step=40,
     observer_chain=["char_telemachus"],
     target_type="alias",
     target_key=alias_key,
 )
+ctx_later = tl.retrieve_context(
+    45,
+    RetrievalQuery(
+        text="The old beggar waited by the gate.",
+        mentions=("the old beggar",),
+        pov=POVSpec.single("char_telemachus"),
+    ),
+)
+assert ctx_later.entities[0].entity_id == "char_odysseus"
 ```
+
+> Under `epistemic_default="closed"`, piercing the alias reveals the true identity but the entity itself must also be tracked by an `entity` belief; otherwise the closed-world filter still hides it.
 
 ---
 
 ## 5. Private State, Provenance Redaction, `facade` Edges & Open vs. Closed Defaults
 
-When `pov_chain` or `pov_entity_ids` is active, `retrieve_context()` enforces four boundaries across Tiers 1–6:
+When a POV (`POVSpec`/`POVView`) is active, `retrieve_context()` enforces four boundaries across Tiers 1–6:
 
 1. **`epistemic_default="open"` vs. `"closed"`:**
-   - `"open"` *(default on `CanonArcEngine`)*: Untracked entities, edges, and non-disguise aliases fall back to ground truth (episodes and disguises are **never** auto-exposed).
-   - `"closed"`: Strict partial observability — only entities, edges, aliases, and episodes explicitly tracked in `epistemic_states` are visible.
+   - `"open"` *(default on `WorldPolicy`)*: Untracked entities, edges, and non-disguise aliases fall back to ground truth (episodes and disguises are **never** auto-exposed).
+   - `"closed"`: Strict partial observability — only entities, edges, and episodes explicitly tracked in `epistemic_states` are visible. Disguise aliases stay masked unless pierced by an active alias belief; non-disguise aliases still resolve lexically, but the entity they point at remains subject to closed-world entity visibility.
+   - A `POVSpec` can override the world policy for one query via `epistemic_default=...`; otherwise `ResolvedPOV.from_spec(...)` inherits `WorldPolicy.epistemic_default`.
 2. **`private_state` Isolation:**
    - `EntityRecord.private_state` is preserved **only** for a 1st-order self-observer (`len(observer_chain) == 1` and `entity_id == observer_chain[0]`, excluding multi-POV `"all"` intersection). For all other observers and higher-order chains, `private_state` is emptied (`{}`).
 3. **Causal Provenance Redaction (`caused_by_episode_id` & `reason`):**
-   - If Arthur's mood is `"tense"` because of `caused_by_episode_id="ep_secret_poisoning"`, an observer who does **not** hold an active, truthful belief about `"ep_secret_poisoning"` sees `mood: tense`, while `caused_by_episode_id` and `reason` are redacted to `None`.
-4. **Outward `facade` vs. Private `stance` Edges:**
-   - If the source of an edge is not a 1st-order self-observer and a `facade` edge exists for `(source_id, target_id)`, the hidden `stance` edge is concealed so the observer only perceives the outward `[facade]` relationship.
+   - If Arthur's mood is `"tense"` because of `caused_by_episode_id="ep_secret_poisoning"`, an observer who does **not** hold an active, truthful belief about `"ep_secret_poisoning"` sees `mood: tense`, while `caused_by_episode_id` and `reason` are redacted to `None`. The same rule applies to edges.
+4. **Outward `facade` vs. Private Layer Edges:**
+   - If the source of an edge is not a 1st-order self-observer and a `facade` edge exists for `(source_id, target_id)`, any non-facade edge whose `relation_type` is in `GraphPolicy.edge_layer_order` (default `("stance", "facade")`) is concealed so the observer only perceives the outward `[facade]` relationship.
 
 ---
 
-## 6. Multi-POV Projection Modes (`pov_mode="any"` vs. `"all"`), Gap Markers & Common-Knowledge Metadata
+## 6. Multi-POV Projection Modes (`mode="any"` vs. `"all"`), Gap Markers & Common-Knowledge Metadata
 
-- **Single Higher-Order Chain (`pov_chain=["char_bob", "char_alice"]`):**
-  - Projects the world state through what `char_bob` believes `char_alice` knows (arbitrary depth).
-- **Multiple 1st-Order Observers (`pov_entity_ids=["char_arthur", "char_lancelot"]`):**
-  - **`pov_mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it. Direct witnessing (`source="perception"`) dominates secondhand testimony when combining observers.
-  - **`pov_mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value). If one observer directly witnessed an episode while another only received a truthful relayed recap, conservative common ground projects only the relayed summary (never leaking unwitnessed details).
-- **POV, Co-Witness & Direct vs. Secondhand Provenance Metadata on `StepContext`:**
-  - `retrieve_context()` preserves `pov_chain`, `pov_entity_ids`, and `pov_mode` on the returned `StepContext`, resolves canonical names for POV entities in `entity_names` (even if off-screen), populates `common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs, and populates `episode_provenance: dict[str, EpisodeEpistemicMeta]` recording `source`, `formed_at_step`, `is_direct_witness`, `is_relayed_summary`, `is_deceived`, `is_common_knowledge`, and optional `informed_by`.
-  - For testimony-only episodes (`is_direct_witness=False`), `DefaultEpisodeRanker` suppresses `location_bonus`, clears `location_id`, anchors recency decay to `formed_at_step`, and scores against `believed_embedding` when a relayed summary is present. When `source="testimony"` has no relayed summary (`believed_payload=None`), configure `EpisodicScoringPolicy.testimony_without_summary` (`"omit"` default, which drops the episode to avoid verbatim leakage; `"stub"` for a non-leaking placeholder; or `"verbatim"` to opt back into rendering the raw summary).
-  - Presets such as `ConversationalPreset` use `episode_provenance` to render an explicit nested perspective header (e.g., `Perspective: What Alice knows about Bob's knowledge`), distinguish direct co-witnessing (`| co-present`) from group briefings (`| shared briefing`), and tag secondhand turns as `[Turn X | reported at Turn Y (secondhand...)]` without leaking witness lists or `"deceived"` flags.
+`POVSpec` (defined in `canonarc.epistemics.pov`, re-exported from `canonarc` and `canonarc.engine`) is the single query-side description of orientation; `ResolvedPOV.from_spec(...)` normalizes it once per retrieval. All POV projection is owned by a single `EpistemicProjector` (`canonarc.epistemics`): `project_mentions()`, `project_graph()`, `project_episodes()`, `compute_episode_gaps()`, `build_pov_view()`, and `build_omniscient_view()`. Because episodes are substituted with believed summaries/embeddings **before** ranking, even custom `EpisodeRanker` plugins see only redacted candidates.
+
+- **Single Higher-Order Chain (`POVSpec.nested("char_bob", "char_alice")`):**
+  - Projects the world state through what `char_bob` believes `char_alice` knows (arbitrary depth). A nested spec always uses `mode="all"`.
+- **Single 1st-Order Observer (`POVSpec.single("char_anne", epistemic_default="closed")`):**
+  - Projects through one observer chain; use this for the common anti-metagaming case.
+- **Multiple 1st-Order Observers (`POVSpec.multi(["char_arthur", "char_lancelot"], mode=...)`):**
+  - **`mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it. Direct witnessing (`source="perception"` without an override) dominates secondhand testimony when combining observers.
+  - **`mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value). If one observer directly witnessed an episode while another only received a truthful relayed recap, conservative common ground projects only the relayed summary (never leaking unwitnessed details).
+- **Orientation Metadata on `StepContext`:**
+  - Orientation-specific metadata lives behind the discriminated `ctx.view` union, with `ctx.is_pov` as the convenience flag. POV contexts carry a `POVView` with `pov_chain`, `pov_entity_ids`, `pov_mode`, `episode_gaps`, `common_knowledge_episode_ids`, and `episode_provenance`. Omniscient (no-POV) contexts carry an `OmniscientView` with `episode_awareness` and `epistemic_beliefs`; their `ctx.episodes` are ground-truth `EpisodeRecord`s. In a POV context, `ctx.episodes` are the projected records returned by the ranker, so a deceptive or relayed episode carries the believed summary rather than the stored one.
+  - `retrieve_context()` preserves those fields on `ctx.view`, resolves canonical names for POV entities in `entity_names` (even if off-screen), populates `ctx.view.common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs, and populates `ctx.view.episode_provenance: dict[str, EpisodeEpistemicMeta]` recording `source`, `formed_at_step`, `is_direct_witness`, `is_relayed_summary`, `is_deceived`, `is_common_knowledge`, optional `informed_by`, and `recap_completeness`.
+  - For testimony-only episodes (`is_direct_witness=False`), the projector substitutes the believed summary/embedding, clears `location_id`, and sets `suppress_location_bonus`; `DefaultEpisodeRanker` honors that flag, anchors recency decay to the report step, and scores against `believed_embedding` when a relayed summary is present. When `source="testimony"` has no relayed summary (`believed_payload=None`), configure `EpisodicScoringPolicy.testimony_without_summary` (`"omit"` default, which drops the episode to avoid verbatim leakage; `"stub"` for a non-leaking placeholder; or `"verbatim"` to opt back into rendering the raw summary).
+  - Adapters such as `ConversationalAdapter` use `ctx.view.episode_provenance` to render an explicit nested perspective header (e.g., `Perspective: What Alice knows about Bob's knowledge`), distinguish direct co-witnessing (`| co-present`) from group briefings (`| shared briefing`), and tag secondhand turns as `[Turn X | reported at Turn Y (secondhand...)]` without leaking witness lists or `"deceived"` flags.
 - **Non-Leaking Epistemic Gap Markers (`include_epistemic_gaps=True`):**
-  - Pass `include_epistemic_gaps=True` to `retrieve_context()` (available on `CanonArcEngine` and `TimelineSession`) to surface contiguous stretches of episodes unobserved by the active POV in `StepContext.episode_gaps` (`list[EpisodeGap(start_step, end_step, count)]`).
+  - Request gaps on the POV spec itself: `POVSpec.single("char_anne", include_epistemic_gaps=True)` (also available on `POVSpec.multi(...)` and `POVSpec.nested(...)`). Contiguous stretches of episodes unobserved by the active POV appear in `ctx.view.episode_gaps` (`list[EpisodeGap(start_step, end_step, count, reported_episodes)]`).
   - **Pre-truncation & direct-witness invariant:** Gaps are computed by comparing *all* lineage episode steps up to `cutoff_step` against *all* directly witnessed episode steps (`is_direct_witness=True`) prior to `top_k_episodes` ranking/truncation—so episodes dropped for prompt budget are never falsely labeled as absences, while turns only learned secondhand via testimony/recaps still remain in `episode_gaps` because the POV observer was not directly present.
-  - **Zero-leakage invariant:** Each `EpisodeGap` carries only step bounds and a count (no summaries, speakers, locations, or predicates). When rendered chronologically in `ConversationalPreset(order_episodes_by="step")`, gap markers interleave cleanly into the conversation history (e.g., `- [Turns 1–12: 12 turns occurred while absent/unobserved]`).
+  - **Zero-prose-leakage invariant:** Each `EpisodeGap` carries step bounds, a count, and non-prose `reported_episodes` cross-references (`GapRecapRef` with `episode_id`, `episode_step`, `reported_at_step`, `source`, and `completeness`) — no summaries, speakers, locations, or predicates. When rendered chronologically in `ConversationalAdapter(order_episodes_by="step")`, gap markers interleave cleanly into the conversation history (e.g., `- [Turns 1–12: 12 turns occurred while absent/unobserved]`).
+- **Lower-level Episode Queries:** For direct episode lookups without building a full `StepContext`, use `tl.episodes.query(cutoff_step=..., known_to=("char_anne",), ...)`. `known_to` applies the same observer filter (each ID becomes a 1st-order chain, combined with `mode="any"`).
 
 ---
 
-## 7. Epistemic Diff & Introspection (`epistemic_diff`)
+## 7. Epistemic Diff & Introspection (`tl.epistemics.diff`)
 
-Use `engine.epistemic_diff(observer_a, observer_b, *, at_step=..., perspective=...) -> EpistemicDiffReport` (also available on `TimelineSession` and via CLI) to detect knowledge gaps and communication needs between two agents:
+Use `tl.epistemics.diff(observer_a, observer_b, *, at_step=..., perspective=...) -> EpistemicDiffReport` (also available via CLI) to detect knowledge gaps and communication needs between two agents:
 
-- **`perspective="subjective"` *(default — anti-metagaming)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_a, observer_b])`. Returns only the discrepancies `observer_a` *believes* exist between itself and `observer_b`, with `ground_truth_value=None`. If `observer_a` is unaware that `observer_b` secretly moved an object, `epistemic_diff(observer_a, observer_b, perspective="subjective")` reports **zero gaps**.
-- **`perspective="omniscient"` *(evaluation / GM debugging)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_b])` and attaches `ground_truth_value` to every `BeliefGap`.
+- **`perspective="subjective"` *(default — anti-metagaming)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_a, observer_b])`. Returns only the discrepancies `observer_a` *believes* exist between itself and `observer_b`, with `ground_truth_value=None`. If `observer_a` is unaware that `observer_b` secretly moved an object, the diff reports **zero gaps**.
+- **`perspective="omniscient"` *(evaluation / GM debugging)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_b])` and attaches `ground_truth_value` to every `BeliefGap` where truth is available.
 
 Each `BeliefGap` classifies the discrepancy as `"missing"`, `"stale"`, `"deceived"`, `"false"`, or `"divergent"`.
 
+For the inverse question — *who* knows, is deceived about, has forgotten, or is ignorant of a target — use `tl.epistemics.query_awareness(target_type, target_key, *, at_step=..., candidate_observers=..., epistemic_default=..., sources=...) -> TargetAwarenessReport`. The same reports populate `OmniscientView.episode_awareness`.
+
 ```python
-# Anne knows the marble moved to the box (step 2), and knows Sally still thinks it is in the basket (step 1)
-anne_diff = engine.epistemic_diff("char_anne", "char_sally", at_step=2, perspective="subjective")
+# Continuing the Sally/Anne world from §2 (tl is bound to "main")
+anne_diff = tl.epistemics.diff("char_anne", "char_sally", at_step=2, perspective="subjective")
 assert anne_diff.gaps[0].target_key == "item_marble"
 assert anne_diff.gaps[0].gap_kind == "stale"
 assert anne_diff.gaps[0].ground_truth_value is None  # no ground-truth leakage
 
 # Sally does NOT metagame Anne's secret move
-sally_diff = engine.epistemic_diff("char_sally", "char_anne", at_step=2, perspective="subjective")
+sally_diff = tl.epistemics.diff("char_sally", "char_anne", at_step=2, perspective="subjective")
 assert sally_diff.gaps == []
 
 # Omniscient evaluation view exposes the ground truth gap
-omni_diff = engine.epistemic_diff("char_sally", "char_anne", at_step=2, perspective="omniscient")
+omni_diff = tl.epistemics.diff("char_sally", "char_anne", at_step=2, perspective="omniscient")
 assert omni_diff.gaps[0].ground_truth_value == {"location": "box"}
 ```
 
@@ -311,92 +386,153 @@ canonarc epistemic-diff world.sqlite char_sally char_anne --step 2 --perspective
 
 ## 8. Pluggable Write-Side Observability (`ObservabilityPolicy`)
 
-Domain physics (who sees what when a `StepDelta` mutates the world) stay decoupled from core storage via `ObservabilityPolicy` (`canonarc.observability`), injected into `CanonArcEngine(observability_policy=...)`:
-
-- **`ExplicitWitnessPolicy` *(default)*:** Compiles `EpisodeRecord.participants` and `EpisodeRecord.witnesses` into a single `scope="group"` common-knowledge row (or `scope="chain"` for a single witness) and appends explicit `delta.epistemic_updates` afterward so manual overrides and suppressions take precedence at the same step.
-- **`CoLocationObservabilityPolicy` *(opt-in for spatial / embodied simulations)*:** Parameterized by `restricted_rooms: dict[str, set[str]]` and `hidden_triggers: dict[str, set[str]]`. Whenever an entity, edge, or episode mutates at `step` in `location_id`, it automatically emits a single `scope="group"` common-knowledge watermark (`as_of_step=step`) for all co-located, unrestricted agents (covering Orders 1, 2, 3+ in $O(N)$ writes). Absent agents receive no update, so their prior `as_of_step` automatically resolves as `"stale"` on read.
+Domain physics (who sees what when a `StepDelta` mutates the world) stay decoupled from core storage via `ObservabilityPolicy` (`canonarc.observability`). The protocol exposes `requires_active_state: bool` and `derive_epistemics(...)`; policies are injected through the `World`'s runtime plugins, not through a constructor argument on a facade:
 
 ```python
-from canonarc import (
-    CanonArcEngine,
-    CoLocationObservabilityPolicy,
-    EntityDelta,
-    EntityRecord,
-    StepDelta,
-)
+from canonarc import World, WorldPlugins, WorldPolicy
+from canonarc.observability import CoLocationObservabilityPolicy
 
-policy = CoLocationObservabilityPolicy(
+world = World(
+    ":memory:",
+    policy=WorldPolicy(epistemic_default="closed"),
+    plugins=WorldPlugins(
+        observability=CoLocationObservabilityPolicy(
+            restricted_rooms={"loc_vault": {"char_charlie"}},
+            hidden_triggers={"item_switch": {"secret_armed"}},
+        )
+    ),
+)
+```
+
+- **`ExplicitWitnessPolicy` *(default)*:** Compiles `EpisodeRecord.participants` and `EpisodeRecord.witnesses` into a single `scope="group"` common-knowledge row (or `scope="chain"` for a single witness) and appends explicit `delta.epistemic_updates` afterward so manual overrides and suppressions take precedence at the same step.
+- **`CoLocationObservabilityPolicy` *(opt-in for spatial / embodied simulations)*:** Parameterized by `restricted_rooms: Mapping[str, Collection[str]]` and `hidden_triggers: Mapping[str, Collection[str]]`, plus `location_state_key` (default `"location"`, with a fallback to `"location_id"`), `location_relation` (default `"located_at"`), and `agent_kinds`. Whenever an entity, edge, or episode mutates at `step` in a location, it automatically emits a single `scope="group"` common-knowledge watermark (`as_of_step=step`) for all co-located, unrestricted agents (covering Orders 1, 2, 3+ in $O(N)$ writes; a lone observer gets a `scope="chain"` row). Absent agents receive no update, so their prior `as_of_step` automatically resolves as `"stale"` on read.
+
+```python
+from canonarc import StepDelta, World, WorldPlugins, WorldPolicy
+from canonarc.models import EntityDelta, EntityInput
+from canonarc.observability import CoLocationObservabilityPolicy
+
+observability = CoLocationObservabilityPolicy(
     restricted_rooms={"loc_vault": {"char_charlie"}},
     hidden_triggers={"item_switch": {"secret_armed"}},
 )
-engine = CanonArcEngine(":memory:", epistemic_default="closed", observability_policy=policy)
+world = World(
+    ":memory:",
+    policy=WorldPolicy(epistemic_default="closed"),
+    plugins=WorldPlugins(observability=observability),
+)
+tl = world.timeline("main")
 
-engine.register_entity(EntityRecord(entity_id="char_sally", canonical_name="Sally", state={"location": "loc_kitchen"}), step=0)
-engine.register_entity(EntityRecord(entity_id="char_anne", canonical_name="Anne", state={"location": "loc_kitchen"}), step=0)
-engine.register_entity(EntityRecord(entity_id="item_marble", kind="artifact", canonical_name="Marble", state={"location": "loc_kitchen"}), step=0)
+tl.entities.register(EntityInput(entity_id="char_sally", canonical_name="Sally", state={"location_id": "loc_kitchen"}), step=0)
+tl.entities.register(EntityInput(entity_id="char_anne", canonical_name="Anne", state={"location_id": "loc_kitchen"}), step=0)
+tl.entities.register(EntityInput(entity_id="item_marble", kind="artifact", canonical_name="Marble", state={"location_id": "loc_kitchen"}), step=0)
 
 # Step 1: Co-located mutation in loc_kitchen -> automatic group common-knowledge watermark for Sally & Anne
-engine.apply_delta(1, StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location": "loc_kitchen", "container": "basket"})]))
+tl.commit_step(1, delta=StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location_id": "loc_kitchen", "container": "basket"})]), record_checkpoint=False)
 
 # Step 2: Sally leaves for loc_garden
-engine.apply_delta(2, StepDelta(entities=[EntityDelta(entity_id="char_sally", state={"location": "loc_garden"})]))
+tl.commit_step(2, delta=StepDelta(entities=[EntityDelta(entity_id="char_sally", state={"location_id": "loc_garden"})]), record_checkpoint=False)
 
 # Step 3: Anne moves marble to box -> only Anne gets watermarked; Sally automatically resolves as "stale"
-engine.apply_delta(3, StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location": "loc_kitchen", "container": "box"})]))
+tl.commit_step(3, delta=StepDelta(entities=[EntityDelta(entity_id="item_marble", state={"location_id": "loc_kitchen", "container": "box"})]), record_checkpoint=False)
+
+anne = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_anne"], at_step=3)}
+sally = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_sally"], at_step=3)}
+assert anne["item_marble"].truth_status == "aligned"
+assert sally["item_marble"].truth_status == "stale"
 ```
 
 ---
 
 ## 9. Testimony, Overhearing & Recap Propagation Helpers
 
-When a previously absent participant learns about an earlier episode later in a conversation (via a recap/briefing or by overhearing), CanonArc provides two ergonomic layers on top of `record_epistemics()`:
+When a previously absent participant learns about an earlier episode later in a conversation (via a recap/briefing or by overhearing), CanonArc provides ergonomic layers on top of `tl.epistemics.record(...)`:
 
-1. **Direct Engine Helper (`engine.propagate_episode_awareness(...)` / `session.propagate_episode_awareness(...)`):**
+1. **Direct Timeline Helper (`tl.epistemics.propagate_episode_awareness(...)`):**
    Avoids manually constructing `EpistemicUpdate` lists in custom ingestion loops:
    - `source="testimony"` for recaps/briefings; `source="perception"` for overhearing/eavesdropping.
-   - `common_knowledge=True` emits `scope="group"` (combining `listeners` and `co_present` so both 1st- and 2nd-order POVs reflect shared awareness); `common_knowledge=False` emits private `scope="chain"` updates (e.g., secret overhearing where others remain unaware the listener heard).
+   - `common_knowledge=True` emits `scope="group"` when `listeners ∪ co_present` has at least two members (combining both so 1st- and 2nd-order POVs reflect shared awareness; a lone listener gets `scope="chain"`); `common_knowledge=False` emits private per-listener `scope="chain"` updates (e.g., secret overhearing where others remain unaware the listener heard).
    - `believed_payload={"summary": "..."}` with default `is_deceptive=False` (or `metadata={"relayed_summary": "..."}`) records a **truthful partial/paraphrased recap** with zero-leak believed embeddings and `truth_status="aligned"` (the listener is marked `aware`, not `deceived`).
-   - `believed_payload={"summary": "..."}` with `is_deceptive=True` records a **deceptive/false recap** with zero-leak believed embeddings and `truth_status="deceived"`.
+   - `believed_payload={"summary": "..."}` with `is_deceptive=True` and `source="testimony"` records a **deceptive/false recap** with zero-leak believed embeddings and `truth_status="deceived"`.
 
 ```python
+from canonarc import EpisodeInput, StepDelta, World
+from canonarc.models import EntityInput
+
+world = World(":memory:")
+tl = world.timeline("main")
+for cid, name in [("char_alice", "Alice"), ("char_bob", "Bob"), ("char_charlie", "Charlie")]:
+    tl.entities.register(EntityInput(entity_id=cid, canonical_name=name), step=0)
+
+tl.commit_step(
+    1,
+    delta=StepDelta(
+        episodes=[
+            EpisodeInput(
+                episode_id="ep_vault",
+                predicate="revelation",
+                summary="Bob revealed the vault code is 4815.",
+                participants={"char_bob": "speaker"},
+                witnesses=["char_alice", "char_bob"],
+            ),
+            EpisodeInput(
+                episode_id="ep_distrust",
+                predicate="disclosure",
+                summary="Alice said she distrusts the steward.",
+                participants={"char_alice": "speaker"},
+                witnesses=["char_alice"],
+            ),
+        ]
+    ),
+    record_checkpoint=False,
+)
+
 # Truthful partial recap: Bob briefs Charlie on ep_vault in front of Alice (common knowledge)
-engine.propagate_episode_awareness(
+tl.epistemics.propagate_episode_awareness(
     step=3,
     episode_ids=["ep_vault"],
-    listeners=["charlie"],
-    co_present=["alice", "bob"],
+    listeners=["char_charlie"],
+    co_present=["char_alice", "char_bob"],
     source="testimony",
     common_knowledge=True,
     believed_payload={
         "summary": "Bob told Charlie the vault code is 4815.",
     },
-    metadata={"informed_by": "bob"},
+    metadata={"informed_by": "char_bob"},
 )
 
 # Secret overhearing: Charlie hears ep_distrust from outside (others do not know)
-engine.propagate_episode_awareness(
+tl.epistemics.propagate_episode_awareness(
     step=4,
     episode_ids=["ep_distrust"],
-    listeners=["charlie"],
+    listeners=["char_charlie"],
     source="perception",
     common_knowledge=False,
 )
+
+charlie = {b.target_key: b for b in tl.epistemics.resolve_pov(["char_charlie"], at_step=4)}
+assert charlie["ep_vault"].truth_status == "aligned"
+assert charlie["ep_vault"].believed_value == "Bob told Charlie the vault code is 4815."
+assert charlie["ep_distrust"].truth_status == "aligned"
 ```
 
 2. **Optional Join/Re-Entry Linker (`link_recap_or_overhearing(...)`):**
    For conversational pipelines that want automatic linking without brittle text regexes:
    - Uses `detect_joining_participants()` (pure graph `location_id` transition check) and `find_unobserved_episodes()` to trigger **only** when a previously absent participant joins or speaks (0 LLM calls on normal turns).
-   - Prompts any `JsonCompletionClient` or callable with only the current turn and the joining participant's missed episodes, strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard.
+   - Prompts any `JsonCompletionClient` or callable with the current turn, the joining/present participants, and the joining participant's missed episodes (plus optional `prior_turns`), strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard.
+   - `ConversationalAnalysisService(timeline)` wraps these helpers as methods, and `build_recap_overhearing_prompt(...)` builds the linker prompt directly if you manage completion calls yourself.
 
 ```python
-from canonarc import link_recap_or_overhearing
+# Alternative to the manual propagation above: link only on join/re-entry turns.
+from canonarc.analysis import link_recap_or_overhearing
 
+# client: any JsonCompletionClient or callable returning strict JSON
 updates = link_recap_or_overhearing(
-    engine,
+    tl,
     step=3,
     turn_text="Bob: Hey Charlie, quick catch-up—the vault code is 4815.",
     client=llm_client,
-    apply=True,  # commits validated EpistemicUpdate rows via record_epistemics()
+    apply=True,  # commits validated EpistemicUpdate rows via tl.epistemics.record(...)
 )
 ```
 
@@ -404,11 +540,20 @@ updates = link_recap_or_overhearing(
    Compute contiguous physical presence/absence spans and segment-level participant cohorts directly from committed `location_id` state and episode witnesses (zero LLM calls, zero external metadata):
 
 ```python
-from canonarc import get_absence_intervals, get_segment_cohort
+# Continuing the co-location world from §8
+from canonarc.analysis import get_absence_intervals, get_segment_cohort
 
-gaps = get_absence_intervals(engine, "charlie")
-cohort = get_segment_cohort(engine, gaps[0])
+gaps = get_absence_intervals(
+    tl,
+    "char_sally",
+    start_step=0,
+    end_step=3,
+    location_id="loc_kitchen",
+)
+cohort = get_segment_cohort(tl, gaps[0])
+assert cohort.always_present == ("char_anne",)
+assert cohort.always_absent == ("char_sally",)
 # cohort.always_present, cohort.partially_present, cohort.always_absent
 ```
 
-   Note that these helpers strictly report *physical presence and direct witness cohorts*—later testimony or recaps do not alter past `AbsenceInterval` spans. Use `engine.resolve_pov()` or `find_unobserved_episodes()` when querying *epistemic knowledge*.
+   Note that these helpers strictly report *physical presence and direct witness cohorts*—later testimony or recaps do not alter past `AbsenceInterval` spans. Use `tl.epistemics.resolve_pov()` or `find_unobserved_episodes(tl, ...)` when querying *epistemic knowledge*.
