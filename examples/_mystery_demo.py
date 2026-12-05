@@ -22,32 +22,43 @@ from typing import Any
 from IPython.display import HTML, SVG, display
 
 from canonarc import (
-    DEFAULT_EPISODIC_POLICY,
-    DEFAULT_SCHEMA_POLICY,
     AliasRecord,
-    BaseEngineHooks,
-    CachedDeltaExtractor,
-    CanonArcEngine,
-    CausalStore,
-    EdgeDelta,
-    EntityDelta,
     EntityRecord,
+    EpisodeInput,
     EpisodeRecord,
     EpistemicUpdate,
-    InteractiveFictionPreset,
-    OpenAICompatibleExtractor,
+    POVSpec,
+    RetrievalQuery,
     StepDelta,
-    TimelineInfo,
-    TokenUsage,
+    Timeline,
     VoiceExemplar,
+    World,
+    WorldPlugins,
+)
+from canonarc.extractors import (
+    CachedDeltaExtractor,
+    OpenAICompatibleExtractor,
+    TokenUsage,
     load_dotenv,
 )
+from canonarc.hooks import BaseEngineHooks
+from canonarc.keys import alias_subject_key
+from canonarc.models import EdgeDelta, EntityDelta, TimelineInfo
+from canonarc.policy import DEFAULT_EPISODIC_POLICY, DEFAULT_WORLD_POLICY
+from canonarc.presets import InteractiveFictionAdapter
+from canonarc.workflows import StepRunner
 
 # The walkthrough narrates secondhand reveals verbatim; opt into verbatim testimony rendering.
 _DEMO_POLICY = replace(
-    DEFAULT_SCHEMA_POLICY,
-    episodic_policy=replace(DEFAULT_EPISODIC_POLICY, testimony_without_summary="verbatim"),
+    DEFAULT_WORLD_POLICY,
+    episodic=replace(
+        DEFAULT_WORLD_POLICY.episodic,
+        scoring=replace(DEFAULT_EPISODIC_POLICY, testimony_without_summary="verbatim"),
+    ),
 )
+
+
+adapter = InteractiveFictionAdapter(include_background_edges=True)
 
 
 def _episode_belief(
@@ -77,6 +88,7 @@ def _episode_belief(
         target_key=episode_id,
         source="perception" if mode == "direct" else "testimony",
         believed_payload=payload,
+        is_deceptive=(mode == "deceived"),
     )
 
 load_dotenv()
@@ -385,14 +397,15 @@ class MysteryDemoSession:
     def __init__(self) -> None:
         self.dialogue_llm_usage = TokenUsage()
         self.hook = EpistemicAuditHook()
-        self.engine: CanonArcEngine | None = None
+        self.world: World | None = None
+        self.engine: Timeline | None = None
         self.state: dict[str, Any] = {}
 
         display(HTML(
             f'<div style="font-family:system-ui,sans-serif;padding:8px 12px;background:#f0fdf4;border:1px solid #86efac;'
             f'border-radius:8px;color:#166534;font-size:13px;">'
             f'⚙️ Environment ready · Backend: <b>{"DeepSeek API (" + DEEPSEEK_MODEL + ")" if HAS_LIVE_LLM else "Offline Fallback"}</b> · '
-            f'Preset: <code>InteractiveFictionPreset(include_background_edges=True)</code></div>'
+            f'Adapter: <code>InteractiveFictionAdapter(include_background_edges=True)</code></div>'
         ))
 
     def _call_deepseek_flash(
@@ -438,13 +451,14 @@ class MysteryDemoSession:
     # Step 1: Omniscient vs. canonarc POV A/B Experiment
     # ------------------------------------------------------------------
     def run_step1_ab_metagaming_proof(self) -> None:
-        ab_engine = CanonArcEngine(":memory:", preset=InteractiveFictionPreset(policy=_DEMO_POLICY, include_background_edges=True))
-        ab_engine.register_entity(
+        ab_world = World(":memory:", policy=_DEMO_POLICY)
+        ab_engine = ab_world.timeline("main")
+        ab_engine.entities.register(
             EntityRecord(entity_id="char_clara", canonical_name="Detective Clara", state={"mood": "analytical"}),
             aliases=["Clara"],
             step=0,
         )
-        ab_engine.register_entity(
+        ab_engine.entities.register(
             EntityRecord(
                 entity_id="char_vance",
                 canonical_name="Lord Vance",
@@ -486,8 +500,8 @@ class MysteryDemoSession:
         )
 
         ab_scene = "Detective Clara approached The Velvet Courier by the champagne fountain to ask about the missing cipher."
-        omni_prompt = ab_engine.format_context(ab_engine.retrieve_context(step=15, text=ab_scene, pov_entity_ids=None))
-        clara_prompt = ab_engine.format_context(ab_engine.retrieve_context(step=15, text=ab_scene, pov_entity_ids=["char_clara"]))
+        omni_prompt = adapter.render(ab_engine.retrieve_context(15, RetrievalQuery(text=ab_scene)))
+        clara_prompt = adapter.render(ab_engine.retrieve_context(15, RetrievalQuery(text=ab_scene, pov=POVSpec.single("char_clara"))))
 
         naive_reply, _ = self._call_deepseek_flash(
             [
@@ -534,21 +548,22 @@ class MysteryDemoSession:
         render_ab_comparison(naive_reply, pov_reply, leaked_naive, leaked_pov)
         assert not leaked_pov, f"POV reply leaked secret tokens: {leaked_pov}"
         self.state["leaked_pov"] = leaked_pov
-        ab_engine.close()
+        ab_world.close()
 
     # ------------------------------------------------------------------
     # Step 2: Seed Masquerade & Four Epistemic Boundaries
     # ------------------------------------------------------------------
     def run_step2_seed_masquerade(self) -> None:
         self.hook = EpistemicAuditHook()
-        self.engine = CanonArcEngine(
+        self.world = World(
             ":memory:",
-            preset=InteractiveFictionPreset(policy=_DEMO_POLICY, include_background_edges=True),
-            hooks=[self.hook],
+            policy=_DEMO_POLICY,
+            plugins=WorldPlugins(hooks=(self.hook,)),
         )
+        self.engine = self.world.timeline("main")
         engine = self.engine
 
-        engine.register_entity(
+        engine.entities.register(
             EntityRecord(
                 entity_id="char_clara",
                 canonical_name="Detective Clara",
@@ -557,7 +572,7 @@ class MysteryDemoSession:
             aliases=["Clara"],
             step=0,
         )
-        engine.register_entity(
+        engine.entities.register(
             EntityRecord(
                 entity_id="char_vance",
                 canonical_name="Lord Vance",
@@ -575,7 +590,7 @@ class MysteryDemoSession:
             ],
             step=0,
         )
-        engine.register_entity(
+        engine.entities.register(
             EntityRecord(
                 entity_id="char_mira",
                 canonical_name="Mira",
@@ -584,7 +599,7 @@ class MysteryDemoSession:
             ),
             step=0,
         )
-        engine.register_entity(
+        engine.entities.register(
             EntityRecord(
                 entity_id="char_archivist",
                 canonical_name="Archivist Henrik",
@@ -593,7 +608,7 @@ class MysteryDemoSession:
             aliases=["Henrik", "the archivist"],
             step=0,
         )
-        engine.register_entity(
+        engine.entities.register(
             EntityRecord(
                 entity_id="char_guard",
                 canonical_name="Captain Brandt",
@@ -610,11 +625,11 @@ class MysteryDemoSession:
             ("loc_cellar", "location", "Wine Cellar", {"access": "locked_from_outside"}),
             ("item_royal_cipher", "item", "Royal Cipher", {"status": "secured", "location_id": "loc_vault"}),
         ]:
-            engine.register_entity(EntityRecord(entity_id=eid, kind=kind, canonical_name=name, state=st), step=0)
+            engine.entities.register(EntityRecord(entity_id=eid, kind=kind, canonical_name=name, state=st), step=0)
 
-        courier_alias_key = CausalStore.alias_subject_key("char_vance", "The Velvet Courier")
+        courier_alias_key = alias_subject_key("char_vance", "The Velvet Courier")
         for observer in ("char_vance", "char_mira"):
-            engine.record_belief(
+            engine.epistemics.record_belief(
                 0,
                 observer_chain=[observer],
                 target_type="alias",
@@ -660,7 +675,7 @@ class MysteryDemoSession:
         )
 
         # Clara still believes the archivist is alive and in the library (stale epistemic belief).
-        engine.record_belief(
+        engine.epistemics.record_belief(
             5,
             observer_chain=["char_clara"],
             target_type="entity",
@@ -726,8 +741,11 @@ class MysteryDemoSession:
         )
 
         probe_scene = "Detective Clara spoke with Mira and The Velvet Courier while asking about Archivist Henrik."
-        clara_13 = engine.retrieve_context(step=13, text=probe_scene, pov_entity_ids=["char_clara"])
-        gm_13 = engine.retrieve_context(step=13, text=probe_scene, pov_entity_ids=None)
+        clara_13 = engine.retrieve_context(
+            13,
+            RetrievalQuery(text=probe_scene, pov=POVSpec.single("char_clara")),
+        )
+        gm_13 = engine.retrieve_context(13, RetrievalQuery(text=probe_scene))
 
         mira_for_clara = next(e for e in clara_13.entities if e.entity_id == "char_mira")
         henrik_for_clara = next(e for e in clara_13.entities if e.entity_id == "char_archivist")
@@ -752,13 +770,13 @@ class MysteryDemoSession:
                 "🕵️ Clara's POV (Step 13 — All 4 Boundaries Active)",
                 "#2563eb",
                 "Vance masked · Mira [facade] only · Mira reason redacted · Henrik epistemic belief='alive'",
-                engine.format_context(clara_13),
+                adapter.render(clara_13),
             ),
             (
                 "🎭 Omniscient GM View (Step 13 — Ground Truth)",
                 "#7c3aed",
                 "Vance unmasked + private_state · Mira stance+facade+reason · Henrik incapacitated",
-                engine.format_context(gm_13),
+                adapter.render(gm_13),
             ),
         ])
 
@@ -812,23 +830,27 @@ class MysteryDemoSession:
             ),
         )
 
-        engine.record_belief(16, observer_chain=["char_guard"], target_type="episode", target_key="ep_step12_cipher_theft", source="testimony")
-        engine.record_belief(17, observer_chain=["char_guard"], target_type="episode", target_key="ep_step14_courier_glimpse", status="forgotten", source="memory")
-        engine.record_belief(18, observer_chain=["char_archivist"], target_type="episode", target_key="ep_step15_cellar_ambush", status="suppressed", source="memory")
+        engine.epistemics.record_belief(16, observer_chain=["char_guard"], target_type="episode", target_key="ep_step12_cipher_theft", source="testimony")
+        engine.epistemics.record_belief(17, observer_chain=["char_guard"], target_type="episode", target_key="ep_step14_courier_glimpse", status="forgotten", source="memory")
+        engine.epistemics.record_belief(18, observer_chain=["char_archivist"], target_type="episode", target_key="ep_step15_cellar_ambush", status="suppressed", source="memory")
 
         clara_secret_probe = engine.retrieve_context(
-            step=20,
-            text="vault lock stolen royal cipher",
-            mentions=["Clara", "The Velvet Courier"],
-            pov_entity_ids=["char_clara"],
+            20,
+            RetrievalQuery(
+                text="vault lock stolen royal cipher",
+                mentions=("Clara", "The Velvet Courier"),
+                pov=POVSpec.single("char_clara"),
+            ),
         )
         clara_cover_probe = engine.retrieve_context(
-            step=20,
-            text="archivist accidentally misplaced royal cipher banquet",
-            mentions=["Clara", "The Velvet Courier"],
-            pov_entity_ids=["char_clara"],
+            20,
+            RetrievalQuery(
+                text="archivist accidentally misplaced royal cipher banquet",
+                mentions=("Clara", "The Velvet Courier"),
+                pov=POVSpec.single("char_clara"),
+            ),
         )
-        clara_secret_fmt = engine.format_context(clara_secret_probe)
+        clara_secret_fmt = adapter.render(clara_secret_probe)
         leaks_clara_20 = self.hook.audit_prompt(
             "Step 20 Clara Vector Isolation",
             clara_secret_fmt,
@@ -839,16 +861,20 @@ class MysteryDemoSession:
         assert all("picked the vault lock" not in ep.summary for ep in clara_secret_probe.episodes)
 
         brandt_20 = engine.retrieve_context(
-            step=20,
-            text="Velvet Courier vault corridor sighting",
-            mentions=["Brandt"],
-            pov_entity_ids=["char_guard"],
+            20,
+            RetrievalQuery(
+                text="Velvet Courier vault corridor sighting",
+                mentions=("Brandt",),
+                pov=POVSpec.single("char_guard"),
+            ),
         )
         henrik_20 = engine.retrieve_context(
-            step=20,
-            text="wine cellar master key ambush",
-            mentions=["Henrik"],
-            pov_entity_ids=["char_archivist"],
+            20,
+            RetrievalQuery(
+                text="wine cellar master key ambush",
+                mentions=("Henrik",),
+                pov=POVSpec.single("char_archivist"),
+            ),
         )
         assert not any(ep.episode_id == "ep_step14_courier_glimpse" for ep in brandt_20.episodes)
         assert any(ep.episode_id == "ep_step12_cipher_theft" for ep in brandt_20.episodes)
@@ -876,11 +902,13 @@ class MysteryDemoSession:
         matrix_rows = []
         for eid, name in cast:
             ctx = engine.retrieve_context(
-                step=20,
-                text="The Velvet Courier vault cipher corridor wine cellar archivist misplaced",
-                mentions=[name, "The Velvet Courier"],
-                pov_entity_ids=[eid],
-                top_k_episodes=10,
+                20,
+                RetrievalQuery(
+                    text="The Velvet Courier vault cipher corridor wine cellar archivist misplaced",
+                    mentions=(name, "The Velvet Courier"),
+                    pov=POVSpec.single(eid),
+                    top_k_episodes=10,
+                ),
             )
             pierced = any(e.entity_id == "char_vance" and e.disguised_as for e in ctx.entities) or eid == "char_vance"
             visible_eps = {ep.episode_id: ep for ep in ctx.episodes}
@@ -888,7 +916,7 @@ class MysteryDemoSession:
             summaries: dict[str, str] = {}
             for ep_id, _ in ep_headers:
                 if ep_id in visible_eps:
-                    provenance = ctx.episode_provenance.get(ep_id)
+                    provenance = ctx.view.episode_provenance.get(ep_id) if hasattr(ctx.view, "episode_provenance") else None
                     if provenance is not None and provenance.is_deceived:
                         mode = "deceived"
                     elif provenance is not None and not provenance.is_direct_witness:
@@ -945,11 +973,23 @@ class MysteryDemoSession:
         )
 
         joint_scene = "Detective Clara and Mira watched The Velvet Courier cross the ballroom near the midnight signal display."
-        ctx_any = engine.retrieve_context(step=20, text=joint_scene, pov_entity_ids=["char_clara", "char_mira"], pov_mode="any")
-        ctx_all = engine.retrieve_context(step=20, text=joint_scene, pov_entity_ids=["char_clara", "char_mira"], pov_mode="all")
-        ctx_gm = engine.retrieve_context(step=20, text=joint_scene, pov_entity_ids=None)
+        ctx_any = engine.retrieve_context(
+            20,
+            RetrievalQuery(
+                text=joint_scene,
+                pov=POVSpec.multi(["char_clara", "char_mira"], mode="any"),
+            ),
+        )
+        ctx_all = engine.retrieve_context(
+            20,
+            RetrievalQuery(
+                text=joint_scene,
+                pov=POVSpec.multi(["char_clara", "char_mira"], mode="all"),
+            ),
+        )
+        ctx_gm = engine.retrieve_context(20, RetrievalQuery(text=joint_scene))
 
-        ctx_all_fmt = engine.format_context(ctx_all)
+        ctx_all_fmt = adapter.render(ctx_all)
         leaks_all = self.hook.audit_prompt("Step 4 Multi-POV all", ctx_all_fmt, ["Lord Vance", "picked the vault lock"])
         assert not leaks_all, f"pov_mode='all' leaked secrets: {leaks_all}"
         assert any(e.entity_id == "char_vance" and e.disguised_as == "The Velvet Courier" for e in ctx_any.entities)
@@ -965,7 +1005,7 @@ class MysteryDemoSession:
                 'pov_mode="any" (Union + Dramatic Irony)',
                 "#0ea5e9",
                 "Mira pierces Vance's disguise · Secret pact visible with | ignorant: char_clara",
-                engine.format_context(ctx_any),
+                adapter.render(ctx_any),
             ),
             (
                 'pov_mode="all" (Strict Common Ground)',
@@ -974,10 +1014,10 @@ class MysteryDemoSession:
                 ctx_all_fmt,
             ),
             (
-                "pov_entity_ids=None (Omniscient GM)",
+                "Omniscient GM (no POV filter)",
                 "#7c3aed",
                 "Full private_state · Both stance & facade edges · Full ground truth",
-                engine.format_context(ctx_gm),
+                adapter.render(ctx_gm),
             ),
         ])
 
@@ -1027,10 +1067,12 @@ class MysteryDemoSession:
         )
 
         voice_clara_ctx = engine.retrieve_context(
-            step=20,
-            text="The Velvet Courier and Mira greeted Detective Clara in the ballroom.",
-            pov_entity_ids=["char_clara"],
-            top_k_voice=1,
+            20,
+            RetrievalQuery(
+                text="The Velvet Courier and Mira greeted Detective Clara in the ballroom.",
+                pov=POVSpec.single("char_clara"),
+                top_k_voice=1,
+            ),
         )
 
         selected_lines = [ex.text for ex in voice_clara_ctx.voice_exemplars]
@@ -1120,10 +1162,12 @@ class MysteryDemoSession:
                 ("char_vance", "Lord Vance (Conspirator)"),
             ]:
                 ctx = engine.retrieve_context(
-                    step=step,
-                    text="Who stole the royal cipher? Detective Clara, Mira, The Velvet Courier, Captain Brandt, Archivist Henrik.",
-                    pov_entity_ids=[agent_id],
-                    top_k_episodes=5,
+                    step,
+                    RetrievalQuery(
+                        text="Who stole the royal cipher? Detective Clara, Mira, The Velvet Courier, Captain Brandt, Archivist Henrik.",
+                        pov=POVSpec.single(agent_id),
+                        top_k_episodes=5,
+                    ),
                 )
                 ep_text = " ".join(e.summary for e in ctx.episodes)
                 pierced_vance = (
@@ -1176,7 +1220,7 @@ class MysteryDemoSession:
                         scope="chain",
                         observer_chain=["char_clara"],
                         target_type="alias",
-                        target_key=CausalStore.alias_subject_key("char_vance", "The Velvet Courier"),
+                        target_key=alias_subject_key("char_vance", "The Velvet Courier"),
                     ),
                     _episode_belief(episode_id="ep_step12_cipher_theft", entity_id="char_clara", mode="told"),
                 ],
@@ -1184,7 +1228,7 @@ class MysteryDemoSession:
         )
 
         # Clara's belief is corrected after the unmasking.
-        engine.record_belief(
+        engine.epistemics.record_belief(
             30,
             observer_chain=["char_clara"],
             target_type="entity",
@@ -1195,12 +1239,14 @@ class MysteryDemoSession:
         day3_ballots = run_deduction_vote(31, "Day 3 (Step 31 — Post-Unmasking)")
 
         clara_31 = engine.retrieve_context(
-            step=31,
-            text="Detective Clara confronted The Velvet Courier about the cipher and Archivist Henrik.",
-            pov_entity_ids=["char_clara"],
+            31,
+            RetrievalQuery(
+                text="Detective Clara confronted The Velvet Courier about the cipher and Archivist Henrik.",
+                pov=POVSpec.single("char_clara"),
+            ),
         )
-        assert "Lord Vance" in engine.format_context(clara_31)
-        assert "picked the vault lock" in engine.format_context(clara_31)
+        assert "Lord Vance" in adapter.render(clara_31)
+        assert "picked the vault lock" in adapter.render(clara_31)
         assert any(e.source_id == "char_vance" and e.relation_type == "stance" for e in clara_31.active_edges)
         henrik_clara_31 = next(e for e in clara_31.entities if e.entity_id == "char_archivist")
         assert henrik_clara_31.state["status"] == "incapacitated"
@@ -1238,10 +1284,8 @@ class MysteryDemoSession:
             (30, "Step 30 (Unmasking)"),
         ]:
             snap = engine.retrieve_context(
-                step=chk_step,
-                mentions=["Clara", "Vance"],
-                pov_entity_ids=None,
-                inclusive=True,
+                chk_step,
+                RetrievalQuery(mentions=("Clara", "Vance"), inclusive=True),
             )
             clara_ent = next(e for e in snap.entities if e.entity_id == "char_clara")
             facade_edge = next(
@@ -1287,14 +1331,17 @@ class MysteryDemoSession:
                 ],
             ),
         )
-        clara_33 = engine.retrieve_context(step=33, mentions=["Clara"], pov_entity_ids=["char_clara"])
+        clara_33 = engine.retrieve_context(
+            33,
+            RetrievalQuery(mentions=("Clara",), pov=POVSpec.single("char_clara")),
+        )
         clara_state_33 = next(e for e in clara_33.entities if e.entity_id == "char_clara")
         assert clara_state_33.state["mood"] == "suspicious", f"Flashback corrupted mood: {clara_state_33.state}"
 
         engine.branch(at_step=25, name="route_ballroom")
         engine.branch(at_step=25, name="route_conservatory")
 
-        s_ball = engine.session("route_ballroom")
+        s_ball = self.world.timeline("route_ballroom")
         s_ball.commit_step(
             step=28,
             delta=StepDelta(
@@ -1315,7 +1362,7 @@ class MysteryDemoSession:
             ),
         )
 
-        s_cons = engine.session("route_conservatory")
+        s_cons = self.world.timeline("route_conservatory")
         s_cons.commit_step(
             step=28,
             delta=StepDelta(
@@ -1341,17 +1388,20 @@ class MysteryDemoSession:
             ),
         )
 
-        diff = engine.diff_timelines("route_ballroom", "route_conservatory", at_step=28)
-        changed_keys = {item["subject_key"] for item in diff["changed"]}
+        diff = self.world.diff_timelines("route_ballroom", "route_conservatory", at_step=28)
+        changed_keys = {item.subject_key for item in diff.changed}
         assert any("char_vance" in k for k in changed_keys) and any("item_royal_cipher" in k for k in changed_keys)
 
         engine.branch(at_step=25, name="scratch_rewind")
-        s_rew = engine.session("scratch_rewind")
+        s_rew = self.world.timeline("scratch_rewind")
         s_rew.commit_step(step=26, delta=StepDelta(entities=[EntityDelta(entity_id="char_clara", state={"mood": "panicked"})]))
         t0 = time.perf_counter()
         deleted = s_rew.rollback_to(25)
         rewind_ms = (time.perf_counter() - t0) * 1000.0
-        rew_ctx = s_rew.retrieve_context(step=26, mentions=["Clara"], pov_entity_ids=["char_clara"])
+        rew_ctx = s_rew.retrieve_context(
+            26,
+            RetrievalQuery(mentions=("Clara",), pov=POVSpec.single("char_clara")),
+        )
         assert next(e for e in rew_ctx.entities if e.entity_id == "char_clara").state["mood"] == "suspicious"
 
         self.state.update(clara_state_33=clara_state_33, changed_keys=changed_keys)
@@ -1362,10 +1412,10 @@ class MysteryDemoSession:
         )
 
         diff_rows = "".join(
-            f'<tr><td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;font-weight:600;">{html.escape(item["subject_key"])}</td>'
-            f'<td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#991b1b;"><code>{html.escape(json.dumps(item["timeline_a"], default=str)[:160])}</code></td>'
-            f'<td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#166534;"><code>{html.escape(json.dumps(item["timeline_b"], default=str)[:160])}</code></td></tr>'
-            for item in diff["changed"]
+            f'<tr><td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;font-weight:600;">{html.escape(item.subject_key)}</td>'
+            f'<td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#991b1b;"><code>{html.escape(json.dumps(item.timeline_a, default=str)[:160])}</code></td>'
+            f'<td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#166534;"><code>{html.escape(json.dumps(item.timeline_b, default=str)[:160])}</code></td></tr>'
+            for item in diff.changed
         )
         display(HTML(f"""
 <div style="font-family:system-ui,sans-serif;margin:8px 0;">
@@ -1398,25 +1448,37 @@ class MysteryDemoSession:
         )
 
         extraction_usage_summary = "Offline fallback (no DEEPSEEK_API_KEY configured)"
-        cache_dir = Path(tempfile.gettempdir()) / "canonarc_nb04_cache"
 
         if HAS_LIVE_LLM:
             raw_extractor = OpenAICompatibleExtractor.from_deepseek()
-            extractor = CachedDeltaExtractor(raw_extractor, cache_dir=str(cache_dir))
-            with engine.step_transaction(step=40, text=scene_step40) as tx:
-                extracted_delta = tx.extract_and_commit(scene_step40, extractor=extractor)
+            with tempfile.TemporaryDirectory() as cache_dir:
+                extractor = CachedDeltaExtractor(raw_extractor, cache_dir=Path(cache_dir))
+                runner = StepRunner(engine, adapter=adapter, extractor=extractor)
+                query = RetrievalQuery(text=scene_step40)
+                last_exc: Exception | None = None
+                for attempt in range(3):
+                    try:
+                        run = runner.run_step(40, scene_step40, query=query, harvest_voice=False)
+                        break
+                    except Exception as exc:  # noqa: BLE001 - transient empty JSON responses
+                        last_exc = exc
+                        if attempt < 2:
+                            time.sleep(1.5 * (2 ** attempt))
+                else:
+                    assert last_exc is not None
+                    raise last_exc
+                extracted_delta = run.trace.staged_delta
 
-            usage = extractor.historical_usage.to_dict(model=raw_extractor.model)
-            cache_note = "cache_hit" if extractor.cache_hits > 0 else "live_call"
-            extraction_usage_summary = (
-                f"Extractor: DeepSeek ({raw_extractor.model}, {cache_note}) · "
-                f"{usage['total_tokens']} tokens · {usage['latency_ms']:.0f} ms · "
-                f"retries={usage['retry_count']} · est_cost=${usage['cost_estimate']['total_cost_usd']:.6f}"
-            )
+                usage = getattr(raw_extractor, "total_usage", TokenUsage()).to_dict(model=raw_extractor.model)
+                extraction_usage_summary = (
+                    f"Extractor: DeepSeek ({raw_extractor.model}, live_call) · "
+                    f"{usage['total_tokens']} tokens · {usage['latency_ms']:.0f} ms · "
+                    f"retries={usage['retry_count']} · est_cost=${usage['cost_estimate']['total_cost_usd']:.6f}"
+                )
         else:
             extracted_delta = StepDelta(
                 episodes=[
-                    EpisodeRecord(
+                    EpisodeInput(
                         episode_id="ep_step40_ledger_hiding",
                         predicate="concealment",
                         summary="Lord Vance hid a second cipher ledger inside the hollow marble bust in the conservatory while Mira kept watch.",
@@ -1438,13 +1500,17 @@ class MysteryDemoSession:
             engine.commit_step(step=40, delta=extracted_delta)
 
         brandt_41 = engine.retrieve_context(
-            step=41,
-            mentions=["Brandt", "The Velvet Courier", "Mira"],
-            pov_entity_ids=["char_guard"],
+            41,
+            RetrievalQuery(
+                mentions=("Brandt", "The Velvet Courier", "Mira"),
+                pov=POVSpec.single("char_guard"),
+            ),
         )
-        gm_41 = engine.retrieve_context(step=41, mentions=["Brandt", "Vance", "Mira"], pov_entity_ids=None)
+        gm_41 = engine.retrieve_context(
+            41, RetrievalQuery(mentions=("Brandt", "Vance", "Mira"))
+        )
 
-        brandt_41_fmt = engine.format_context(brandt_41)
+        brandt_41_fmt = adapter.render(brandt_41)
         leaks_brandt_41 = self.hook.audit_prompt(
             "Step 41 Brandt Post-Extraction",
             brandt_41_fmt,
@@ -1483,7 +1549,7 @@ class MysteryDemoSession:
                 "🎭 Omniscient GM POV (Step 41 — Full Ground Truth)",
                 "#7c3aed",
                 "Resolves 'Vance' alias · Shows true conservatory concealment + ignorant tags",
-                engine.format_context(gm_41),
+                adapter.render(gm_41),
             ),
         ])
 
@@ -1506,7 +1572,7 @@ class MysteryDemoSession:
             ("8. Memory Erasure (suppressed): Henrik's wiped cellar ambush invisible", s["henrik_20"].episodes == []),
             ("9. Multi-POV ('any' vs 'all'): 'any' pierces disguise; 'all' keeps masked & strips secrets", any(e.entity_id == "char_vance" for e in s["ctx_any"].entities) and any(e.entity_id == "masked:char_vance" for e in s["ctx_all"].entities) and len(s["leaks_all"]) == 0),
             ("10. Tier 5 VoiceBank: Selects persona/facade exemplars, 0 conspirator lines leaked", any("masquerade thrives" in t for t in s["selected_lines"]) and all("conservatory bust" not in t for t in s["selected_lines"]) and all(ex.speaker_id != "char_vance" for ex in s["voice_clara_ctx"].voice_exemplars)),
-            ("11. Unmasking & Reveal (Step 30): Clara pierces disguise, sees theft & real stance", "Lord Vance" in engine.format_context(s["clara_31"]) and "picked the vault lock" in engine.format_context(s["clara_31"])),
+            ("11. Unmasking & Reveal (Step 30): Clara pierces disguise, sees theft & real stance", "Lord Vance" in adapter.render(s["clara_31"]) and "picked the vault lock" in adapter.render(s["clara_31"])),
             ("12. Flashback Safety: Step 32 flashback did not overwrite Step 33 mood", s["clara_state_33"].state["mood"] == "suspicious"),
             ("13. Counterfactual Branches & Rollback: diff_timelines() + sub-ms rollback verified", any("char_vance" in k for k in s["changed_keys"]) and len(self.hook.rollbacks) >= 1),
             ("14. Step 40 Extraction & Alias Resolution: 'Vance' resolved & 0 bust leaks to Brandt", len(s["leaks_brandt_41"]) == 0 and any(e.entity_id == "char_vance" for e in s["gm_41"].entities)),
@@ -1520,4 +1586,5 @@ class MysteryDemoSession:
             f"est_cost=${dlg_dict['cost_estimate']['total_cost_usd']:.6f}  |  {s['extraction_usage_summary']}"
         )
         render_qa_scorecard(qa_checks, self.hook, cost_summary)
-        engine.close()
+        assert self.world is not None
+        self.world.close()
