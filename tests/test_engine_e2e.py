@@ -1,4 +1,4 @@
-from canonarc.engine import CanonArcEngine
+from canonarc.engine import RetrievalQuery, World
 from canonarc.models import (
     EdgeDelta,
     EntityDelta,
@@ -6,15 +6,21 @@ from canonarc.models import (
     StepDelta,
     VoiceExemplar,
 )
-from canonarc.presets import TranslationPreset
+from canonarc.presets import (
+    InteractiveFictionAdapter,
+    TranslationAdapter,
+    interactive_fiction_config,
+    translation_config,
+)
 
 
 def test_unified_chunk_85_scenario():
     """Validates the exact Chunk 85 Arthur vs. Merlin scenario from the user request."""
-    engine = CanonArcEngine(":memory:", preset=TranslationPreset())
+    world = World(":memory:", policy=translation_config())
+    tl = world.timeline("main")
 
     # Tier 1: Static Attributes
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_arthur",
             canonical_name="Arthur",
@@ -22,7 +28,7 @@ def test_unified_chunk_85_scenario():
         ),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_merlin",
             canonical_name="Merlin",
@@ -33,7 +39,7 @@ def test_unified_chunk_85_scenario():
     )
 
     # Step 10: Arthur -> Merlin initial edge: formal (Vi)
-    engine.commit_step(
+    tl.commit_step(
         step=10,
         delta=StepDelta(
             edges=[
@@ -61,11 +67,11 @@ def test_unified_chunk_85_scenario():
         metadata={"register": "ti", "tone": "angry/confrontational"},
         quality_score=9.5,
     )
-    engine.index_voice_exemplars(15, [ex_vi])
-    engine.index_voice_exemplars(50, [ex_ti_angry])
+    tl.voice.index(15, [ex_vi])
+    tl.voice.index(50, [ex_ti_angry])
 
     # Step 82: Argument occurs -> Arthur's mood becomes furious and register shifts to ti
-    engine.commit_step(
+    tl.commit_step(
         step=82,
         delta=StepDelta(
             entities=[EntityDelta(entity_id="char_arthur", state={"mood": "furious"})],
@@ -86,11 +92,13 @@ def test_unified_chunk_85_scenario():
         '"You deceived me from the very start!"'
     )
 
-    ctx = engine.retrieve_context(
-        step=85,
-        text=chunk_85_text,
-        mentions=["Arthur", "the old wizard"],
-        top_k_voice=2,
+    ctx = tl.retrieve_context(
+        85,
+        RetrievalQuery(
+            text=chunk_85_text,
+            mentions=("Arthur", "the old wizard"),
+            top_k_voice=2,
+        ),
     )
 
     # 1. 1-Hop Resolution check: "the old wizard" -> char_merlin
@@ -116,41 +124,42 @@ def test_unified_chunk_85_scenario():
     assert "Prestani sa lažima" in ctx.voice_exemplars[0].text
 
     # 5. Formatted context check
-    prompt_str = engine.format_context(ctx)
+    prompt_str = TranslationAdapter().render(ctx)
     assert "## Scene character state & register — binding" in prompt_str
     assert "register=ti, tone=angry/confrontational" in prompt_str
     assert "Prestani sa lažima" in prompt_str
 
 
 def test_step_transaction():
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="alice", canonical_name="Alice", state={"mood": "happy"}),
         step=0,
     )
 
-    with engine.step_transaction(step=10, text="Alice entered the room.") as tx:
+    with tl.step(10, RetrievalQuery(text="Alice entered the room.")) as tx:
         assert tx.context.entities[0].state["mood"] == "happy"
-        tx.commit(
-            delta=StepDelta(
+        tx.stage_delta(
+            StepDelta(
                 entities=[EntityDelta(entity_id="alice", state={"mood": "surprised"})]
             )
         )
 
     # After transaction, step 11 sees the updated state
-    ctx11 = engine.retrieve_context(step=11, mentions=["Alice"])
+    ctx11 = tl.retrieve_context(11, RetrievalQuery(mentions=("Alice",)))
     assert ctx11.entities[0].state["mood"] == "surprised"
 
 
 def test_multigraph_voice_and_preset_rendering():
-    from canonarc.presets import InteractiveFictionPreset
-    engine = CanonArcEngine(":memory:", preset=InteractiveFictionPreset())
+    world = World(":memory:", policy=interactive_fiction_config())
+    tl = world.timeline("main")
 
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_mordred", canonical_name="Mordred"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_mordred", canonical_name="Mordred"), step=0)
 
     # Commit both kinship and stance edges between Arthur and Mordred
-    engine.commit_step(
+    tl.commit_step(
         step=1,
         delta=StepDelta(
             edges=[
@@ -178,12 +187,14 @@ def test_multigraph_voice_and_preset_rendering():
         metadata={"register": "formal", "tone": "suspicious"},
         quality_score=9.0,
     )
-    engine.index_voice_exemplars(2, [ex_suspicious])
+    tl.voice.index(2, [ex_suspicious])
 
-    ctx = engine.retrieve_context(
-        step=5,
-        text="Arthur observed Mordred from across the table.",
-        mentions=["Arthur", "Mordred"],
+    ctx = tl.retrieve_context(
+        5,
+        RetrievalQuery(
+            text="Arthur observed Mordred from across the table.",
+            mentions=("Arthur", "Mordred"),
+        ),
     )
 
     # 1. Active edges contain both typed edges
@@ -196,16 +207,18 @@ def test_multigraph_voice_and_preset_rendering():
     assert ctx.voice_exemplars[0].metadata["tone"] == "suspicious"
 
     # 3. Prompt rendering includes both stance and typed kinship
-    formatted = engine.format_context(ctx)
+    formatted = InteractiveFictionAdapter().render(ctx)
     assert "register=formal, tone=suspicious, trust=-0.8" in formatted
     assert "char_arthur → char_mordred [kinship]: relation=nephew" in formatted
 
     # 4. Optional edge_types filter works
-    ctx_stance_only = engine.retrieve_context(
-        step=5,
-        text="Arthur observed Mordred from across the table.",
-        mentions=["Arthur", "Mordred"],
-        edge_types=["stance"],
+    ctx_stance_only = tl.retrieve_context(
+        5,
+        RetrievalQuery(
+            text="Arthur observed Mordred from across the table.",
+            mentions=("Arthur", "Mordred"),
+            edge_types=("stance",),
+        ),
     )
     assert len(ctx_stance_only.active_edges) == 1
     assert ctx_stance_only.active_edges[0].relation_type == "stance"

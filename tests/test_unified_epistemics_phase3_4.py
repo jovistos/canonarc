@@ -4,25 +4,27 @@ import json
 from pathlib import Path
 
 from canonarc import (
-    CanonArcEngine,
-    CoLocationObservabilityPolicy,
-    EdgeDelta,
-    EntityDelta,
     EntityRecord,
     EpisodeRecord,
     EpistemicUpdate,
-    ExplicitWitnessPolicy,
     ObservabilityPolicy,
     StepDelta,
+    World,
+    WorldPlugins,
+    WorldPolicy,
 )
 from canonarc.cli import main as cli_main
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.observability import CoLocationObservabilityPolicy, ExplicitWitnessPolicy
+from compat import apply_delta
 
 
-def _build_sally_anne_engine(db_path: str | Path = ":memory:") -> CanonArcEngine:
-    engine = CanonArcEngine(db_path, epistemic_default="closed")
-    engine.register_entity(EntityRecord(entity_id="char_sally", canonical_name="Sally"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_anne", canonical_name="Anne"), step=0)
-    engine.register_entity(
+def _build_sally_anne_world(db_path: str | Path = ":memory:") -> World:
+    world = World(db_path, policy=WorldPolicy(epistemic_default="closed"))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_sally", canonical_name="Sally"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_anne", canonical_name="Anne"), step=0)
+    tl.entities.register(
         EntityRecord(
             entity_id="item_marble",
             kind="artifact",
@@ -31,14 +33,14 @@ def _build_sally_anne_engine(db_path: str | Path = ":memory:") -> CanonArcEngine
         ),
         step=0,
     )
-    engine.record_common_knowledge(
+    tl.epistemics.record_common_knowledge(
         1,
         group_members=["char_sally", "char_anne"],
         target_type="entity",
         target_key="item_marble",
         as_of_step=1,
     )
-    engine.apply_delta(
+    apply_delta(tl, 
         2,
         StepDelta(
             entities=[EntityDelta(entity_id="item_marble", state={"location": "box"})],
@@ -53,15 +55,16 @@ def _build_sally_anne_engine(db_path: str | Path = ":memory:") -> CanonArcEngine
             ],
         ),
     )
-    return engine
+    return world
 
 
 def test_epistemic_diff_subjective_vs_omniscient() -> None:
-    engine = _build_sally_anne_engine()
+    world = _build_sally_anne_world()
+    tl = world.timeline("main")
 
     # Subjective (anti-metagaming) from Sally's perspective:
     # Sally believes marble is in basket, and believes Anne also believes basket -> 0 gaps!
-    sally_subj = engine.epistemic_diff(
+    sally_subj = tl.epistemics.diff(
         "char_sally", "char_anne", at_step=2, perspective="subjective"
     )
     assert sally_subj.perspective == "subjective"
@@ -69,7 +72,7 @@ def test_epistemic_diff_subjective_vs_omniscient() -> None:
 
     # Subjective from Anne's perspective:
     # Anne knows marble is in box (step 2), and knows Sally thinks it is in basket (step 1) -> stale gap, no ground truth leak
-    anne_subj = engine.epistemic_diff(
+    anne_subj = tl.epistemics.diff(
         "char_anne", "char_sally", at_step=2, perspective="subjective"
     )
     assert len(anne_subj.gaps) == 1
@@ -85,22 +88,23 @@ def test_epistemic_diff_subjective_vs_omniscient() -> None:
 
     # Omniscient from Sally vs Anne:
     # Compares Sally's 1st-order belief (basket) vs Anne's 1st-order belief (box), with ground truth attached
-    omni = engine.epistemic_diff(
+    omni = tl.epistemics.diff(
         "char_sally", "char_anne", at_step=2, perspective="omniscient"
     )
     assert len(omni.gaps) == 1
     ogap = omni.gaps[0]
     assert ogap.gap_kind == "stale"
     assert ogap.ground_truth_value == {"location": "box"}
-    engine.close()
+    world.close()
 
 
 def test_epistemic_diff_missing_deceived_false_and_session() -> None:
-    engine = CanonArcEngine(":memory:", epistemic_default="closed")
-    engine.register_entity(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
+    world = World(":memory:", policy=WorldPolicy(epistemic_default="closed"))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
 
-    engine.apply_delta(
+    apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -144,7 +148,7 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
     )
 
     # Filter by target_types=["episode"]
-    ep_only = engine.epistemic_diff(
+    ep_only = tl.epistemics.diff(
         "char_alice",
         "char_bob",
         at_step=1,
@@ -156,7 +160,7 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
     assert ep_only.gaps[0].gap_kind == "deceived"
 
     # Full subjective diff includes both missing entity and deceived episode
-    full_diff = engine.session("main").epistemic_diff(
+    full_diff = tl.epistemics.diff(
         "char_alice", "char_bob", at_step=1, perspective="subjective"
     )
     by_key = {(g.target_type, g.target_key): g for g in full_diff.gaps}
@@ -164,8 +168,8 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
     assert by_key[("episode", "ep_secret")].gap_kind == "deceived"
 
     # Inference false belief on a branch
-    branch_sess = engine.session("main").branch(1, "what_if")
-    branch_sess.record_belief(
+    branch_tl = tl.branch(1, "what_if")
+    branch_tl.epistemics.record_belief(
         2,
         observer_chain=["char_alice", "char_bob"],
         target_type="entity",
@@ -173,18 +177,18 @@ def test_epistemic_diff_missing_deceived_false_and_session() -> None:
         source="inference",
         believed_payload={"mood": "calm"},
     )
-    branch_diff = branch_sess.epistemic_diff(
+    branch_diff = branch_tl.epistemics.diff(
         "char_alice", "char_bob", at_step=2, perspective="subjective", target_types=["entity"]
     )
     assert len(branch_diff.gaps) == 1
     assert branch_diff.gaps[0].gap_kind == "false"
-    engine.close()
+    world.close()
 
 
 def test_cli_inspect_pov_chain_and_epistemic_diff(tmp_path: Path, capsys) -> None:
     db_path = tmp_path / "sally_anne.db"
-    engine = _build_sally_anne_engine(db_path)
-    engine.close()
+    world = _build_sally_anne_world(db_path)
+    world.close()
 
     # 1. canonarc inspect --pov-chain char_anne>char_sally --step 4 --epistemic-default closed --json
     rc = cli_main(
@@ -257,11 +261,12 @@ def test_explicit_witness_policy_no_duplicate_rows_and_override_precedence() -> 
     policy = ExplicitWitnessPolicy()
     assert isinstance(policy, ObservabilityPolicy)
 
-    engine = CanonArcEngine(":memory:", observability_policy=policy)
-    engine.register_entity(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
+    world = World(":memory:", plugins=WorldPlugins(observability=policy))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
 
-    engine.apply_delta(
+    apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -287,21 +292,21 @@ def test_explicit_witness_policy_no_duplicate_rows_and_override_precedence() -> 
     )
 
     # Verify exactly 2 rows in epistemic_states (1 derived group row + 1 explicit suppression row, no duplicates)
-    count = engine.store.conn.execute(  # type: ignore[attr-defined]
+    count = world.store.conn.execute(  # type: ignore[attr-defined]
         "SELECT COUNT(*) FROM epistemic_states WHERE target_type = 'episode' AND target_key = 'ep_meeting'"
     ).fetchone()[0]
     assert count == 2
 
     # Alice knows ep_meeting, Bob's explicit suppression won
     alice_eps = {
-        b.target_key for b in engine.resolve_pov(["char_alice"], at_step=1, epistemic_default="closed")
+        b.target_key for b in tl.epistemics.resolve_pov(["char_alice"], at_step=1, epistemic_default="closed")
     }
     bob_eps = {
-        b.target_key for b in engine.resolve_pov(["char_bob"], at_step=1, epistemic_default="closed")
+        b.target_key for b in tl.epistemics.resolve_pov(["char_bob"], at_step=1, epistemic_default="closed")
     }
     assert "ep_meeting" in alice_eps
     assert "ep_meeting" not in bob_eps
-    engine.close()
+    world.close()
 
 
 def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
@@ -314,29 +319,26 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
     )
     assert isinstance(policy, ObservabilityPolicy)
 
-    engine = CanonArcEngine(
-        ":memory:",
-        epistemic_default="closed",
-        observability_policy=policy,
-    )
+    world = World(":memory:", policy=WorldPolicy(epistemic_default="closed"), plugins=WorldPlugins(observability=policy))
+    tl = world.timeline("main")
     # Seed characters and objects
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_sally", canonical_name="Sally", state={"location": "loc_kitchen"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_anne", canonical_name="Anne", state={"location": "loc_kitchen"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_charlie", canonical_name="Charlie", state={"location": "loc_vault"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_bob", canonical_name="Bob", state={"location": "loc_kitchen"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="item_marble",
             kind="artifact",
@@ -347,7 +349,7 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
     )
 
     # Step 1: Marble placed in basket inside loc_kitchen -> Sally, Anne, Bob co-witness automatically
-    engine.apply_delta(
+    apply_delta(tl, 
         1,
         StepDelta(
             entities=[
@@ -360,7 +362,7 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
     )
 
     # Step 2: Sally leaves loc_kitchen for loc_garden
-    engine.apply_delta(
+    apply_delta(tl, 
         2,
         StepDelta(
             entities=[EntityDelta(entity_id="char_sally", state={"location": "loc_garden"})]
@@ -368,7 +370,7 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
     )
 
     # Step 3: Anne moves marble to box in loc_kitchen (Sally is in loc_garden -> gets NO update!)
-    engine.apply_delta(
+    apply_delta(tl, 
         3,
         StepDelta(
             entities=[
@@ -390,10 +392,10 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
 
     # Order 1: Anne sees container='box' (aligned); Sally still sees container='basket' (stale)
     anne_pov = {
-        (b.target_type, b.target_key): b for b in engine.resolve_pov(["char_anne"], at_step=3)
+        (b.target_type, b.target_key): b for b in tl.epistemics.resolve_pov(["char_anne"], at_step=3)
     }
     sally_pov = {
-        (b.target_type, b.target_key): b for b in engine.resolve_pov(["char_sally"], at_step=3)
+        (b.target_type, b.target_key): b for b in tl.epistemics.resolve_pov(["char_sally"], at_step=3)
     }
     assert anne_pov[("entity", "item_marble")].believed_value["container"] == "box"  # type: ignore[index]
     assert anne_pov[("entity", "item_marble")].truth_status == "aligned"
@@ -405,23 +407,23 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
 
     # Order 2 & 3 automatically resolved from the Step-1 group row!
     anne_sally = {
-        b.target_key: b for b in engine.resolve_pov(["char_anne", "char_sally"], at_step=3)
+        b.target_key: b for b in tl.epistemics.resolve_pov(["char_anne", "char_sally"], at_step=3)
     }
     assert anne_sally["item_marble"].believed_value["container"] == "basket"  # type: ignore[index]
     assert anne_sally["item_marble"].truth_status == "stale"
 
     # Subjective epistemic_diff works out-of-the-box with CoLocationObservabilityPolicy!
-    anne_diff = engine.epistemic_diff(
+    anne_diff = tl.epistemics.diff(
         "char_anne", "char_sally", at_step=3, perspective="subjective", target_types=["entity"]
     )
     assert any(g.target_key == "item_marble" and g.gap_kind == "stale" for g in anne_diff.gaps)
-    sally_diff = engine.epistemic_diff(
+    sally_diff = tl.epistemics.diff(
         "char_sally", "char_anne", at_step=3, perspective="subjective", target_types=["entity"]
     )
     assert not any(g.target_key == "item_marble" for g in sally_diff.gaps)
 
     # Step 4: Restricted room — Charlie is in loc_vault but restricted from observing loc_vault
-    engine.apply_delta(
+    apply_delta(tl, 
         4,
         StepDelta(
             entities=[
@@ -434,11 +436,11 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
             ]
         ),
     )
-    charlie_pov = {b.target_key for b in engine.resolve_pov(["char_charlie"], at_step=4)}
+    charlie_pov = {b.target_key for b in tl.epistemics.resolve_pov(["char_charlie"], at_step=4)}
     assert "item_relic" not in charlie_pov
 
     # Step 5: Hidden triggers — hidden state key suppresses co-located propagation; agent trigger excludes Bob
-    engine.apply_delta(
+    apply_delta(tl, 
         5,
         StepDelta(
             entities=[
@@ -457,10 +459,10 @@ def test_colocation_observability_policy_sally_anne_and_restrictions() -> None:
             ]
         ),
     )
-    anne_5 = {b.target_key for b in engine.resolve_pov(["char_anne"], at_step=5)}
-    bob_5 = {b.target_key for b in engine.resolve_pov(["char_bob"], at_step=5)}
+    anne_5 = {b.target_key for b in tl.epistemics.resolve_pov(["char_anne"], at_step=5)}
+    bob_5 = {b.target_key for b in tl.epistemics.resolve_pov(["char_bob"], at_step=5)}
     assert "item_switch" not in anne_5
     assert "item_switch" not in bob_5
     assert "item_trap" in anne_5
     assert "item_trap" not in bob_5
-    engine.close()
+    world.close()

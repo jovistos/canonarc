@@ -4,26 +4,29 @@ import re
 
 import pytest
 
-from canonarc import (
+from canonarc import EntityRecord, World, WorldPlugins, WorldPolicy
+from canonarc.audit import (
+    AuditContext,
+    AuditService,
+    CallableAuditRule,
+    ExonymLeakRule,
+    ScriptConsistencyRule,
+    TargetTermComplianceRule,
+)
+from canonarc.engine import RetrievalQuery
+from canonarc.policy import TextPolicy
+from canonarc.resolver import DefaultLexicalResolver
+from canonarc.text_masking import (
     COMMON_MARKUP_PATTERNS,
     MARKUP_BRACKET_PLACEHOLDERS,
     MARKUP_HTML_TAGS,
     MARKUP_MARKDOWN_IMAGES,
-    AuditContext,
-    CallableAuditRule,
-    CanonArcEngine,
-    DefaultLexicalResolver,
-    EntityRecord,
-    ExonymLeakRule,
-    HeuristicVoiceQualityScorer,
-    IngestionGate,
-    ScriptConsistencyRule,
-    TargetTermComplianceRule,
-    TranslationPreset,
     compile_ignore_patterns,
     mask_ignored_spans,
     strip_ignored_spans,
 )
+from canonarc.voice import HeuristicVoiceQualityScorer, IngestionGate
+from compat import harvest_voice
 
 
 def test_text_masking_utilities_preserve_offsets_and_newlines() -> None:
@@ -105,12 +108,9 @@ def test_resolver_ignores_markup_and_fixes_multiword_fuzzy_windows() -> None:
 
 
 def test_engine_retrieve_context_and_halo_respect_ignore_patterns() -> None:
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        ignore_patterns=COMMON_MARKUP_PATTERNS,
-    )
-    engine.seed_entities(
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    tl = world.timeline("main")
+    tl.entities.seed(
         [
             EntityRecord(
                 entity_id="char_arthur",
@@ -127,10 +127,12 @@ def test_engine_retrieve_context_and_halo_respect_ignore_patterns() -> None:
         ]
     )
 
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         1,
-        text="![View of London](img/london.png) [[IMG_1]] He stepped onto the pier.",
-        prev_text="<!-- London --> <b>Arthur</b> checked his pocket watch.",
+        query=RetrievalQuery(
+            text="![View of London](img/london.png) [[IMG_1]] He stepped onto the pier.",
+            prev_text="<!-- London --> <b>Arthur</b> checked his pocket watch.",
+        ),
     )
     entity_ids = {e.entity_id for e in ctx.entities}
     assert "char_arthur" in entity_ids
@@ -164,15 +166,10 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
     assert "[[IMG_2]]" not in html_cands[0].text
     assert "marble cathedral" in html_cands[0].text
 
-    # Wire through CanonArcEngine.harvest_voice() end-to-end
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0),
-        voice_scorer=HeuristicVoiceQualityScorer(),
-        ignore_patterns=COMMON_MARKUP_PATTERNS,
-    )
-    engine.seed_entities(
+    # Wire through harvest_voice(tl, StepTransaction,) end-to-end
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)), plugins=WorldPlugins(gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0), voice_scorer=HeuristicVoiceQualityScorer()))
+    tl = world.timeline("main")
+    tl.entities.seed(
         [
             EntityRecord(entity_id="char_arthur", canonical_name="Arthur", kind="character"),
         ]
@@ -185,9 +182,9 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
         '"We cannot trust <i>anyone</i> inside this marble cathedral until the lantern burns out completely. [[IMG_2]]"'
     )
 
-    with engine.step_transaction(1, text=narrator_with_img) as tx:
-        exemplars = tx.harvest_voice(narrator_with_img)
-        tx.commit()
+    with tl.step(1, RetrievalQuery(text=narrator_with_img)) as tx:
+        exemplars = harvest_voice(tl, tx,narrator_with_img)
+        tx.set_checkpoint()
 
     assert len(exemplars) == 1
     ex = exemplars[0]
@@ -201,37 +198,34 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
     assert gate.extract_candidates('<span class="a very long attribute value with many distinct words here">Hello.</span>') == []
 
     # 4. Unexpected artifacts (not in ignore_patterns) STILL incur Gate-2 penalty
-    unexpected_engine = CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0),
-        voice_scorer=HeuristicVoiceQualityScorer(),
-        ignore_patterns=[MARKUP_HTML_TAGS, MARKUP_BRACKET_PLACEHOLDERS, MARKUP_MARKDOWN_IMAGES],
-    )
-    unexpected_engine.seed_entities(
+    unexpected_world = World(":memory:", policy=WorldPolicy(text=TextPolicy(
+            ignore_patterns=(MARKUP_HTML_TAGS, MARKUP_BRACKET_PLACEHOLDERS, MARKUP_MARKDOWN_IMAGES)
+        )), plugins=WorldPlugins(gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0), voice_scorer=HeuristicVoiceQualityScorer()))
+    unexpected_tl = unexpected_world.timeline("main")
+    unexpected_tl.entities.seed(
         [EntityRecord(entity_id="char_arthur", canonical_name="Arthur", kind="character")]
     )
     dirty_line = (
         'Arthur muttered, "We cannot trust anyone inside this marble cathedral until TODO fix this line."'
     )
-    with unexpected_engine.step_transaction(1, text=dirty_line) as tx:
-        rejected = tx.harvest_voice(dirty_line)
-        tx.commit()
+    with unexpected_tl.step(1, RetrievalQuery(text=dirty_line)) as tx:
+        rejected = harvest_voice(tl, tx,dirty_line)
+        tx.set_checkpoint()
     assert rejected == []
 
 
 def test_audit_rules_respect_engine_ignore_patterns_and_preserve_snippets() -> None:
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        ignore_patterns=COMMON_MARKUP_PATTERNS,
-        audit_rules=[
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    tl = world.timeline("main")
+    audit = AuditService(
+        tl,
+        rules=[
             ExonymLeakRule(),
             TargetTermComplianceRule(),
             ScriptConsistencyRule(),
         ],
     )
-    engine.seed_entities(
+    tl.entities.seed(
         [
             EntityRecord(
                 entity_id="loc_vienna",
@@ -252,9 +246,9 @@ def test_audit_rules_respect_engine_ignore_patterns_and_preserve_snippets() -> N
     source_clean = "<!-- Vienna --> ![Map of Vienna](vienna.png) <b>Hercule Poirot</b> arrived. [[IMG_1]]"
     target_clean = "![Map of Vienna](vienna.png) <b>Еркил</b> <i>Поаро</i> је стигао. [[IMG_1]] {player_name}"
 
-    with engine.step_transaction(1, text=source_clean, lang="sr-Cyrl") as tx:
-        report = tx.audit_draft(target_clean, lang="sr-Cyrl")
-        tx.commit()
+    with tl.step(1, RetrievalQuery(text=source_clean, lang="sr-Cyrl")) as tx:
+        report = audit.audit_draft(tx.context, target_clean, lang="sr-Cyrl", source_text=tx.text)
+        tx.set_checkpoint()
 
     assert report.passed, report.summary()
     assert report.issues == []
@@ -263,9 +257,9 @@ def test_audit_rules_respect_engine_ignore_patterns_and_preserve_snippets() -> N
     source_leak = "Hercule Poirot left Vienna yesterday."
     target_leak = "[[IMG_1]] <b>Еркил Поаро</b> је напустио Vienna јуче."
 
-    with engine.step_transaction(2, text=source_leak, lang="sr-Cyrl") as tx:
-        leak_report = tx.audit_draft(target_leak, lang="sr-Cyrl")
-        tx.commit()
+    with tl.step(2, RetrievalQuery(text=source_leak, lang="sr-Cyrl")) as tx:
+        leak_report = audit.audit_draft(tx.context, target_leak, lang="sr-Cyrl", source_text=tx.text)
+        tx.set_checkpoint()
 
     exonym_issues = leak_report.by_code("exonym_leak")
     assert len(exonym_issues) == 1
@@ -288,17 +282,18 @@ def test_custom_text_normalizer_and_audit_context_helpers() -> None:
         seen_masked.append((ctx.masked_source_text, ctx.masked_target_text))
         return []
 
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(),
-        ignore_patterns=[r"\[\[IMG_\d+\]\]"],
-        text_normalizer=strip_custom_shortcodes,
-        audit_rules=[
+    world = World(":memory:", policy=WorldPolicy(
+            text=TextPolicy(ignore_patterns=(r"\[\[IMG_\d+\]\]",)),
+        ), plugins=WorldPlugins(text_normalizer=strip_custom_shortcodes))
+    tl = world.timeline("main")
+    audit = AuditService(
+        tl,
+        rules=[
             ExonymLeakRule(),
             CallableAuditRule("inspect", inspect_rule),
         ],
     )
-    engine.seed_entities(
+    tl.entities.seed(
         [
             EntityRecord(
                 entity_id="loc_vienna",
@@ -309,9 +304,9 @@ def test_custom_text_normalizer_and_audit_context_helpers() -> None:
         ]
     )
 
-    with engine.step_transaction(1, text="::SCENE_START:: [[IMG_1]] Vienna") as tx:
-        report = tx.audit_draft("::SCENE_START:: [[IMG_1]] Vienna")
-        tx.commit()
+    with tl.step(1, RetrievalQuery(text="::SCENE_START:: [[IMG_1]] Vienna")) as tx:
+        report = audit.audit_draft(tx.context, "::SCENE_START:: [[IMG_1]] Vienna", source_text=tx.text)
+        tx.set_checkpoint()
 
     assert not report.passed
     assert len(seen_masked) == 1

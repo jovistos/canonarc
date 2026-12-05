@@ -2,22 +2,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from canonarc import (
-    CanonArcEngine,
-    EntityDelta,
-    EpisodeRecord,
-    NarrativeToMPreset,
-    StepDelta,
-    build_extraction_schema,
-)
+from canonarc import EpisodeRecord, StepDelta, World
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EntityDelta
+from canonarc.presets import NarrativeToMAdapter, narrative_tom_config
 from canonarc.presets.formatting import _order_episodes
+from canonarc.workflows.extraction import (
+    build_extraction_schema,
+    normalize_delta_for_timeline,
+)
+from compat import apply_delta
 
 
 def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
-    engine = CanonArcEngine(":memory:", preset=NarrativeToMPreset(order_episodes_by="step"))
-    engine.commit_step(
+    world = World(":memory:", policy=narrative_tom_config())
+    tl = world.timeline("main")
+    tl.commit_step(
         1,
-        StepDelta(
+        delta=StepDelta(
             entities=[
                 EntityDelta(entity_id="alice", canonical_name="Alice", kind="character"),
                 EntityDelta(entity_id="bob", canonical_name="Bob", kind="character"),
@@ -27,7 +29,7 @@ def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
 
     # Reverse-alphabetical episode_ids, and ascending salience so score order
     # would also invert chronological order.
-    committed = engine.apply_delta(
+    committed = apply_delta(tl, 
         2,
         StepDelta(
             episodes=[
@@ -61,7 +63,7 @@ def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
     assert [ep.seq for ep in committed] == [1, 2, 3]
 
     # query_episodes should return chronological (step, seq) order
-    queried = engine.store.query_episodes(timeline_id="main", cutoff_step=2)
+    queried = tl.episodes.query(cutoff_step=2)
     assert [ep.episode_id for ep in queried] == [
         "ep_z_put_tomato",
         "ep_m_alice_leaves",
@@ -70,10 +72,12 @@ def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
 
     # Retrieval in score order may scramble same-step episodes, but step ordering
     # in formatting must restore exact insertion order.
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         3,
-        text="Where is the tomato?",
-        top_k_episodes=10,
+        RetrievalQuery(
+            text="Where is the tomato?",
+            top_k_episodes=10,
+        ),
     )
     ordered = _order_episodes(ctx.episodes, "step")
     assert [ep.episode_id for ep in ordered] == [
@@ -82,7 +86,7 @@ def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
         "ep_a_bob_moves_tomato",
     ]
 
-    prompt = engine.preset.format_prompt_context(ctx)
+    prompt = NarrativeToMAdapter(order_episodes_by="step").render(ctx)
     pos1 = prompt.index("Alice puts the tomato in the basket.")
     pos2 = prompt.index("Alice leaves the kitchen.")
     pos3 = prompt.index("Bob moves the tomato from the basket to the drawer.")
@@ -90,7 +94,8 @@ def test_same_step_insertion_order_preserved_over_alphabetical_ids() -> None:
 
 
 def test_same_step_omitted_ids_via_normalize_delta_preserve_extraction_order() -> None:
-    engine = CanonArcEngine(":memory:", preset=NarrativeToMPreset(order_episodes_by="step"))
+    world = World(":memory:", policy=narrative_tom_config())
+    tl = world.timeline("main")
     raw_delta = StepDelta(
         episodes=[
             EpisodeRecord(summary="First event in step 1."),
@@ -99,11 +104,11 @@ def test_same_step_omitted_ids_via_normalize_delta_preserve_extraction_order() -
             EpisodeRecord(summary="Fourth event in step 1."),
         ]
     )
-    norm = engine.normalize_delta(raw_delta, step=1)
-    committed = engine.apply_delta(1, norm)
+    norm = normalize_delta_for_timeline(tl, raw_delta, step=1)
+    committed = apply_delta(tl, 1, norm)
     assert [ep.seq for ep in committed] == [1, 2, 3, 4]
 
-    ctx = engine.retrieve_context(2, text="event", top_k_episodes=10)
+    ctx = tl.retrieve_context(2, RetrievalQuery(text="event", top_k_episodes=10))
     ordered = _order_episodes(ctx.episodes, "step")
     assert [ep.summary for ep in ordered] == [
         "First event in step 1.",
@@ -114,8 +119,9 @@ def test_same_step_omitted_ids_via_normalize_delta_preserve_extraction_order() -
 
 
 def test_multiple_writes_to_same_step_increment_seq_and_upsert_preserves_seq() -> None:
-    engine = CanonArcEngine(":memory:")
-    first_batch = engine.apply_delta(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    first_batch = apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -124,7 +130,7 @@ def test_multiple_writes_to_same_step_increment_seq_and_upsert_preserves_seq() -
             ]
         ),
     )
-    second_batch = engine.apply_delta(
+    second_batch = apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -136,7 +142,7 @@ def test_multiple_writes_to_same_step_increment_seq_and_upsert_preserves_seq() -
     assert [ep.seq for ep in second_batch] == [3]
 
     # Updating ep_z via INSERT OR REPLACE should keep seq=1
-    updated = engine.apply_delta(
+    updated = apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -146,7 +152,7 @@ def test_multiple_writes_to_same_step_increment_seq_and_upsert_preserves_seq() -
     )
     assert updated[0].seq == 1
 
-    queried = engine.store.query_episodes(timeline_id="main", cutoff_step=1)
+    queried = tl.episodes.query(cutoff_step=1)
     assert [(ep.episode_id, ep.seq, ep.summary) for ep in queried] == [
         ("ep_z", 1, "First (edited)"),
         ("ep_m", 2, "Second"),
@@ -155,8 +161,9 @@ def test_multiple_writes_to_same_step_increment_seq_and_upsert_preserves_seq() -
 
 
 def test_export_snapshot_preserves_episode_seq(tmp_path: Path) -> None:
-    engine = CanonArcEngine(":memory:")
-    engine.apply_delta(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    apply_delta(tl, 
         1,
         StepDelta(
             episodes=[
@@ -166,11 +173,11 @@ def test_export_snapshot_preserves_episode_seq(tmp_path: Path) -> None:
         ),
     )
     snap_path = tmp_path / "snap.db"
-    engine.store.export_snapshot(snap_path, timeline_id="main", at_step=1)
+    tl.export_snapshot(snap_path, at_step=1)
 
-    exported = CanonArcEngine(snap_path)
+    exported = World(snap_path)
     try:
-        queried = exported.store.query_episodes(timeline_id="main", cutoff_step=1)
+        queried = exported.timeline("main").episodes.query(cutoff_step=1)
         assert [(ep.episode_id, ep.seq) for ep in queried] == [("ep_z", 1), ("ep_a", 2)]
     finally:
         exported.close()
@@ -178,5 +185,5 @@ def test_export_snapshot_preserves_episode_seq(tmp_path: Path) -> None:
 
 def test_build_extraction_schema_strips_seq() -> None:
     schema = build_extraction_schema()
-    ep_props = schema["$defs"]["EpisodeRecord"]["properties"]
+    ep_props = schema["$defs"]["EpisodeInput"]["properties"]
     assert "seq" not in ep_props

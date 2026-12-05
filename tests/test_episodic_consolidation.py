@@ -5,27 +5,24 @@ from typing import Any
 
 import pytest
 
-from canonarc import (
-    CachedDeltaExtractor,
+from canonarc import EntityRecord, EpisodeRecord, StepDelta, Timeline, World, WorldPlugins, WorldPolicy
+from canonarc.engine import ConsolidationConfig, RetrievalQuery
+from canonarc.episodic import (
     CallableEpisodeConsolidator,
-    CallableExtractor,
-    CanonArcEngine,
     ConsolidationSummary,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
     HeuristicEpisodeConsolidator,
-    SchemaPolicy,
-    StepDelta,
-    TimelineBranchConflictError,
-    TokenUsage,
-    TranslationPreset,
+)
+from canonarc.extractors import CachedDeltaExtractor, CallableExtractor, TokenUsage
+from canonarc.models import EntityDelta
+from canonarc.store import TimelineBranchConflictError
+from canonarc.workflows.consolidation import (
+    LLMEpisodeConsolidator,
     build_consolidation_prompt,
 )
 
 
-def _seed_basic_cast(engine: CanonArcEngine) -> None:
-    engine.seed_entities(
+def _seed_basic_cast(tl: Timeline) -> None:
+    tl.entities.seed(
         [
             EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"),
             EntityRecord(entity_id="char_marcus", canonical_name="Marcus", kind="character"),
@@ -66,10 +63,11 @@ def test_llm_consolidation_auto_with_retry_usage_and_cache(tmp_path):
     )
     cached = CachedDeltaExtractor(extractor, cache_dir=tmp_path / "cache")
 
-    with CanonArcEngine(":memory:", extractor=cached) as engine:
-        _seed_basic_cast(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         for s in (1, 2, 3):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[
                     EpisodeRecord(
@@ -84,7 +82,7 @@ def test_llm_consolidation_auto_with_retry_usage_and_cache(tmp_path):
                 ],
             )
         # High-salience episode should remain untouched
-        engine.index_episodes(
+        tl.episodes.index(
             step=4,
             episodes=[
                 EpisodeRecord(
@@ -97,14 +95,14 @@ def test_llm_consolidation_auto_with_retry_usage_and_cache(tmp_path):
             ],
         )
 
-        assert engine.count_consolidatable_episodes(step=10, before_step=5, chapter_id="ch_1") == 3
+        assert tl.episodes.count_consolidatable(step=10, before_step=5, chapter_id="ch_1") == 3
 
-        results = engine.consolidate_episodes_auto(
+        results = tl.episodes.consolidate_auto(
             step=10,
             before_step=5,
             chapter_id="ch_1",
-            max_salience=4.0,
-            min_episodes=3,
+            consolidator=LLMEpisodeConsolidator(cached),
+            config=ConsolidationConfig(max_salience=4.0, min_episodes=3),
         )
         assert len(results) == 1
         ep = results[0]
@@ -126,26 +124,29 @@ def test_llm_consolidation_auto_with_retry_usage_and_cache(tmp_path):
         assert len(usage_events) == 2
         assert extractor.total_usage.prompt_tokens == 220
 
-        remaining = {e.episode_id for e in engine.query_episodes(cutoff_step=20)}
+        remaining = {e.episode_id for e in tl.episodes.query(cutoff_step=20)}
         assert "ep_betrayal" in remaining
         assert ep.episode_id in remaining
         assert "ep_patrol_1" not in remaining
 
         # Running again is a zero-LLM no-op
-        again = engine.consolidate_episodes_auto(step=11, before_step=5, chapter_id="ch_1")
+        again = tl.episodes.consolidate_auto(
+            step=11,
+            before_step=5,
+            chapter_id="ch_1",
+            consolidator=LLMEpisodeConsolidator(cached),
+        )
         assert again == []
         assert len(calls) == 2
 
 
 def test_consolidate_chapter_and_timeline_session():
-    """consolidate_chapter only compacts the specified chapter and mirrors cleanly on TimelineSession."""
-    with CanonArcEngine(
-        ":memory:",
-        episode_consolidator=HeuristicEpisodeConsolidator(default_salience=6.0),
-    ) as engine:
-        _seed_basic_cast(engine)
+    """consolidate_chapter only compacts the specified chapter on Timeline."""
+    with World(":memory:", plugins=WorldPlugins(episode_consolidator=HeuristicEpisodeConsolidator(default_salience=6.0))) as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         for s in (1, 2, 3):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[
                     EpisodeRecord(
@@ -158,7 +159,7 @@ def test_consolidate_chapter_and_timeline_session():
                 ],
             )
         for s in (4, 5, 6):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[
                     EpisodeRecord(
@@ -171,15 +172,14 @@ def test_consolidate_chapter_and_timeline_session():
                 ],
             )
 
-        session = engine.session("main")
-        assert session.count_consolidatable_episodes(step=6, before_step=7, chapter_id="ch_1") == 3
-        compacted = session.consolidate_chapter(step=6, chapter_id="ch_1")
+        assert tl.episodes.count_consolidatable(step=6, before_step=7, chapter_id="ch_1") == 3
+        compacted = tl.episodes.consolidate_chapter(step=6, chapter_id="ch_1")
         assert len(compacted) == 1
         assert compacted[0].chapter_id == "ch_1"
         assert compacted[0].step == 3
         assert set(compacted[0].consolidated_from) == {"ep_ch1_1", "ep_ch1_2", "ep_ch1_3"}
 
-        remaining_ids = {e.episode_id for e in session.query_episodes(cutoff_step=10)}
+        remaining_ids = {e.episode_id for e in tl.episodes.query(cutoff_step=10)}
         assert {"ep_ch2_4", "ep_ch2_5", "ep_ch2_6"}.issubset(remaining_ids)
         assert "ep_ch1_1" not in remaining_ids
 
@@ -196,30 +196,35 @@ def test_min_episodes_noop_and_batch_chunking():
         )
 
     consolidator = CallableEpisodeConsolidator(summarize)
-    with CanonArcEngine(":memory:", episode_consolidator=consolidator) as engine:
-        _seed_basic_cast(engine)
+    with World(":memory:", plugins=WorldPlugins(episode_consolidator=consolidator)) as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         for s in (1, 2):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[EpisodeRecord(episode_id=f"ep_{s}", summary=f"Event {s}", salience=2.0)],
             )
 
         # Fewer than min_episodes=3 => zero calls
-        assert engine.consolidate_episodes_auto(step=10, before_step=10, min_episodes=3) == []
+        assert (
+            tl.episodes.consolidate_auto(
+                step=10, before_step=10, config=ConsolidationConfig(min_episodes=3)
+            )
+            == []
+        )
         assert batch_sizes == []
 
         # Add 5 more (total 7); with batch=3 and min_episodes=2 -> [3, 4] (trailing 1 merged)
         for s in (3, 4, 5, 6, 7):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[EpisodeRecord(episode_id=f"ep_{s}", summary=f"Event {s}", salience=2.0)],
             )
 
-        out = engine.consolidate_episodes_auto(
+        out = tl.episodes.consolidate_auto(
             step=10,
             before_step=10,
-            min_episodes=2,
-            max_episodes_per_batch=3,
+            config=ConsolidationConfig(min_episodes=2, max_episodes_per_batch=3),
         )
         assert len(out) == 2
         assert batch_sizes == [3, 4]
@@ -229,13 +234,11 @@ def test_min_episodes_noop_and_batch_chunking():
 
 def test_provenance_and_deceived_epistemic_protection():
     """Compaction skips episodes pinned by caused_by_episode_id or containing deceived POVs."""
-    with CanonArcEngine(
-        ":memory:",
-        episode_consolidator=HeuristicEpisodeConsolidator(),
-    ) as engine:
-        _seed_basic_cast(engine)
+    with World(":memory:", plugins=WorldPlugins(episode_consolidator=HeuristicEpisodeConsolidator())) as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         # Step 1: low-salience episode that caused an active mood state
-        engine.commit_step(
+        tl.commit_step(
             step=1,
             delta=StepDelta(
                 entities=[
@@ -256,7 +259,7 @@ def test_provenance_and_deceived_epistemic_protection():
             ),
         )
         # Step 2: low-salience episode with a deceived observer
-        engine.index_episodes(
+        tl.episodes.index(
             step=2,
             episodes=[
                 EpisodeRecord(
@@ -267,7 +270,7 @@ def test_provenance_and_deceived_epistemic_protection():
                 )
             ],
         )
-        engine.record_belief(
+        tl.epistemics.record_belief(
             step=2,
             observer_chain=["char_elena"],
             target_type="episode",
@@ -277,7 +280,7 @@ def test_provenance_and_deceived_epistemic_protection():
             is_deceptive=True,
         )
         # Steps 3, 4: ordinary low-salience episodes with different POVs
-        engine.index_episodes(
+        tl.episodes.index(
             step=3,
             episodes=[
                 EpisodeRecord(
@@ -289,7 +292,7 @@ def test_provenance_and_deceived_epistemic_protection():
                 )
             ],
         )
-        engine.index_episodes(
+        tl.episodes.index(
             step=4,
             episodes=[
                 EpisodeRecord(
@@ -303,13 +306,12 @@ def test_provenance_and_deceived_epistemic_protection():
         )
 
         # With preserve_provenance=True and preserve_deceived=True, only ep_plain_1 & ep_plain_2 match
-        assert engine.count_consolidatable_episodes(step=10, before_step=10) == 2
+        assert tl.episodes.count_consolidatable(step=10, before_step=10) == 2
 
-        compacted = engine.consolidate_episodes_auto(
+        compacted = tl.episodes.consolidate_auto(
             step=10,
             before_step=10,
-            min_episodes=2,
-            epistemic_merge="intersection",
+            config=ConsolidationConfig(min_episodes=2, epistemic_merge="intersection"),
         )
         assert len(compacted) == 1
         assert set(compacted[0].consolidated_from) == {"ep_plain_1", "ep_plain_2"}
@@ -317,31 +319,29 @@ def test_provenance_and_deceived_epistemic_protection():
         summary_id = compacted[0].episode_id
         elena_beliefs = {
             b.target_key: b
-            for b in engine.resolve_pov(["char_elena"], at_step=10)
+            for b in tl.epistemics.resolve_pov(["char_elena"], at_step=10)
             if b.target_type == "episode"
         }
         marcus_beliefs = {
             b.target_key: b
-            for b in engine.resolve_pov(["char_marcus"], at_step=10)
+            for b in tl.epistemics.resolve_pov(["char_marcus"], at_step=10)
             if b.target_type == "episode"
         }
         assert elena_beliefs[summary_id].status == "active"
         assert summary_id not in marcus_beliefs
 
-        remaining_ids = {e.episode_id for e in engine.query_episodes(cutoff_step=15)}
+        remaining_ids = {e.episode_id for e in tl.episodes.query(cutoff_step=15)}
         assert "ep_pinned" in remaining_ids
         assert "ep_deceived" in remaining_ids
 
 
 def test_participant_cap_and_chronological_ranking():
     """Participant cap prevents overlap flooding and anchor_step='last_target' preserves recency."""
-    with CanonArcEngine(
-        ":memory:",
-        episode_consolidator=HeuristicEpisodeConsolidator(max_participants=2),
-    ) as engine:
-        _seed_basic_cast(engine)
+    with World(":memory:", plugins=WorldPlugins(episode_consolidator=HeuristicEpisodeConsolidator(max_participants=2))) as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         for s in (1, 2, 3):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[
                     EpisodeRecord(
@@ -357,7 +357,7 @@ def test_participant_cap_and_chronological_ranking():
                 ],
             )
         # Recent Act 5 event
-        engine.index_episodes(
+        tl.episodes.index(
             step=50,
             episodes=[
                 EpisodeRecord(
@@ -369,11 +369,10 @@ def test_participant_cap_and_chronological_ranking():
             ],
         )
 
-        compacted = engine.consolidate_episodes_auto(
+        compacted = tl.episodes.consolidate_auto(
             step=51,
             before_step=10,
-            max_participants=2,
-            anchor_step="last_target",
+            config=ConsolidationConfig(max_participants=2, anchor_step="last_target"),
         )
         assert len(compacted) == 1
         assert len(compacted[0].participants) == 2
@@ -381,11 +380,13 @@ def test_participant_cap_and_chronological_ranking():
         assert compacted[0].step == 3
 
         # Recent Act 5 episode should outrank the older Act 1 summary
-        ctx = engine.retrieve_context(
+        ctx = tl.retrieve_context(
             step=52,
-            text="Elena and Marcus in the Archive Vault",
-            mentions=["Elena", "Marcus"],
-            top_k_episodes=2,
+            query=RetrievalQuery(
+                text="Elena and Marcus in the Archive Vault",
+                mentions=("Elena", "Marcus"),
+                top_k_episodes=2,
+            ),
         )
         assert ctx.episodes[0].episode_id == "ep_act5_recent"
 
@@ -399,41 +400,40 @@ def test_branch_safety_and_tier6_disabled_noop():
         called = True
         return "should not run"
 
-    with CanonArcEngine(
-        ":memory:",
-        episode_consolidator=CallableEpisodeConsolidator(fail_if_called),
-    ) as engine:
-        _seed_basic_cast(engine)
+    with World(":memory:", plugins=WorldPlugins(episode_consolidator=CallableEpisodeConsolidator(fail_if_called))) as world:
+        tl = world.timeline("main")
+        _seed_basic_cast(tl)
         for s in (1, 2, 3):
-            engine.index_episodes(
+            tl.episodes.index(
                 step=s,
                 episodes=[EpisodeRecord(episode_id=f"ep_{s}", summary=f"S{s}", salience=2.0)],
             )
-        engine.branch(at_step=5, name="alt_branch")
+        tl.branch(at_step=5, name="alt_branch")
 
         with pytest.raises(TimelineBranchConflictError):
-            engine.consolidate_episodes_auto(step=10, before_step=5, min_episodes=3)
+            tl.episodes.consolidate_auto(
+                step=10, before_step=5, config=ConsolidationConfig(min_episodes=3)
+            )
         # Branch check happens BEFORE spending LLM tokens
         assert called is False
 
         # force=True overrides
-        res = engine.consolidate_episodes_auto(step=10, before_step=5, min_episodes=3, force=True)
+        res = tl.episodes.consolidate_auto(
+            step=10, before_step=5, config=ConsolidationConfig(min_episodes=3, force=True)
+        )
         assert len(res) == 1
         assert called is True
 
     # Tier 6 disabled (STATE_ONLY) => clean no-op without IndexError
-    with CanonArcEngine(
-        ":memory:",
-        preset=TranslationPreset(policy=SchemaPolicy.state_only()),
-        episode_consolidator=HeuristicEpisodeConsolidator(),
-    ) as engine_no_t6:
-        assert engine_no_t6.count_consolidatable_episodes(step=10, before_step=5) == 0
+    with World(":memory:", policy=WorldPolicy.state_only(), plugins=WorldPlugins(episode_consolidator=HeuristicEpisodeConsolidator())) as world_no_t6:
+        tl_no_t6 = world_no_t6.timeline("main")
+        assert tl_no_t6.episodes.count_consolidatable(step=10, before_step=5) == 0
         assert (
-            engine_no_t6.consolidate_episodes(step=10, before_step=5, summary="noop")
+            tl_no_t6.episodes.consolidate(step=10, before_step=5, summary="noop")
             is None
         )
-        assert engine_no_t6.consolidate_episodes_auto(step=10, before_step=5) == []
-        assert engine_no_t6.consolidate_chapter(step=10, chapter_id="ch_1") == []
+        assert tl_no_t6.episodes.consolidate_auto(step=10, before_step=5) == []
+        assert tl_no_t6.episodes.consolidate_chapter(step=10, chapter_id="ch_1") == []
 
 
 def test_build_consolidation_prompt_format():
