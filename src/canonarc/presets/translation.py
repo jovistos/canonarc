@@ -235,19 +235,14 @@ class TranslationAdapter(BasePromptAdapter):
             sections.append((f"### {heading}", lines))
         return sections
 
-    def render(self, ctx: StepContext) -> str:
-        id_labels: dict[str, str] | None = (
-            None if self.show_entity_ids else self._build_display_labels(ctx)
-        )
-
-        # Tier 1 & 2 binding state block (or Tier 1 lexicon block in LEXICON_ONLY)
-        is_lexicon_only = self.lexicon_only
-        state_header = (
-            self.section_headers["glossary"]
-            if is_lexicon_only
-            else self.section_headers["state"]
-        )
-        glossary_header = self.section_headers["glossary"]
+    def _build_entity_sections(
+        self,
+        ctx: StepContext,
+        *,
+        is_lexicon_only: bool,
+        id_labels: dict[str, str] | None,
+    ) -> tuple[list[str], list[tuple[str | None, list[str]]] | None]:
+        """Builds entity lines and optional glossary subsections per the configured grouping."""
         glossary_sections: list[tuple[str | None, list[str]]] | None = None
 
         if self.entity_grouping == "flat":
@@ -310,6 +305,64 @@ class TranslationAdapter(BasePromptAdapter):
                     glossary_sections = self._group_entity_lines(
                         non_char_entities, is_lexicon_only=False, id_labels=id_labels
                     )
+        return entity_lines, glossary_sections
+
+    def _build_episode_lines(
+        self,
+        ctx: StepContext,
+        id_labels: dict[str, str] | None,
+    ) -> list[str]:
+        """Builds the Tier 6 episodic context block lines."""
+        ep_lines: list[str] = []
+        if ctx.episodes:
+            scene_char_ids = _scene_agent_ids(ctx)
+            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
+                awareness_str = _format_episode_awareness_tags(
+                    ctx,
+                    ep.episode_id,
+                    show_awareness=self.show_awareness,
+                    show_ignorant=self.show_ignorant,
+                    scene_char_ids=scene_char_ids,
+                    id_labels=id_labels,
+                )
+                ep_lines.append(f"- [Step {ep.step}{awareness_str}] {ep.summary}")
+        return ep_lines
+
+    def _build_voice_lines(
+        self,
+        ctx: StepContext,
+        id_labels: dict[str, str] | None,
+    ) -> list[str]:
+        """Builds the Tier 5 voice bank anchor lines."""
+        voice_lines: list[str] = []
+        capped_exemplars = _cap_voice_exemplars_per_speaker(
+            ctx.voice_exemplars, self.max_voice_per_speaker
+        )
+        for ex in capped_exemplars:
+            speaker = ex.speaker_id if id_labels is None else id_labels.get(ex.speaker_id, ex.speaker_id)
+            reg = ex.metadata.get("register", "")
+            reg_str = f" ({reg})" if reg else ""
+            fallback_note = ex.metadata.get("fallback_note", "")
+            note_str = f" {fallback_note}" if fallback_note else ""
+            voice_lines.append(f'- {speaker}{reg_str}{note_str}: "{ex.text}"')
+        return voice_lines
+
+    def render(self, ctx: StepContext) -> str:
+        id_labels: dict[str, str] | None = (
+            None if self.show_entity_ids else self._build_display_labels(ctx)
+        )
+
+        # Tier 1 & 2 binding state block (or Tier 1 lexicon block in LEXICON_ONLY)
+        is_lexicon_only = self.lexicon_only
+        state_header = (
+            self.section_headers["glossary"]
+            if is_lexicon_only
+            else self.section_headers["state"]
+        )
+        glossary_header = self.section_headers["glossary"]
+        entity_lines, glossary_sections = self._build_entity_sections(
+            ctx, is_lexicon_only=is_lexicon_only, id_labels=id_labels
+        )
 
         active_edge_lines = (
             []
@@ -326,33 +379,11 @@ class TranslationAdapter(BasePromptAdapter):
 
         # Tier 6 Episodic context block (when present)
         ep_header = self.section_headers["episodes"]
-        ep_lines: list[str] = []
-        if ctx.episodes:
-            scene_char_ids = _scene_agent_ids(ctx)
-            for ep in _order_episodes(ctx.episodes, self.order_episodes_by):
-                awareness_str = _format_episode_awareness_tags(
-                    ctx,
-                    ep.episode_id,
-                    show_awareness=self.show_awareness,
-                    show_ignorant=self.show_ignorant,
-                    scene_char_ids=scene_char_ids,
-                    id_labels=id_labels,
-                )
-                ep_lines.append(f"- [Step {ep.step}{awareness_str}] {ep.summary}")
+        ep_lines = self._build_episode_lines(ctx, id_labels)
 
         # Tier 5 Voice Bank anchor block
         voice_header = self.section_headers["voice"]
-        voice_lines: list[str] = []
-        capped_exemplars = _cap_voice_exemplars_per_speaker(
-            ctx.voice_exemplars, self.max_voice_per_speaker
-        )
-        for ex in capped_exemplars:
-            speaker = ex.speaker_id if id_labels is None else id_labels.get(ex.speaker_id, ex.speaker_id)
-            reg = ex.metadata.get("register", "")
-            reg_str = f" ({reg})" if reg else ""
-            fallback_note = ex.metadata.get("fallback_note", "")
-            note_str = f" {fallback_note}" if fallback_note else ""
-            voice_lines.append(f'- {speaker}{reg_str}{note_str}: "{ex.text}"')
+        voice_lines = self._build_voice_lines(ctx, id_labels)
 
         rendered, dropped_binding = _render_budgeted_blocks(
             state_header=state_header,
