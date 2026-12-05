@@ -143,6 +143,9 @@ _LAYER2 = (
     "canonarc.episodic",
     "canonarc.resolver",
     "canonarc.inflections",
+    # Private resolver support modules split out of canonarc.resolver.
+    "canonarc._fuzzy_entity",
+    "canonarc._inflection_suffixes",
 )
 _LAYER3 = (
     "canonarc.workflows",
@@ -151,6 +154,9 @@ _LAYER3 = (
     "canonarc.bible",
     "canonarc.analysis",
     "canonarc.cli",
+    # Private CLI support modules split out of canonarc.cli.
+    "canonarc._cli_commands",
+    "canonarc._cli_parsers",
 )
 
 _LAYER_PREFIXES = {
@@ -186,6 +192,15 @@ def _assert_no_upward_imports(graph: dict[str, set[str]], source_layer: int) -> 
 
 def test_package_has_zero_import_cycles() -> None:
     assert _find_cycles(_build_import_graph()) == []
+
+
+def test_every_module_is_layer_classified() -> None:
+    """Every module must belong to a layer, so the DAG gate cannot be bypassed by new files."""
+    graph = _build_import_graph()
+    unclassified = sorted(m for m in graph if m != "canonarc" and _layer_of(m) is None)
+    assert unclassified == [], (
+        "Unclassified modules (add them to _LAYER0.._LAYER3):\n" + "\n".join(unclassified)
+    )
 
 
 def test_layer0_depends_on_nothing_above_it() -> None:
