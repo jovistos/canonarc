@@ -6,26 +6,12 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Self
 
-from .checkpoints import _CheckpointStoreMixin
-from .episodes import _EpisodeStoreMixin
-from .epistemics import _EpistemicStoreMixin
-from .graph import _GraphStoreMixin
-from .migrations import _MigrationStoreMixin, run_schema_migrations
-from .schema import SCHEMA_SQL, SCHEMA_VERSION
-from .timelines import _TimelineStoreMixin
+from .schema import SCHEMA_SQL, SCHEMA_VERSION, run_schema_migrations
 
 
-class CausalStore(
-    _TimelineStoreMixin,
-    _CheckpointStoreMixin,
-    _GraphStoreMixin,
-    _EpistemicStoreMixin,
-    _MigrationStoreMixin,
-    _EpisodeStoreMixin,
-):
-    """Manages SQLite storage, recursive lineage resolution, and time-travel operations."""
+class SQLiteSession:
+    """Owns the SQLite connection, RLock, reentrant transactions, and schema bootstrap."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self.db_path = str(db_path)
@@ -34,6 +20,10 @@ class CausalStore(
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._init_db()
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:
@@ -67,13 +57,11 @@ class CausalStore(
                 "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
-            # Backfill FTS5 index for legacy databases created before episodes_fts existed
             if not self.conn.execute("SELECT 1 FROM episodes_fts LIMIT 1").fetchone():
                 self.conn.execute(
                     "INSERT INTO episodes_fts(rowid, timeline_id, episode_id, summary) "
                     "SELECT rowid, timeline_id, episode_id, summary FROM episodes"
                 )
-            # Ensure default 'main' timeline exists
             cursor = self.conn.cursor()
             cursor.execute("SELECT 1 FROM timelines WHERE timeline_id = 'main'")
             if not cursor.fetchone():
@@ -85,9 +73,3 @@ class CausalStore(
     def close(self) -> None:
         with self._lock:
             self.conn.close()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        self.close()
