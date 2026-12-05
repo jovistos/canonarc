@@ -2,25 +2,29 @@ from __future__ import annotations
 
 import inspect
 import json
-import re
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 
+from ..json_utils import strip_json_fences as _strip_json_fences
 from ..models import StepDelta
 from .usage import TokenUsage, UsageInput
 
 RawStepDelta = str | dict[str, Any] | StepDelta
 CallableReturn = RawStepDelta | tuple[RawStepDelta, UsageInput]
 
-_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
-_ANYWHERE_FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?```", re.DOTALL | re.IGNORECASE)
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-
-
 class DeltaExtractor(Protocol):
-    """Protocol for LLM-backed structured StepDelta extraction."""
+    """Protocol for LLM-backed structured StepDelta extraction.
 
-    def extract_delta(self, prompt: str, scene_text: str) -> StepDelta: ...
+    Implementations receive the static system prompt and dynamic user prompt
+    separately so prefix-cache-friendly extractors can forward them verbatim.
+    """
+
+    def extract_delta(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        scene_text: str,
+    ) -> StepDelta: ...
 
 
 @runtime_checkable
@@ -46,31 +50,15 @@ def resolve_client_model(client: Any) -> str:
 
 
 def validate_json_completion_client(client: Any) -> JsonCompletionClient:
-    """Validates eagerly that ``client`` (and any CachedDeltaExtractor wrapper) supports call_json_api."""
-    from .cached import CachedDeltaExtractor
-
+    """Validates eagerly that ``client`` (and any wrapping adapter) supports call_json_api."""
     if not isinstance(client, JsonCompletionClient):
         raise TypeError(
             f"{type(client).__name__} does not implement JsonCompletionClient.call_json_api()."
         )
-    if isinstance(client, CachedDeltaExtractor):
-        validate_json_completion_client(client.extractor)
+    inner = getattr(client, "extractor", None)
+    if inner is not None and inner is not client:
+        validate_json_completion_client(inner)
     return client
-
-
-def _strip_json_fences(raw: str) -> str:
-    stripped = _THINK_BLOCK_RE.sub("", raw).strip()
-    match = _CODE_FENCE_RE.match(stripped)
-    if match:
-        return match.group(1).strip()
-    any_match = _ANYWHERE_FENCE_RE.search(stripped)
-    if any_match:
-        return any_match.group(1).strip()
-    first_brace = stripped.find("{")
-    last_brace = stripped.rfind("}")
-    if first_brace != -1 and last_brace > first_brace and not stripped.startswith("{"):
-        return stripped[first_brace : last_brace + 1].strip()
-    return stripped
 
 
 def _coerce_step_delta(raw: str | dict[str, Any] | StepDelta) -> StepDelta:
