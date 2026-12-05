@@ -19,6 +19,7 @@ from ..models import (
     VoiceExemplar,
     extract_episode_override_summary,
 )
+from ..policy import GraphPolicy
 from .runtime import EngineContext
 
 
@@ -242,6 +243,103 @@ def prepare_voice_exemplars(
     return [(item, vec.tobytes()) for item, vec in zip(indexed, vectors)]
 
 
+def _prepare_graph_patch_batch(
+    runtime: EngineContext,
+    timeline_id: str,
+    step: int,
+    batch: StepCommitBatch,
+) -> PreparedWriteBatch:
+    """Builds the prepared batch for an already-normalized direct GraphPatch."""
+    return PreparedWriteBatch(
+        timeline_id=timeline_id,
+        step=step,
+        gated_delta=StepDelta(),
+        graph_patch=cast(GraphPatch, batch.graph_patch),
+        prepared_exemplars=tuple(
+            prepare_voice_exemplars(
+                runtime,
+                timeline_id,
+                step,
+                batch.exemplars,
+                bypass_gate=batch.bypass_gate,
+            )
+        ),
+        record_checkpoint=batch.record_checkpoint,
+        content_hash=batch.content_hash,
+        checkpoint_metadata=batch.checkpoint_metadata,
+    )
+
+
+def _prepare_episodes(
+    runtime: EngineContext,
+    timeline_id: str,
+    step: int,
+    gated: StepDelta,
+    *,
+    has_episodes: bool,
+) -> tuple[list[EpisodeRecord], tuple[tuple[EpisodeRecord, bytes], ...]]:
+    """Promotes gated episodes and embeds them outside the transaction."""
+    prepared_episodes: list[EpisodeRecord] = []
+    if has_episodes:
+        for ep in gated.episodes:
+            prepared_episodes.append(
+                prepare_episode_record(
+                    ep,
+                    timeline_id=timeline_id,
+                    step=step,
+                    story_time=(
+                        ep.story_time if ep.story_time is not None else gated.story_time
+                    ),
+                    chapter_id=(
+                        ep.chapter_id if ep.chapter_id is not None else gated.chapter_id
+                    ),
+                    scene_id=(
+                        ep.scene_id if ep.scene_id is not None else gated.scene_id
+                    ),
+                )
+            )
+    return prepared_episodes, tuple(embed_prepared_episodes(runtime, prepared_episodes))
+
+
+def _derive_observation_delta(
+    runtime: EngineContext,
+    timeline_id: str,
+    step: int,
+    cutoff: int,
+    gated: StepDelta,
+    *,
+    prepared_episodes: list[EpisodeRecord],
+    has_episodes: bool,
+    graph: GraphPolicy,
+) -> StepDelta:
+    """Attaches prepared episodes and derives epistemics exactly once."""
+    observation_delta = (
+        gated.model_copy(update={"episodes": prepared_episodes})
+        if prepared_episodes
+        else gated
+    )
+    obs_policy = runtime.observability
+    active_entities: Sequence[EntityRecord] = ()
+    active_edges: Sequence[DirectedEdgeRecord] = ()
+    if obs_policy.requires_active_state:
+        active_entities, _, active_edges = runtime.store.graph.get_active_state(
+            timeline_id, cutoff, include_edges=graph.has_tier(2)
+        )
+    derived = obs_policy.derive_epistemics(
+        step=step,
+        delta=observation_delta,
+        active_entities=active_entities,
+        active_edges=active_edges,
+    )
+    if not has_episodes:
+        derived = [u for u in derived if u.target_type != "episode"]
+    if derived != observation_delta.epistemic_updates:
+        observation_delta = observation_delta.model_copy(
+            update={"epistemic_updates": derived}
+        )
+    return observation_delta
+
+
 class WritePipeline:
     """The single tier-gated, observability-aware, hook-emitting write pipeline.
 
@@ -281,74 +379,24 @@ class WritePipeline:
         if batch.graph_patch is not None:
             # A direct GraphPatch carries already-normalized Tier 1-4 mutations, so it
             # bypasses delta gating and observability derivation entirely.
-            return PreparedWriteBatch(
-                timeline_id=tl,
-                step=step,
-                gated_delta=StepDelta(),
-                graph_patch=batch.graph_patch,
-                prepared_exemplars=tuple(
-                    prepare_voice_exemplars(
-                        runtime,
-                        tl,
-                        step,
-                        batch.exemplars,
-                        bypass_gate=batch.bypass_gate,
-                    )
-                ),
-                record_checkpoint=batch.record_checkpoint,
-                content_hash=batch.content_hash,
-                checkpoint_metadata=batch.checkpoint_metadata,
-            )
+            return _prepare_graph_patch_batch(runtime, tl, step, batch)
 
         gated = gate_delta(runtime, tl, step, delta, cutoff_step=cutoff)
 
-        prepared_episodes: list[EpisodeRecord] = []
-        if has_episodes:
-            for ep in gated.episodes:
-                prepared_episodes.append(
-                    prepare_episode_record(
-                        ep,
-                        timeline_id=tl,
-                        step=step,
-                        story_time=(
-                            ep.story_time if ep.story_time is not None else gated.story_time
-                        ),
-                        chapter_id=(
-                            ep.chapter_id if ep.chapter_id is not None else gated.chapter_id
-                        ),
-                        scene_id=(
-                            ep.scene_id if ep.scene_id is not None else gated.scene_id
-                        ),
-                    )
-                )
-        prepared_episode_pairs = tuple(embed_prepared_episodes(runtime, prepared_episodes))
+        prepared_episodes, prepared_episode_pairs = _prepare_episodes(
+            runtime, tl, step, gated, has_episodes=has_episodes
+        )
 
-        # Derive epistemics exactly once, against the prepared episodes so generated
-        # episode IDs participate in witness derivation.
-        observation_delta = (
-            gated.model_copy(update={"episodes": prepared_episodes})
-            if prepared_episodes
-            else gated
+        observation_delta = _derive_observation_delta(
+            runtime,
+            tl,
+            step,
+            cutoff,
+            gated,
+            prepared_episodes=prepared_episodes,
+            has_episodes=has_episodes,
+            graph=graph,
         )
-        obs_policy = runtime.observability
-        active_entities: Sequence[EntityRecord] = ()
-        active_edges: Sequence[DirectedEdgeRecord] = ()
-        if obs_policy.requires_active_state:
-            active_entities, _, active_edges = runtime.store.graph.get_active_state(
-                tl, cutoff, include_edges=graph.has_tier(2)
-            )
-        derived = obs_policy.derive_epistemics(
-            step=step,
-            delta=observation_delta,
-            active_entities=active_entities,
-            active_edges=active_edges,
-        )
-        if not has_episodes:
-            derived = [u for u in derived if u.target_type != "episode"]
-        if derived != observation_delta.epistemic_updates:
-            observation_delta = observation_delta.model_copy(
-                update={"epistemic_updates": derived}
-            )
 
         epistemic_embeddings = embed_epistemic_updates(
             runtime, observation_delta.epistemic_updates
