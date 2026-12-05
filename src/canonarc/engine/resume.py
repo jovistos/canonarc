@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ..models import ResumePlan, StepCheckpoint, TimelineInfo
 from ..store import TimelineBranchConflictError
-
-if TYPE_CHECKING:
-    from .core import CanonArcEngine
+from .runtime import EngineContext
 
 
 def checkpoint_matches(
@@ -25,6 +23,26 @@ def checkpoint_matches(
             if key not in cp.metadata or cp.metadata[key] != expected:
                 return False
     return True
+
+
+def rollback_timeline(
+    runtime: EngineContext,
+    timeline_id: str,
+    step: int,
+    *,
+    force: bool = False,
+    emit_hooks: bool = True,
+) -> int:
+    """Rolls a timeline back to ``step`` and optionally emits rollback lifecycle hooks.
+
+    Callers that roll back inside a larger transaction should pass ``emit_hooks=False``
+    and emit ``on_rollback`` only after that transaction commits cleanly.
+    """
+    deleted = runtime.store.timelines.rollback_to(timeline_id, step, force=force)
+    if emit_hooks:
+        for hook in runtime.hooks:
+            hook.on_rollback(step, timeline_id, deleted)
+    return deleted
 
 
 def _validate_step_hashes(step_hashes: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -46,7 +64,7 @@ def _validate_step_hashes(step_hashes: Sequence[tuple[int, str]]) -> list[tuple[
 
 
 def _plan_causal_resume(
-    engine: CanonArcEngine,
+    runtime: EngineContext,
     *,
     timeline_id: str,
     tl_info: TimelineInfo | None,
@@ -138,7 +156,7 @@ def _plan_causal_resume(
     rollback_applied = False
     deleted_rows = 0
     if apply_rollback and rollback_to_step is not None:
-        deleted_rows = engine.rollback_to(rollback_to_step, timeline_id=timeline_id, force=force)
+        deleted_rows = rollback_timeline(runtime, timeline_id, rollback_to_step, force=force)
         rollback_applied = True
 
     return ResumePlan(
@@ -159,7 +177,7 @@ def _plan_causal_resume(
 
 
 def _plan_non_causal_resume(
-    engine: CanonArcEngine,
+    runtime: EngineContext,
     *,
     timeline_id: str,
     normalized: Sequence[tuple[int, str]],
@@ -193,12 +211,10 @@ def _plan_non_causal_resume(
     if apply_rollback:
         purge_steps = sorted(set(stale_steps) | set(orphaned_steps))
         if purge_steps:
-            delete_steps_fn = getattr(engine.store, "delete_steps", None)
-            if callable(delete_steps_fn):
-                deleted_rows = int(
-                    delete_steps_fn(purge_steps, timeline_id=timeline_id, force=force)
-                )
-                rollback_applied = True
+            deleted_rows = runtime.store.timelines.delete_steps(
+                timeline_id, purge_steps, force=force
+            )
+            rollback_applied = True
 
     return ResumePlan(
         timeline_id=timeline_id,
@@ -218,26 +234,28 @@ def _plan_non_causal_resume(
 
 
 def plan_resume_impl(
-    engine: CanonArcEngine,
+    runtime: EngineContext,
+    timeline_id: str,
     step_hashes: Sequence[tuple[int, str]],
     *,
     causal: bool | None = None,
     metadata_match: Mapping[str, Any] | None = None,
-    timeline_id: str | None = None,
     apply_rollback: bool = False,
     force: bool = False,
     prune_tail: bool = True,
 ) -> ResumePlan:
     """Plans which ordered (step, content_hash) pairs can be reused vs. re-run."""
-    tl = timeline_id or engine.active_timeline
+    tl = timeline_id
     is_causal = (
         bool(causal)
         if causal is not None
-        else any(engine._policy.has_tier(t) for t in (2, 3, 5, 6))
+        else any(runtime.policy.graph.has_tier(t) for t in (2, 3, 5, 6))
     )
     normalized = _validate_step_hashes(step_hashes)
-    checkpoints = {cp.step: cp for cp in engine.list_step_checkpoints(timeline_id=tl)}
-    tl_info = engine.store.get_timeline(tl)
+    checkpoints = {
+        cp.step: cp for cp in runtime.store.checkpoints.list_all(tl)
+    }
+    tl_info = runtime.store.timelines.get(tl)
 
     if prune_tail:
         if normalized:
@@ -250,7 +268,7 @@ def plan_resume_impl(
 
     if is_causal:
         return _plan_causal_resume(
-            engine,
+            runtime,
             timeline_id=tl,
             tl_info=tl_info,
             normalized=normalized,
@@ -262,7 +280,7 @@ def plan_resume_impl(
             prune_tail=prune_tail,
         )
     return _plan_non_causal_resume(
-        engine,
+        runtime,
         timeline_id=tl,
         normalized=normalized,
         checkpoints=checkpoints,
@@ -271,3 +289,35 @@ def plan_resume_impl(
         apply_rollback=apply_rollback,
         force=force,
     )
+
+
+def compute_step_hash(
+    text: str,
+    *,
+    model: str | None = None,
+    prompt_version: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> str:
+    """Computes a deterministic SHA-256 hex digest for step resumability checks."""
+    import hashlib
+    import json
+
+    payload: dict[str, Any] = {"text": text}
+    if model is not None:
+        payload["model"] = model
+    if prompt_version is not None:
+        payload["prompt_version"] = prompt_version
+    if extra:
+        payload["extra"] = extra
+    encoded = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+__all__ = [
+    "checkpoint_matches",
+    "compute_step_hash",
+    "plan_resume_impl",
+    "rollback_timeline",
+]
