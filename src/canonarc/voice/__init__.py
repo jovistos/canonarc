@@ -12,13 +12,12 @@ from .gate import DIALOGUE_PATTERNS, IngestionGate, _split_dash_dialogue
 from .scoring import (
     CallableVoiceQualityScorer,
     HeuristicVoiceQualityScorer,
-    LLMVoiceQualityScorer,
     VoiceQualityScorer,
     VoiceScoreResult,
     _coerce_voice_score_result,
-    _parse_llm_voice_scores,
     score_voice_candidates_batch,
 )
+from .targets import resolve_speaker_voice_targets
 
 __all__ = [
     "DIALOGUE_PATTERNS",
@@ -28,14 +27,13 @@ __all__ = [
     "Embedder",
     "HeuristicVoiceQualityScorer",
     "IngestionGate",
-    "LLMVoiceQualityScorer",
     "OfflineNgramEmbedder",
     "VoiceBank",
     "VoiceQualityScorer",
     "VoiceScoreResult",
     "_coerce_voice_score_result",
-    "_parse_llm_voice_scores",
     "_split_dash_dialogue",
     "_tokenize_units",
+    "resolve_speaker_voice_targets",
     "score_voice_candidates_batch",
 ]

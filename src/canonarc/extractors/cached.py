@@ -9,11 +9,19 @@ from typing import Any
 
 from ..models import StepDelta
 from .protocols import DeltaExtractor, validate_json_completion_client
-from .usage import TokenUsage
+from .usage import (
+    TokenUsage,
+    UsageCollector,
+    record_usage,
+    suppress_usage_recording,
+)
 
 
 class CachedDeltaExtractor:
     """Content-addressed disk-caching wrapper around any DeltaExtractor."""
+
+    # Marks this adapter as emitting authoritative ``record_usage`` events.
+    emits_usage: bool = True
 
     def __init__(
         self,
@@ -52,25 +60,27 @@ class CachedDeltaExtractor:
     ) -> tuple[str, TokenUsage]:
         """Passes generic JSON completions through to the wrapped JsonCompletionClient."""
         client = validate_json_completion_client(self.extractor)
-        return client.call_json_api(
-            prompt,
-            system_prompt=system_prompt,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        with suppress_usage_recording():
+            content, usage = client.call_json_api(
+                prompt,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        record_usage(usage, model=self.model_id)
+        return content, usage
 
     def compute_cache_key(
         self,
-        prompt: str,
+        system_prompt: str,
+        user_prompt: str,
         scene_text: str,
-        *,
-        system_prompt: str | None = None,
     ) -> str:
-        effective_system = self.system_prompt if system_prompt is None else system_prompt
+        effective_system = system_prompt if system_prompt else self.system_prompt
         raw_material = (
             f"model={self.model_id}\0"
             f"system={effective_system}\0"
-            f"prompt={prompt.strip()}\0"
+            f"prompt={user_prompt.strip()}\0"
             f"scene_text={scene_text.strip()}"
         )
         return hashlib.sha256(raw_material.encode("utf-8")).hexdigest()
@@ -78,23 +88,51 @@ class CachedDeltaExtractor:
     def _cache_file_path(self, cache_key: str) -> Path:
         return self.cache_dir / f"{cache_key}.json"
 
-    def extract_delta_messages(
+    @staticmethod
+    def _measure_inner_usage(
+        inner_usage: UsageCollector,
+        *,
+        wall_ms: float,
+    ) -> TokenUsage:
+        """Resolves the billable usage for one cache miss.
+
+        The local collector is the authoritative, thread-isolated source for extractors
+        that emit through ``record_usage`` (all built-in adapters). Custom extractors that
+        do not emit events fall back to a single call measured by wall-clock latency, so
+        concurrent misses never diff shared mutable counters.
+        """
+        events = inner_usage.events
+        if events:
+            measured = TokenUsage()
+            for event in events:
+                measured.add(event.usage)
+            if measured.latency_ms <= 0:
+                measured.latency_ms = round(wall_ms, 3)
+            return measured
+        return TokenUsage(api_calls=1, latency_ms=round(wall_ms, 3))
+
+    def _call_inner_for_miss(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        scene_text: str,
+    ) -> tuple[StepDelta, TokenUsage]:
+        t0 = time.perf_counter()
+        # The local collector shadows the outer transaction sink via ContextVar, so
+        # inner emissions are captured thread-locally and never double-counted.
+        inner_usage = UsageCollector()
+        with inner_usage.stage("inner"):
+            delta = self.extractor.extract_delta(system_prompt, user_prompt, scene_text)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        return delta, self._measure_inner_usage(inner_usage, wall_ms=wall_ms)
+
+    def extract_delta(
         self,
         system_prompt: str,
         user_prompt: str,
         scene_text: str,
     ) -> StepDelta:
-        """Caches and delegates a split (system_prompt, user_prompt) extraction."""
-        return self.extract_delta(user_prompt, scene_text, system_prompt=system_prompt)
-
-    def extract_delta(
-        self,
-        prompt: str,
-        scene_text: str,
-        *,
-        system_prompt: str | None = None,
-    ) -> StepDelta:
-        cache_key = self.compute_cache_key(prompt, scene_text, system_prompt=system_prompt)
+        cache_key = self.compute_cache_key(system_prompt, user_prompt, scene_text)
         cache_path = self._cache_file_path(cache_key)
 
         if not self.bypass_cache and cache_path.is_file():
@@ -115,54 +153,16 @@ class CachedDeltaExtractor:
                         "usage": saved_usage.to_dict(),
                     }
                 )
+                record_usage(TokenUsage(cache_hits=1), model=self.model_id)
                 return delta
             except Exception:  # noqa: BLE001, S110
                 pass
 
-        before_total = (
-            TokenUsage.from_dict(self.extractor.total_usage.to_dict())
-            if hasattr(self.extractor, "total_usage")
-            else None
+        delta, call_usage = self._call_inner_for_miss(
+            system_prompt,
+            user_prompt,
+            scene_text,
         )
-        t0 = time.perf_counter()
-        if system_prompt is not None:
-            extract_messages = getattr(self.extractor, "extract_delta_messages", None)
-            if callable(extract_messages):
-                delta = extract_messages(system_prompt, prompt, scene_text)
-            else:
-                delta = self.extractor.extract_delta(f"{system_prompt}\n\n{prompt}", scene_text)
-        else:
-            delta = self.extractor.extract_delta(prompt, scene_text)
-        wall_ms = (time.perf_counter() - t0) * 1000.0
-        if hasattr(self.extractor, "total_usage") and before_total is not None:
-            after_total: TokenUsage = self.extractor.total_usage
-            raw_lat = after_total.latency_ms - before_total.latency_ms
-            call_usage = TokenUsage(
-                prompt_tokens=after_total.prompt_tokens - before_total.prompt_tokens,
-                completion_tokens=after_total.completion_tokens - before_total.completion_tokens,
-                total_tokens=after_total.total_tokens - before_total.total_tokens,
-                cached_prompt_tokens=after_total.cached_prompt_tokens - before_total.cached_prompt_tokens,
-                reasoning_tokens=after_total.reasoning_tokens - before_total.reasoning_tokens,
-                api_calls=max(1, after_total.api_calls - before_total.api_calls),
-                retry_count=after_total.retry_count - before_total.retry_count,
-                validation_errors=after_total.validation_errors - before_total.validation_errors,
-                latency_ms=round(raw_lat if raw_lat > 0 else wall_ms, 3),
-            )
-        else:
-            last_u = getattr(self.extractor, "last_usage", None)
-            if isinstance(last_u, TokenUsage):
-                call_usage = TokenUsage.from_dict(last_u.to_dict())
-                if call_usage.latency_ms <= 0:
-                    call_usage.latency_ms = round(wall_ms, 3)
-            else:
-                retries = int(getattr(self.extractor, "last_retries", 0))
-                val_errs = int(getattr(self.extractor, "last_validation_errors", 0))
-                call_usage = TokenUsage(
-                    api_calls=1 + retries,
-                    retry_count=retries,
-                    validation_errors=val_errs,
-                    latency_ms=round(wall_ms, 3),
-                )
 
         self.cache_misses += 1
         self.billable_usage.add(call_usage)
@@ -170,11 +170,15 @@ class CachedDeltaExtractor:
         self.historical_usage.add(call_usage)
         self.historical_usage.cache_misses += 1
 
+        billable_event = TokenUsage.from_dict(call_usage.to_dict())
+        billable_event.cache_misses += 1
+        record_usage(billable_event, model=self.model_id)
+
         record = {
             "cache_key": cache_key,
             "model": self.model_id,
             "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
-            "prompt_sha256": hashlib.sha256(prompt.strip().encode("utf-8")).hexdigest(),
+            "prompt_sha256": hashlib.sha256(user_prompt.strip().encode("utf-8")).hexdigest(),
             "scene_text_sha256": hashlib.sha256(scene_text.strip().encode("utf-8")).hexdigest(),
             "scene_text": scene_text,
             "usage": call_usage.to_dict(),

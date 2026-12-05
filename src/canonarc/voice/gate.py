@@ -9,6 +9,7 @@ from typing import Any
 
 from ..embedders import _tokenize_units
 from ..models import DialogueCandidate, VoiceExemplar
+from ..policy import TextPolicy, VoicePolicy
 from ..text_masking import TextNormalizer, compile_ignore_patterns, strip_ignored_spans
 
 # Quoted dialogue patterns across English, European, Balkan, and CJK typographic conventions
@@ -68,6 +69,25 @@ class IngestionGate:
         self.min_quality = min_quality
         self.ignore_patterns: tuple[re.Pattern[str], ...] = compile_ignore_patterns(ignore_patterns)
         self.text_normalizer: TextNormalizer | None = text_normalizer
+
+    @classmethod
+    def from_policy(
+        cls,
+        voice: VoicePolicy,
+        text: TextPolicy | None = None,
+        *,
+        text_normalizer: TextNormalizer | None = None,
+    ) -> IngestionGate:
+        """Builds an IngestionGate from pure voice/text policy plus a runtime normalizer."""
+        eff_text = text or TextPolicy()
+        return cls(
+            min_words=voice.min_words,
+            max_words=voice.max_words,
+            min_distinctiveness=voice.min_distinctiveness,
+            min_quality=voice.min_quality,
+            ignore_patterns=eff_text.ignore_patterns,
+            text_normalizer=text_normalizer,
+        )
 
     @staticmethod
     def _attribution_windows(

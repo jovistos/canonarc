@@ -19,10 +19,14 @@ from .protocols import (
 from .usage import (
     MODEL_PRICING_PER_1M_USD,
     TokenUsage,
+    UsageCollector,
+    UsageEvent,
     UsageInput,
     _coerce_usage,
     get_model_pricing_per_1m_usd,
     load_dotenv,
+    record_usage,
+    suppress_usage_recording,
 )
 
 __all__ = [
@@ -35,6 +39,8 @@ __all__ = [
     "OpenAICompatibleExtractor",
     "RawStepDelta",
     "TokenUsage",
+    "UsageCollector",
+    "UsageEvent",
     "UsageInput",
     "_coerce_json_content",
     "_coerce_step_delta",
@@ -44,7 +50,9 @@ __all__ = [
     "_unpack_callable_result",
     "get_model_pricing_per_1m_usd",
     "load_dotenv",
+    "record_usage",
     "resolve_client_model",
     "resolve_lmstudio_model",
+    "suppress_usage_recording",
     "validate_json_completion_client",
 ]
