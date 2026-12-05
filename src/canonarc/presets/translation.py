@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Literal
 
 from ..models import ENTITY_KIND_HEADINGS, DirectedEdgeRecord, EntityRecord, StepContext
+from .adapters import BasePromptAdapter
 from .formatting import (
     EpisodeOrdering,
     _cap_voice_exemplars_per_speaker,
@@ -16,7 +17,6 @@ from .formatting import (
     _truncate_attr_value,
     _validate_episode_ordering,
 )
-from .policy import DEFAULT_SCHEMA_POLICY, SchemaPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +31,13 @@ DEFAULT_TRANSLATION_SECTION_HEADERS: dict[str, str] = {
 }
 
 
-class TranslationPreset:
+class TranslationAdapter(BasePromptAdapter):
     """Preset for literary and game localization (Tier 1 base declension/gender + Tier 2 register)."""
 
     def __init__(
         self,
-        policy: SchemaPolicy | None = None,
         *,
+        lexicon_only: bool = False,
         include_background_edges: bool = False,
         show_entity_ids: bool = False,
         include_kind: bool | Literal["non_character"] = True,
@@ -82,7 +82,7 @@ class TranslationPreset:
                     )
                 merged_headers[key] = val
 
-        self.policy: SchemaPolicy = policy or DEFAULT_SCHEMA_POLICY
+        self.lexicon_only: bool = lexicon_only
         self.include_background_edges: bool = include_background_edges
         self.show_entity_ids: bool = show_entity_ids
         self.include_kind: bool | Literal["non_character"] = include_kind
@@ -235,13 +235,13 @@ class TranslationPreset:
             sections.append((f"### {heading}", lines))
         return sections
 
-    def format_prompt_context(self, ctx: StepContext) -> str:
+    def render(self, ctx: StepContext) -> str:
         id_labels: dict[str, str] | None = (
             None if self.show_entity_ids else self._build_display_labels(ctx)
         )
 
         # Tier 1 & 2 binding state block (or Tier 1 lexicon block in LEXICON_ONLY)
-        is_lexicon_only = not self.policy.has_tier(2) and not self.policy.has_tier(3)
+        is_lexicon_only = self.lexicon_only
         state_header = (
             self.section_headers["glossary"]
             if is_lexicon_only
