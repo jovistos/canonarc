@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS graph_revisions (
     timeline_id   TEXT NOT NULL REFERENCES timelines(timeline_id),
     step          INTEGER NOT NULL,
     record_type   TEXT NOT NULL, -- 'entity' | 'edge' | 'alias'
-    subject_key   TEXT NOT NULL, -- 'char_arthur', 'char_arthur:stance->char_merlin', 'the old wizard'
+    subject_key   TEXT NOT NULL, -- 'char_arthur', 'char_arthur:stance->char_merlin', 'char_merlin:the old wizard'
     relation_type TEXT,          -- predicate for 'edge' ('stance', 'kinship', 'debt'); NULL for entity/alias
     source_id     TEXT,          -- entity_id for entity/alias; source_id for edge
     target_id     TEXT,          -- target_id for edge
@@ -88,6 +88,9 @@ CREATE TABLE IF NOT EXISTS graph_revisions (
 
 CREATE INDEX IF NOT EXISTS idx_revisions_lookup
     ON graph_revisions(timeline_id, record_type, subject_key, step DESC, revision_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_revisions_timeline_step
+    ON graph_revisions(timeline_id, step DESC);
 
 CREATE INDEX IF NOT EXISTS idx_revisions_edge_type
     ON graph_revisions(timeline_id, record_type, relation_type, source_id, target_id);
@@ -116,6 +119,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     episode_id   TEXT NOT NULL,
     timeline_id  TEXT NOT NULL REFERENCES timelines(timeline_id),
     step         INTEGER NOT NULL,
+    seq          INTEGER NOT NULL DEFAULT 0, -- preserves same-step insertion order
     predicate    TEXT NOT NULL DEFAULT 'event',
     summary      TEXT NOT NULL,
     location_id  TEXT,
@@ -128,9 +132,9 @@ CREATE TABLE IF NOT EXISTS episodes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_episodes_lookup
-    ON episodes(timeline_id, step DESC);
+    ON episodes(timeline_id, step DESC, seq DESC);
 
--- 5. Unified Epistemic States & Common-Knowledge Groups (Schema v2)
+-- 5 & 6. Unified Epistemic States & Common-Knowledge Groups (Schema v3)
 CREATE TABLE IF NOT EXISTS epistemic_states (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     timeline_id        TEXT NOT NULL REFERENCES timelines(timeline_id),
@@ -165,7 +169,7 @@ CREATE INDEX IF NOT EXISTS idx_epistemic_timeline_step
 CREATE INDEX IF NOT EXISTS idx_epistemic_group_entity
     ON epistemic_group_members(entity_id, epistemic_id);
 
--- 6. FTS5 Summary Index & Sync Triggers for Bounded Candidate Pre-Filtering
+-- 7. FTS5 Summary Index & Sync Triggers for Bounded Candidate Pre-Filtering
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
     timeline_id UNINDEXED,
     episode_id UNINDEXED,
@@ -173,25 +177,34 @@ CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
 );
 
 CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes BEGIN
-    DELETE FROM episodes_fts WHERE timeline_id = NEW.timeline_id AND episode_id = NEW.episode_id;
-    INSERT INTO episodes_fts(timeline_id, episode_id, summary)
-    VALUES (NEW.timeline_id, NEW.episode_id, NEW.summary);
+    DELETE FROM episodes_fts WHERE rowid = NEW.rowid;
+    INSERT INTO episodes_fts(rowid, timeline_id, episode_id, summary)
+    VALUES (NEW.rowid, NEW.timeline_id, NEW.episode_id, NEW.summary);
 END;
 
 CREATE TRIGGER IF NOT EXISTS episodes_ad AFTER DELETE ON episodes BEGIN
-    DELETE FROM episodes_fts WHERE timeline_id = OLD.timeline_id AND episode_id = OLD.episode_id;
+    DELETE FROM episodes_fts WHERE rowid = OLD.rowid;
 END;
 
 CREATE TRIGGER IF NOT EXISTS episodes_au AFTER UPDATE OF summary ON episodes BEGIN
-    DELETE FROM episodes_fts WHERE timeline_id = OLD.timeline_id AND episode_id = OLD.episode_id;
-    INSERT INTO episodes_fts(timeline_id, episode_id, summary)
-    VALUES (NEW.timeline_id, NEW.episode_id, NEW.summary);
+    DELETE FROM episodes_fts WHERE rowid = OLD.rowid;
+    INSERT INTO episodes_fts(rowid, timeline_id, episode_id, summary)
+    VALUES (NEW.rowid, NEW.timeline_id, NEW.episode_id, NEW.summary);
 END;
 
--- 7. Store Metadata (Embedder Provenance & Dimension Tracking)
+-- 8. Store Metadata (Embedder Provenance, Dimension Tracking & Bible Sync Watermarks)
 CREATE TABLE IF NOT EXISTS store_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- 9. Lineage-Aware Step Checkpoints (for Resumable Pipelines & plan_resume)
+CREATE TABLE IF NOT EXISTS step_checkpoints (
+    timeline_id   TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step          INTEGER NOT NULL,
+    content_hash  TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (timeline_id, step)
 );
 ```
 
@@ -262,6 +275,9 @@ ranked_revisions AS (
         COUNT(*) OVER (
             PARTITION BY record_type, subject_key
         ) AS revision_count,
+        MIN(CASE WHEN is_tombstone = 0 THEN step END) OVER (
+            PARTITION BY record_type, subject_key
+        ) AS first_seen_step,
         LEAD(payload) OVER (
             PARTITION BY record_type, subject_key
             ORDER BY depth ASC, step DESC, revision_id DESC
@@ -284,6 +300,7 @@ SELECT
     source_id,
     target_id,
     valid_from_step,
+    first_seen_step,
     payload,
     revision_count,
     prior_payload,
@@ -322,6 +339,10 @@ WHERE rn = 1 AND is_tombstone = 0;
 | `engine/` | Immutable `World` composition root (`WorldPlugins`, `with_policy`, `with_plugins`), internal `EngineContext` bundle, `Timeline` handles with no `World` reference, `StepTransaction` (retrieval + staging + atomic commit only), snapshot API, and the two-phase `WritePipeline` (`prepare` outside the DB transaction, `persist` inside it) plus embeddings, seeding, merging, consolidation, resume, and services under `engine/services/`. |
 | `epistemics/` | Cohesive Layer 2 POV/epistemic subsystem: `pov.py` (`POVSpec`, `ResolvedPOV`), `resolver.py` (`resolve_pov`, `epistemic_diff`, `query_awareness` + watermark fallback), and `projector.py` (`EpistemicProjector` and all POV mention/graph/episode projection). `EpistemicService` lives in `engine/services/epistemics.py`. |
 | `workflows/` | Layer 3 toolkits: `StepRunner`/`StepTrace`, extraction prompting/schema/normalization (`extraction.py`), usage/cost traces (`traces.py`), LLM episode consolidation (`consolidation.py`), LLM voice scoring (`voice.py`), and LLM inflection generation (`inflection.py`). |
+| `keys.py` | Canonical key builders and parsers (`edge_subject_key`, `alias_subject_key`, `masked_entity_id`, `canonical_observer_chain`) |
+| `text_masking.py` | Offset-preserving markup/placeholder masking (`mask_ignored_spans`) and prose stripping (`strip_ignored_spans`) |
+| `inflections.py` | Pure Layer 2 morphological inflection protocol (`InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `generate_inflections_batch`) |
+| `analysis/` | Layer 3 conversational presence/absence cohort helpers (`get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`) and join/re-entry recap linking (`link_recap_or_overhearing`, `ConversationalAnalysisService`) |
 | `cli.py` | `canonarc` CLI inspector (`tree`, `inspect`, `epistemic-diff`, `diff`, `history`, `export`, `import`, `audit`, `duplicates`, `merge`) |
 
 ---
