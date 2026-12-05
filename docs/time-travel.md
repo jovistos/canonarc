@@ -312,6 +312,18 @@ with World(":memory:") as world:
 
 ### `ResumePlan` Semantics
 
+```mermaid
+flowchart LR
+    subgraph Causal["Causal Mode (STATE_ONLY / FULL) — Step 3 Edited"]
+        C1["Step 1: OK<br/>(reusable)"] --> C2["Step 2: OK<br/>(reusable)"] --> C3["Step 3: STALE<br/>(hash changed)"] --> C4["Step 4: INVALIDATED<br/>(downstream of 3)"] --> C5["Step 5: INVALIDATED<br/>(downstream of 3)"]
+        C2 -. "rollback_to_step = 2" .-> C3
+    end
+
+    subgraph NonCausal["Non-Causal Mode (LEXICON_ONLY) — Step 3 Edited"]
+        N1["Step 1: OK<br/>(reusable)"] --- N2["Step 2: OK<br/>(reusable)"] --- N3["Step 3: STALE<br/>(targeted delete)"] --- N4["Step 4: OK<br/>(reusable)"] --- N5["Step 5: OK<br/>(reusable)"]
+    end
+```
+
 `plan_resume()` validates that `step_hashes` is ordered by strictly ascending, unique step numbers. It then decides causal versus independent evaluation:
 
 - **Causal mode** is the default when `tl.policy.graph.active_tiers` contains any of `2`, `3`, `5`, or `6` (`STATE_ONLY` or `FULL`). Override with `causal=True/False`.
