@@ -15,9 +15,9 @@
 | Stage | Prompt Tokens | Cached Prompt | Completion Tokens | Reasoning Tokens | Total API Tokens | Est. Cost (USD) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Story Generation (`deepseek-flash`)** | 2,025 | 0 | 3,995 | 1,070 | **6,020** | **$0.001402** |
-| **LLM StepDelta Extraction (6 Chunks Total)** | 26,361 | 15,104 | 6,156 | 4,603 | **32,517** | **$0.003511** |
-| **COMBINED TOTAL (Generate + Extract Story)** | **28,386** | **15,104** | **10,151** | **5,673** | **38,537** | **$0.004913** |
-| *Last Run Billable (Cache Hits: 0/6)* | *26,361* | *15,104* | *6,156* | *4,603* | ***32,517*** | ***$0.003511*** |
+| **LLM StepDelta Extraction (6 Chunks Total)** | 17,527 | 14,208 | 4,255 | 2,793 | **21,782** | **$0.001855** |
+| **COMBINED TOTAL (Generate + Extract Story)** | **19,552** | **14,208** | **8,250** | **3,863** | **27,802** | **$0.003257** |
+| *Last Run Billable (Cache Hits: 0/6)* | *17,527* | *14,208* | *4,255* | *2,793* | ***21,782*** | ***$0.001855*** |
 
 ---
 
