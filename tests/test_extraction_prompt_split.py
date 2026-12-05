@@ -6,21 +6,21 @@ from typing import Any, Self
 
 import pytest
 
-from canonarc import (
-    CachedDeltaExtractor,
-    CallableExtractor,
-    CanonArcEngine,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    OpenAICompatibleExtractor,
-    StepDelta,
-    TokenUsage,
+from canonarc import EntityRecord, EpisodeRecord, StepDelta, Timeline, World
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import CachedDeltaExtractor, CallableExtractor, OpenAICompatibleExtractor, TokenUsage
+from canonarc.models import EntityDelta
+from canonarc.workflows.extraction import (
+    DEFAULT_EXTRACTION_INSTRUCTIONS,
+    build_extraction_messages_for_timeline,
+    build_extraction_prompt_for_timeline,
+    build_extraction_schema,
 )
+from compat import extract_and_commit
 
 
-def _seed_entities(engine: CanonArcEngine) -> None:
-    engine.register_entity(
+def _seed_entities(tl: Timeline) -> None:
+    tl.entities.register(
         EntityRecord(
             entity_id="char_elena",
             canonical_name="Elena",
@@ -28,7 +28,7 @@ def _seed_entities(engine: CanonArcEngine) -> None:
             state={"mood": "calm", "location_id": "loc_hall"},
         )
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_julian",
             canonical_name="Julian",
@@ -40,14 +40,15 @@ def _seed_entities(engine: CanonArcEngine) -> None:
 
 def test_build_extraction_messages_separates_static_prefix_from_dynamic_context() -> None:
     """system_prompt holds only static rules + schema and stays identical across steps."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_entities(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_entities(tl)
 
-        ctx1 = engine.retrieve_context(step=1, text="Elena entered the hall.")
-        sys1, user1 = engine.build_extraction_messages(ctx1, "Elena entered the hall.")
+        ctx1 = tl.retrieve_context(step=1, query=RetrievalQuery(text="Elena entered the hall."))
+        sys1, user1 = build_extraction_messages_for_timeline(tl, ctx1, "Elena entered the hall.")
 
         # Commit an episode and mutate context for step 2
-        engine.commit_step(
+        tl.commit_step(
             step=1,
             delta=StepDelta(
                 entities=[EntityDelta(entity_id="char_elena", state={"mood": "furious"})],
@@ -63,8 +64,8 @@ def test_build_extraction_messages_separates_static_prefix_from_dynamic_context(
                 ],
             ),
         )
-        ctx2 = engine.retrieve_context(step=2, text="Julian fled into the courtyard.")
-        sys2, user2 = engine.build_extraction_messages(
+        ctx2 = tl.retrieve_context(step=2, query=RetrievalQuery(text="Julian fled into the courtyard."))
+        sys2, user2 = build_extraction_messages_for_timeline(tl, 
             ctx2,
             "Julian fled into the courtyard.",
             prev_text="Elena entered the hall.",
@@ -73,7 +74,7 @@ def test_build_extraction_messages_separates_static_prefix_from_dynamic_context(
 
         # Static system_prompt is byte-for-byte identical across steps (prefix-cacheable)
         assert sys1 == sys2
-        assert engine.preset.extraction_instructions() in sys1
+        assert DEFAULT_EXTRACTION_INSTRUCTIONS in sys1
         assert "### Target StepDelta JSON Schema:" in sys1
         assert '"StepDelta"' in sys1
 
@@ -90,19 +91,15 @@ def test_build_extraction_messages_separates_static_prefix_from_dynamic_context(
         assert "### Following Context" in user2
 
         # Single-string build_extraction_prompt preserves prefix-cache order
-        combined = engine.build_extraction_prompt(ctx1, "Elena entered the hall.")
+        combined = build_extraction_prompt_for_timeline(tl, ctx1, "Elena entered the hall.")
         assert combined == f"{sys1}\n\n{user1}"
 
         # compact_schema defaults to True; explicit compact_schema=False pretty-prints
-        sys_pretty, user_pretty = engine.build_extraction_messages(
+        sys_pretty, user_pretty = build_extraction_messages_for_timeline(tl, 
             ctx1, "Elena entered the hall.", compact_schema=False
         )
         assert len(sys1) < len(sys_pretty)
         assert user_pretty == user1
-
-        # TimelineSession mirrors build_extraction_messages
-        session = engine.session("main")
-        assert session.build_extraction_messages(ctx1, "Elena entered the hall.") == (sys1, user1)
 
 
 def test_step_transaction_routes_split_messages_to_openai_compatible_extractor(
@@ -167,11 +164,12 @@ def test_step_transaction_routes_split_messages_to_openai_compatible_extractor(
         max_retries=1,
     )
 
-    with CanonArcEngine(":memory:", extractor=extractor) as engine:
-        _seed_entities(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_entities(tl)
         scene = "Elena slammed her hand on the table in fury."
-        with engine.step_transaction(step=1, text=scene) as tx:
-            delta = tx.extract_and_commit(scene)
+        with tl.step(step=1, query=RetrievalQuery(text=scene)) as tx:
+            delta = extract_and_commit(tl, tx,scene, extractor=extractor)
 
         assert len(delta.entities) == 1
         assert delta.entities[0].state["mood"] == "furious"
@@ -202,10 +200,7 @@ def test_cached_delta_extractor_forwards_and_keys_split_messages(tmp_path: Path)
             self.system_prompt = "default"
             self.total_usage = TokenUsage()
 
-        def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
-            raise AssertionError("Should use extract_delta_messages when available")
-
-        def extract_delta_messages(
+        def extract_delta(
             self, system_prompt: str, user_prompt: str, scene_text: str
         ) -> StepDelta:
             message_calls.append((system_prompt, user_prompt, scene_text))
@@ -215,19 +210,19 @@ def test_cached_delta_extractor_forwards_and_keys_split_messages(tmp_path: Path)
     cached = CachedDeltaExtractor(_SplitExtractor(), cache_dir=tmp_path / "cache")
 
     # 1st call: miss
-    cached.extract_delta_messages("SYS_V1", "USER_1", "Scene A")
+    cached.extract_delta("SYS_V1", "USER_1", "Scene A")
     assert len(message_calls) == 1
     assert message_calls[0] == ("SYS_V1", "USER_1", "Scene A")
     assert cached.cache_misses == 1
     assert cached.cache_hits == 0
 
     # 2nd call with identical split messages: hit
-    cached.extract_delta_messages("SYS_V1", "USER_1", "Scene A")
+    cached.extract_delta("SYS_V1", "USER_1", "Scene A")
     assert len(message_calls) == 1
     assert cached.cache_hits == 1
 
     # 3rd call with changed system_prompt: miss
-    cached.extract_delta_messages("SYS_V2", "USER_1", "Scene A")
+    cached.extract_delta("SYS_V2", "USER_1", "Scene A")
     assert len(message_calls) == 2
     assert cached.cache_misses == 2
 
@@ -245,11 +240,12 @@ def test_cached_delta_extractor_and_transaction_fallback_for_legacy_extractor(
     legacy = CallableExtractor(_legacy_fn)
     cached_legacy = CachedDeltaExtractor(legacy, cache_dir=tmp_path / "legacy_cache")
 
-    with CanonArcEngine(":memory:", extractor=cached_legacy) as engine:
-        _seed_entities(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_entities(tl)
         scene = "Elena glared across the chamber."
-        with engine.step_transaction(step=1, text=scene) as tx:
-            delta = tx.extract_and_commit(scene)
+        with tl.step(step=1, query=RetrievalQuery(text=scene)) as tx:
+            delta = extract_and_commit(tl, tx,scene, extractor=cached_legacy)
 
         assert delta.entities[0].state["mood"] == "furious"
         assert len(captured) == 1
@@ -263,9 +259,10 @@ def test_cached_delta_extractor_and_transaction_fallback_for_legacy_extractor(
 
 def test_known_entity_scope_compact_cast_roster_modes() -> None:
     """known_entity_scope appends a terse cast/entity roster for out-of-scene entities without leaking future steps."""
-    with CanonArcEngine(":memory:") as engine:
+    with World(":memory:") as world:
+        tl = world.timeline("main")
         # Step 0 seeded cast + location + faction
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_elena",
                 canonical_name="Elena",
@@ -275,7 +272,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
             ),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_ivan",
                 canonical_name="Ivan",
@@ -285,7 +282,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
             ),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_marcus",
                 canonical_name="Marcus",
@@ -295,7 +292,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
             ),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="loc_docks",
                 canonical_name="Old Docks",
@@ -303,7 +300,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
             ),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="fac_guild",
                 canonical_name="Ferrymen Guild",
@@ -312,7 +309,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
             step=0,
         )
         # Future character introduced at step 5 (must not leak into step 2)
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_future",
                 canonical_name="Future Stranger",
@@ -322,17 +319,17 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
         )
 
         scene = "Elena heard the old ferryman cough in the dark."
-        ctx = engine.retrieve_context(step=2, text=scene)
+        ctx = tl.retrieve_context(step=2, query=RetrievalQuery(text=scene))
 
         # 1. Default 'scene' scope: only Elena (in-scene), no compact roster
-        sys_scene, user_scene = engine.build_extraction_messages(ctx, scene)
+        sys_scene, user_scene = build_extraction_messages_for_timeline(tl, ctx, scene)
         assert "char_elena" in user_scene
         assert "char_ivan" not in user_scene
         assert "char_marcus" not in user_scene
         assert "Other Known" not in user_scene
 
         # 2. 'characters_compact': adds 1-line roster of out-of-scene characters only
-        sys_chars, user_chars = engine.build_extraction_messages(
+        sys_chars, user_chars = build_extraction_messages_for_timeline(tl, 
             ctx, scene, known_entity_scope="characters_compact"
         )
         assert sys_chars == sys_scene  # static system_prompt unchanged (prefix cache safe)
@@ -347,7 +344,7 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
         assert "char_future" not in user_chars
 
         # 3. 'all_compact': includes characters + locations + factions grouped by kind
-        sys_all, user_all = engine.build_extraction_messages(
+        sys_all, user_all = build_extraction_messages_for_timeline(tl, 
             ctx, scene, known_entity_scope="all_compact"
         )
         assert sys_all == sys_scene
@@ -357,31 +354,27 @@ def test_known_entity_scope_compact_cast_roster_modes() -> None:
         assert "location: loc_docks=Old Docks" in user_all
         assert "char_future" not in user_all
 
-        # 4. TimelineSession and build_extraction_prompt forward the option
-        session = engine.session("main")
-        assert session.build_extraction_messages(
-            ctx, scene, known_entity_scope="characters_compact"
-        ) == (sys_chars, user_chars)
-        assert engine.build_extraction_prompt(
+        # 4. build_extraction_prompt forwards the option
+        assert build_extraction_prompt_for_timeline(tl, 
             ctx, scene, known_entity_scope="characters_compact"
         ) == f"{sys_chars}\n\n{user_chars}"
 
         # 5. max_roster_entities cap & validation
-        _, user_capped = engine.build_extraction_messages(
+        _, user_capped = build_extraction_messages_for_timeline(tl, 
             ctx, scene, known_entity_scope="characters_compact", max_roster_entities=1
         )
         capped_line = user_capped.split("### Other Known Characters", 1)[1].splitlines()[1]
         assert len(capped_line.split(", ")) == 1
 
-        _, user_zero = engine.build_extraction_messages(
+        _, user_zero = build_extraction_messages_for_timeline(tl, 
             ctx, scene, known_entity_scope="characters_compact", max_roster_entities=0
         )
         assert "### Other Known Characters" not in user_zero
 
         with pytest.raises(ValueError, match="Unsupported known_entity_scope"):
-            engine.build_extraction_messages(ctx, scene, known_entity_scope="invalid")  # type: ignore[arg-type]
+            build_extraction_messages_for_timeline(tl, ctx, scene, known_entity_scope="invalid")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="max_roster_entities"):
-            engine.build_extraction_messages(
+            build_extraction_messages_for_timeline(tl, 
                 ctx, scene, known_entity_scope="characters_compact", max_roster_entities=-1
             )
 
@@ -394,13 +387,15 @@ def test_step_transaction_forwards_known_entity_scope() -> None:
         captured_prompts.append(prompt)
         return StepDelta(entities=[EntityDelta(entity_id="char_ivan", state={"mood": "weary"})])
 
-    with CanonArcEngine(":memory:", extractor=CallableExtractor(_extractor_fn)) as engine:
-        engine.register_entity(EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"))
-        engine.register_entity(EntityRecord(entity_id="char_ivan", canonical_name="Ivan", kind="character"))
+    extractor = CallableExtractor(_extractor_fn)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"))
+        tl.entities.register(EntityRecord(entity_id="char_ivan", canonical_name="Ivan", kind="character"))
 
         scene = "Elena spotted the old ferryman."
-        with engine.step_transaction(step=1, text=scene) as tx:
-            delta = tx.extract_and_commit(scene, known_entity_scope="characters_compact")
+        with tl.step(step=1, query=RetrievalQuery(text=scene)) as tx:
+            delta = extract_and_commit(tl, tx,scene, extractor=extractor, known_entity_scope="characters_compact")
 
         assert delta.entities[0].entity_id == "char_ivan"
         assert len(captured_prompts) == 1
@@ -450,15 +445,17 @@ def test_callable_extractor_messages_fn_preserves_split_prefix_and_bridges_usage
         model="gemini-2.5-flash",
         max_retries=1,
         on_usage=forwarded_usage.append,
+        schema_builder=build_extraction_schema,
     )
     cached = CachedDeltaExtractor(extractor, cache_dir=tmp_path / "callable_cache")
     assert cached.model_id == "gemini-2.5-flash"
 
-    with CanonArcEngine(":memory:", extractor=cached) as engine:
-        _seed_entities(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_entities(tl)
         scene = "Elena slammed her hand on the table in fury."
-        with engine.step_transaction(step=1, text=scene) as tx:
-            delta = tx.extract_and_commit(scene)
+        with tl.step(step=1, query=RetrievalQuery(text=scene)) as tx:
+            delta = extract_and_commit(tl, tx,scene, extractor=cached)
 
         assert len(delta.entities) == 1
         assert delta.entities[0].state["mood"] == "furious"
@@ -500,7 +497,7 @@ def test_callable_extractor_messages_fn_preserves_split_prefix_and_bridges_usage
     assert cached.billable_usage.estimate_cost_usd(model=cached.model_id)["total_cost_usd"] > 0
 
     # Disk cache hit on identical split call does not re-invoke messages_fn or on_usage
-    cached_delta = cached.extract_delta_messages(sys_1, user_1, scene)
+    cached_delta = cached.extract_delta(sys_1, user_1, scene)
     assert cached_delta.entities[0].state["mood"] == "furious"
     assert len(captured_calls) == 2
     assert len(forwarded_usage) == 1
@@ -525,7 +522,7 @@ def test_callable_extractor_usage_formats_and_validation() -> None:
         )
 
     ext_anth = CallableExtractor(_anthropic_fn)
-    delta_anth = ext_anth.extract_delta("prompt", "scene")
+    delta_anth = ext_anth.extract_delta("SYS", "prompt", "scene")
     assert delta_anth.scene_id == "s_anth"
     assert ext_anth.last_usage.prompt_tokens == 900
     assert ext_anth.last_usage.completion_tokens == 120
@@ -545,7 +542,7 @@ def test_callable_extractor_usage_formats_and_validation() -> None:
         )
 
     ext_msg = CallableExtractor(messages_fn=_msg_only, system_prompt="STATIC_SYS")
-    delta_msg = ext_msg.extract_delta("DYNAMIC_USER", "scene")
+    delta_msg = ext_msg.extract_delta("STATIC_SYS", "DYNAMIC_USER", "scene")
     assert delta_msg.scene_id == "s_tok"
     assert seen == [("STATIC_SYS", "DYNAMIC_USER")]
     assert ext_msg.total_usage.prompt_tokens == 400

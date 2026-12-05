@@ -5,24 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from canonarc import (
-    AliasRecord,
-    CanonArcEngine,
-    DuplicateCandidate,
-    EdgeDelta,
-    EntityDelta,
-    EntityMergeReport,
-    EntityRecord,
-    EpisodeRecord,
-    StepDelta,
-    VoiceExemplar,
-)
+from canonarc import AliasRecord, EntityRecord, EpisodeRecord, StepDelta, VoiceExemplar, World
+from canonarc.audit import AuditService, DuplicateCandidate
 from canonarc.cli import main as cli_main
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EdgeDelta, EntityDelta, EntityMergeReport
+from canonarc.workflows.extraction import normalize_delta_for_timeline
+from compat import apply_delta
 
 
 def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_hercule_poirot",
                 kind="character",
@@ -33,7 +28,7 @@ def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
             aliases=[AliasRecord(alias="the Belgian detective", entity_id="char_hercule_poirot", kind="epithet")],
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_poirot",
                 kind="character",
@@ -48,7 +43,7 @@ def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
             step=1,
         )
 
-        report = engine.merge_entities("char_poirot", "char_hercule_poirot", step=2)
+        report = tl.entities.merge("char_poirot", "char_hercule_poirot", step=2)
         assert isinstance(report, EntityMergeReport)
         assert report.duplicate_id == "char_poirot"
         assert report.canonical_id == "char_hercule_poirot"
@@ -62,7 +57,7 @@ def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
         assert "location_id" in report.state_keys_merged
 
         # Duplicate is tombstoned, canonical survives with backfilled attributes/state (canonical wins on mood)
-        active_entities = engine.store.get_all_active_entities("main", 2)
+        active_entities = world.store.graph.get_all_entities("main", 2)
         active_ids = {e.entity_id for e in active_entities}
         assert "char_hercule_poirot" in active_ids
         assert "char_poirot" not in active_ids
@@ -75,7 +70,7 @@ def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
         assert canon.state["location_id"] == "loc_train"
 
         # Old aliases on duplicate_id are tombstoned; no active alias points to char_poirot
-        active_aliases = engine.store.get_all_active_aliases("main", 2)
+        active_aliases = world.store.graph.get_all_aliases("main", 2)
         assert all(a.entity_id != "char_poirot" for a in active_aliases)
         canon_alias_map = {a.alias: a for a in active_aliases if a.entity_id == "char_hercule_poirot"}
         assert canon_alias_map["Mr. Poirot"].kind == "permanent"
@@ -84,38 +79,41 @@ def test_merge_promotes_names_aliases_and_tombstones_duplicate() -> None:
         assert canon_alias_map["Poaroa"].lang == "sr"
 
         # Lexical resolution resolves all former duplicate names/aliases to canonical_id
-        ctx = engine.retrieve_context(3, text="Mr. Poirot spoke to the little man about Poaroa.")
+        ctx = tl.retrieve_context(3, RetrievalQuery(text="Mr. Poirot spoke to the little man about Poaroa."))
         resolved_ids = {m.entity_id for m in ctx.resolved_mentions}
         assert resolved_ids == {"char_hercule_poirot"}
 
         # Tombstone history records merged_into provenance
-        hist = engine.get_history("char_poirot", record_type="entity")
-        assert hist[-1]["is_tombstone"] is True
-        assert hist[-1]["payload"]["merged_into"] == "char_hercule_poirot"
+        hist = tl.get_history("char_poirot", record_type="entity")
+        assert hist[-1].is_tombstone is True
+        assert hist[-1].payload["merged_into"] == "char_hercule_poirot"
 
 
 def test_merge_normalize_delta_redirects_retired_id() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_stranger", canonical_name="the stranger"), step=1
         )
-        engine.merge_entities("char_stranger", "char_arthur", step=2)
+        tl.entities.merge("char_stranger", "char_arthur", step=2)
 
         raw = StepDelta(
             entities=[EntityDelta(entity_id="char_stranger", state={"mood": "determined"})],
             edges=[EdgeDelta(source_id="char_stranger", target_id="char_merlin", state={"register": "ti"})],
         )
-        norm = engine.normalize_delta(raw, step=3)
+        norm = normalize_delta_for_timeline(tl, raw, step=3)
         assert norm.entities[0].entity_id == "char_arthur"
         assert norm.edges[0].source_id == "char_arthur"
 
 
 def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        audit = AuditService(tl)
+        tl.entities.register(
             EntityRecord(entity_id="char_darcy", canonical_name="Fitzwilliam Darcy"),
             aliases=[AliasRecord(alias="Mr. Darcy", entity_id="char_darcy", kind="epithet")],
             step=0,
@@ -125,9 +123,9 @@ def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
             ("char_elizabeth", "Elizabeth Bennet"),
             ("char_bingley", "Charles Bingley"),
         ]:
-            engine.register_entity(EntityRecord(entity_id=eid, canonical_name=name), step=0)
+            tl.entities.register(EntityRecord(entity_id=eid, canonical_name=name), step=0)
 
-        engine.apply_delta(
+        apply_delta(tl, 
             1,
             StepDelta(
                 edges=[
@@ -144,17 +142,17 @@ def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
         )
 
         # Audit detects near-duplicate before merge
-        pre_audit = engine.audit_step(0, include_rules=["near_duplicate_entity"])
+        pre_audit = audit.audit_step(0, include_rules=["near_duplicate_entity"])
         assert any(i.code == "near_duplicate_entity" for i in pre_audit.issues)
 
-        report = engine.merge_entities("char_mr_darcy", "char_darcy", step=2)
+        report = tl.entities.merge("char_mr_darcy", "char_darcy", step=2)
         assert len(report.self_loops_dropped) == 1
         assert "char_darcy:stance->char_bingley" in report.edges_migrated
         assert "char_bingley:stance->char_darcy" in report.edges_migrated
         assert "char_darcy:stance->char_elizabeth" in report.edges_merged_on_collision
         assert any("register" in w for w in report.warnings)
 
-        active_edges = engine.store.get_all_active_edges("main", 2)
+        active_edges = world.store.graph.get_all_edges("main", 2)
         assert all(e.source_id != "char_mr_darcy" and e.target_id != "char_mr_darcy" for e in active_edges)
         assert all(e.source_id != e.target_id for e in active_edges)
 
@@ -167,28 +165,29 @@ def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
         assert elizabeth_edge.reason is not None
 
         # Post-merge audit: no near-duplicate and no unexplained register flip
-        post_audit = engine.audit_step(
+        post_audit = audit.audit_step(
             2, include_rules=["near_duplicate_entity", "unexplained_register_flip"]
         )
         assert post_audit.issues == []
 
 
 def test_merge_duplicate_wins_strategy_and_location_refs() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(entity_id="loc_mansion", kind="location", canonical_name="Pemberley", state={"weather": "sunny"}),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="loc_estate", kind="location", canonical_name="the Darcy estate", state={"weather": "rainy"}),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_darcy", kind="character", canonical_name="Darcy", state={"location_id": "loc_estate"}),
             step=0,
         )
 
-        report = engine.merge_entities(
+        report = tl.entities.merge(
             "loc_estate",
             "loc_mansion",
             step=1,
@@ -196,18 +195,19 @@ def test_merge_duplicate_wins_strategy_and_location_refs() -> None:
         )
         assert report.location_refs_updated == ["char_darcy"]
 
-        entities = {e.entity_id: e for e in engine.store.get_all_active_entities("main", 1)}
+        entities = {e.entity_id: e for e in world.store.graph.get_all_entities("main", 1)}
         assert entities["loc_mansion"].state["weather"] == "rainy"
         assert entities["char_darcy"].state["location_id"] == "loc_mansion"
 
 
 def test_merge_migrates_voice_exemplars_and_episodes_with_branch_isolation() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-        engine.register_entity(EntityRecord(entity_id="char_stranger", canonical_name="the stranger"), step=0)
-        engine.register_entity(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+        tl.entities.register(EntityRecord(entity_id="char_stranger", canonical_name="the stranger"), step=0)
+        tl.entities.register(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
 
-        engine.commit_step(
+        tl.commit_step(
             1,
             delta=StepDelta(
                 episodes=[
@@ -235,81 +235,84 @@ def test_merge_migrates_voice_exemplars_and_episodes_with_branch_isolation() -> 
         )
 
         # Fork a child branch and merge ONLY on the child branch
-        branch_sess = engine.session("main").branch(at_step=1, name="merged_branch")
-        report = branch_sess.merge_entities("char_stranger", "char_arthur", step=2)
+        branch_tl = tl.branch(1, "merged_branch")
+        report = branch_tl.entities.merge("char_stranger", "char_arthur", step=2)
         assert report.voice_exemplars_migrated == 1
         assert report.episodes_migrated == 1
         assert report.epistemics_migrated == 1
 
         # On child branch: Arthur now owns the voice exemplar and episode awareness
-        branch_voice = engine.store.get_lineage_voice_exemplars("merged_branch", 2, "char_arthur")
+        branch_voice = world.store.voice.get_lineage("merged_branch", 2, "char_arthur")
         assert [ex.exemplar_id for ex, _ in branch_voice] == ["vx_1"]
 
-        branch_ep = engine.store.get_episode("ep_tavern", timeline_id="merged_branch", cutoff_step=2)
+        branch_ep = world.store.episodes.get("merged_branch", "ep_tavern", cutoff_step=2)
         assert branch_ep is not None
         assert "char_arthur" in branch_ep.participants
         assert "char_stranger" not in branch_ep.participants
         branch_beliefs = {
             b.target_key: b
-            for b in engine.resolve_pov(["char_arthur"], at_step=2, timeline_id="merged_branch")
+            for b in branch_tl.epistemics.resolve_pov(["char_arthur"], at_step=2)
             if b.target_type == "episode"
         }
         assert branch_beliefs["ep_tavern"].status == "active"
         assert branch_beliefs["ep_tavern"].source == "perception"
 
         # On parent 'main': untouched!
-        main_entities = {e.entity_id for e in engine.store.get_all_active_entities("main", 2)}
+        main_entities = {e.entity_id for e in world.store.graph.get_all_entities("main", 2)}
         assert {"char_arthur", "char_stranger", "char_merlin"} == main_entities
-        main_voice = engine.store.get_lineage_voice_exemplars("main", 2, "char_stranger")
+        main_voice = world.store.voice.get_lineage("main", 2, "char_stranger")
         assert [ex.exemplar_id for ex, _ in main_voice] == ["vx_1"]
-        main_ep = engine.store.get_episode("ep_tavern", timeline_id="main", cutoff_step=2)
+        main_ep = world.store.episodes.get("main", "ep_tavern", cutoff_step=2)
         assert main_ep is not None
         assert "char_stranger" in main_ep.participants
         main_beliefs = {
             b.target_key
-            for b in engine.resolve_pov(["char_arthur"], at_step=2, timeline_id="main")
+            for b in tl.epistemics.resolve_pov(["char_arthur"], at_step=2)
             if b.target_type == "episode"
         }
         assert "ep_tavern" not in main_beliefs
 
 
 def test_merge_rollback_undoes_graph_merge() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(EntityRecord(entity_id="char_a", canonical_name="Alice"), step=0)
-        engine.register_entity(EntityRecord(entity_id="char_a2", canonical_name="Ms. Alice"), step=1)
-        engine.merge_entities("char_a2", "char_a", step=2)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_a", canonical_name="Alice"), step=0)
+        tl.entities.register(EntityRecord(entity_id="char_a2", canonical_name="Ms. Alice"), step=1)
+        tl.entities.merge("char_a2", "char_a", step=2)
 
-        assert {e.entity_id for e in engine.store.get_all_active_entities("main", 2)} == {"char_a"}
+        assert {e.entity_id for e in world.store.graph.get_all_entities("main", 2)} == {"char_a"}
 
-        engine.rollback_to(1)
-        assert {e.entity_id for e in engine.store.get_all_active_entities("main", 2)} == {"char_a", "char_a2"}
+        tl.rollback_to(1)
+        assert {e.entity_id for e in world.store.graph.get_all_entities("main", 2)} == {"char_a", "char_a2"}
 
 
 def test_merge_validation_and_dry_run() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(EntityRecord(entity_id="char_a", kind="character", canonical_name="Alice"), step=0)
-        engine.register_entity(EntityRecord(entity_id="loc_a", kind="location", canonical_name="Alice Hall"), step=0)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_a", kind="character", canonical_name="Alice"), step=0)
+        tl.entities.register(EntityRecord(entity_id="loc_a", kind="location", canonical_name="Alice Hall"), step=0)
 
         with pytest.raises(ValueError, match="into itself"):
-            engine.merge_entities("char_a", "char_a")
+            tl.entities.merge("char_a", "char_a")
         with pytest.raises(ValueError, match="not active"):
-            engine.merge_entities("char_missing", "char_a")
+            tl.entities.merge("char_missing", "char_a")
         with pytest.raises(ValueError, match="Kind mismatch"):
-            engine.merge_entities("loc_a", "char_a")
+            tl.entities.merge("loc_a", "char_a")
 
         # Dry run with allow_kind_mismatch=True reports warning and mutates nothing
-        dry = engine.merge_entities("loc_a", "char_a", allow_kind_mismatch=True, dry_run=True)
+        dry = tl.entities.merge("loc_a", "char_a", allow_kind_mismatch=True, dry_run=True)
         assert dry.dry_run is True
         assert dry.aliases_added == ["Alice Hall"]
         assert len(dry.warnings) == 1
-        assert {e.entity_id for e in engine.store.get_all_active_entities("main", 0)} == {"char_a", "loc_a"}
+        assert {e.entity_id for e in world.store.graph.get_all_entities("main", 0)} == {"char_a", "loc_a"}
 
 
 def test_cli_merge_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db_path = tmp_path / "book.db"
-    with CanonArcEngine(db_path) as engine:
-        engine.register_entity(EntityRecord(entity_id="char_hercule_poirot", canonical_name="Hercule Poirot"), step=0)
-        engine.register_entity(EntityRecord(entity_id="char_poirot", canonical_name="Mr. Poirot"), step=1)
+    with World(db_path) as world:
+        tl = world.timeline("main")
+        tl.entities.register(EntityRecord(entity_id="char_hercule_poirot", canonical_name="Hercule Poirot"), step=0)
+        tl.entities.register(EntityRecord(entity_id="char_poirot", canonical_name="Mr. Poirot"), step=1)
 
     # Dry-run JSON preview
     rc_dry = cli_main(["merge", str(db_path), "char_poirot", "char_hercule_poirot", "--dry-run", "--json"])
@@ -331,10 +334,12 @@ def test_cli_merge_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
-    with CanonArcEngine(":memory:") as engine:
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        audit = AuditService(tl)
         # Post-glossary step=0: richer entity 'char_darcy' sorts AFTER sparse stub 'char_a_mr_darcy'
         # alphabetically, but richness tie-breaking should still elect 'char_darcy' as canonical_id.
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_darcy",
                 kind="character",
@@ -344,7 +349,7 @@ def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
             aliases=[AliasRecord(alias="Mr. Darcy", entity_id="char_darcy", kind="epithet")],
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(
                 entity_id="char_a_mr_darcy",
                 kind="character",
@@ -353,15 +358,15 @@ def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
             step=0,
         )
         # Later step adds a fuzzy duplicate of a third entity, then advances head_step to 3
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_elizabeth", canonical_name="Elizabeth Bennet"),
             step=1,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_elizabth", canonical_name="Elizabth Bennet"),
             step=2,
         )
-        engine.apply_delta(
+        apply_delta(tl, 
             3,
             StepDelta(
                 entities=[EntityDelta(entity_id="char_elizabeth", state={"mood": "composed"})]
@@ -369,11 +374,11 @@ def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
         )
 
         # Default audit_step at head_step=3 misses older duplicates because check_all_entities=False
-        default_audit = engine.audit_step(3, include_rules=["near_duplicate_entity"])
+        default_audit = audit.audit_step(3, include_rules=["near_duplicate_entity"])
         assert default_audit.issues == []
 
         # find_duplicate_candidates() defaults to head_step and scans the full active roster
-        candidates = engine.find_duplicate_candidates()
+        candidates = audit.find_duplicate_candidates()
         assert len(candidates) == 2
         assert all(isinstance(c, DuplicateCandidate) for c in candidates)
 
@@ -392,40 +397,41 @@ def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
         assert 90.0 <= fuzzy.score < 100.0
 
         # Explicit at_step=0 finds only the post-glossary duplicate
-        step0_cands = engine.find_duplicate_candidates(at_step=0)
+        step0_cands = audit.find_duplicate_candidates(at_step=0)
         assert [(c.duplicate_id, c.canonical_id) for c in step0_cands] == [
             ("char_a_mr_darcy", "char_darcy")
         ]
 
         # 2-line explicit merge workflow
         for cand in candidates:
-            engine.merge_entities(cand.duplicate_id, cand.canonical_id)
+            tl.entities.merge(cand.duplicate_id, cand.canonical_id)
 
-        assert engine.find_duplicate_candidates() == []
+        assert audit.find_duplicate_candidates() == []
 
         # Validation errors
         with pytest.raises(ValueError, match="does not exist"):
-            engine.find_duplicate_candidates(timeline_id="missing_tl")
+            world.timeline("missing_tl")
         with pytest.raises(ValueError, match="non-negative"):
-            engine.find_duplicate_candidates(at_step=-1)
+            audit.find_duplicate_candidates(at_step=-1)
 
 
 def test_audit_report_duplicate_candidates_and_session_isolation() -> None:
-    with CanonArcEngine(":memory:") as engine:
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(entity_id="char_arthur", canonical_name="Arthur Pendragon"),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_arthur_typo", canonical_name="Arther Pendragon"),
             step=1,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_arthur_dup", canonical_name="Arthur Pendragon"),
             step=2,
         )
 
-        report = engine.audit_timeline(include_rules=["near_duplicate_entity"])
+        report = AuditService(tl).audit_timeline(include_rules=["near_duplicate_entity"])
         all_cands = report.duplicate_candidates()
         assert len(all_cands) >= 2
         assert all_cands[0].score == 100.0
@@ -438,27 +444,28 @@ def test_audit_report_duplicate_candidates_and_session_isolation() -> None:
             ("char_arthur_dup", "char_arthur")
         ]
 
-        # Branch isolation via TimelineSession.find_duplicate_candidates()
-        branch = engine.session("main").branch(at_step=2, name="cleaned")
-        branch.merge_entities("char_arthur_dup", "char_arthur", step=3)
-        branch.merge_entities("char_arthur_typo", "char_arthur", step=3)
+        # Branch isolation via Timeline + AuditService.find_duplicate_candidates()
+        branch = tl.branch(2, "cleaned")
+        branch.entities.merge("char_arthur_dup", "char_arthur", step=3)
+        branch.entities.merge("char_arthur_typo", "char_arthur", step=3)
 
-        assert branch.find_duplicate_candidates() == []
-        assert len(engine.session("main").find_duplicate_candidates()) >= 2
+        assert AuditService(branch).find_duplicate_candidates() == []
+        assert len(AuditService(tl).find_duplicate_candidates()) >= 2
 
 
 def test_cli_duplicates_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db_path = tmp_path / "dups.db"
-    with CanonArcEngine(db_path) as engine:
-        engine.register_entity(
+    with World(db_path) as world:
+        tl = world.timeline("main")
+        tl.entities.register(
             EntityRecord(entity_id="char_poirot", kind="character", canonical_name="Hercule Poirot"),
             step=0,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="char_poirot_2", kind="character", canonical_name="Hercules Poirot"),
             step=1,
         )
-        engine.register_entity(
+        tl.entities.register(
             EntityRecord(entity_id="loc_poirot", kind="location", canonical_name="Hercule Poirot"),
             step=1,
         )

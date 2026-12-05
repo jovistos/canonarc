@@ -11,8 +11,7 @@ from typing import Any
 
 from ..models import StepDelta
 from .callable import CallableExtractor
-from .protocols import CallableReturn
-from .usage import TokenUsage, load_dotenv
+from .usage import TokenUsage, load_dotenv, record_usage, suppress_usage_recording
 
 
 def resolve_lmstudio_model(
@@ -67,6 +66,9 @@ def resolve_lmstudio_model(
 
 class OpenAICompatibleExtractor:
     """Zero-dependency HTTP extractor for DeepSeek, OpenAI, LM Studio, LiteLLM, vLLM, or Ollama."""
+
+    # Marks this adapter as emitting authoritative ``record_usage`` events.
+    emits_usage: bool = True
 
     def __init__(
         self,
@@ -313,6 +315,7 @@ class OpenAICompatibleExtractor:
         self.total_usage.add(usage)
         if self.on_usage is not None:
             self.on_usage(TokenUsage.from_dict(usage.to_dict()))
+        record_usage(usage, model=self.model)
         content = str(choices[0].get("message", {}).get("content", ""))
         return content, usage
 
@@ -328,32 +331,25 @@ class OpenAICompatibleExtractor:
 
     def extract_delta(
         self,
-        prompt: str,
+        system_prompt: str,
+        user_prompt: str,
         scene_text: str,
-        *,
-        system_prompt: str | None = None,
     ) -> StepDelta:
-        def _call_with_system(cur_prompt: str, schema: dict[str, Any]) -> str:
-            return self._call_api(cur_prompt, schema, system_prompt=system_prompt)
+        def _messages_fn(sys_prompt: str, usr_prompt: str, schema: dict[str, Any]) -> str:
+            return self._call_api(usr_prompt, schema, system_prompt=sys_prompt)
 
-        call_fn: Callable[[str, dict[str, Any]], CallableReturn] = (
-            self._call_api if system_prompt is None else _call_with_system
-        )
-        helper = CallableExtractor(call_fn, max_retries=self.max_retries)
+        helper = CallableExtractor(messages_fn=_messages_fn, max_retries=self.max_retries)
         try:
-            delta = helper.extract_delta(prompt, scene_text)
+            # The helper's inner call_json_api invocations are suppressed:
+            # this extractor emits one authoritative event below.
+            with suppress_usage_recording():
+                delta = helper.extract_delta(system_prompt, user_prompt, scene_text)
         finally:
             self.last_usage.retry_count += helper.last_retries
             self.last_usage.validation_errors += helper.last_validation_errors
             self.total_usage.retry_count += helper.last_retries
             self.total_usage.validation_errors += helper.last_validation_errors
+            # Emit the aggregate usage for the whole extraction (all retry attempts),
+            # while keeping the legacy cumulative counters above unchanged.
+            record_usage(helper.last_usage, model=self.model)
         return delta
-
-    def extract_delta_messages(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        scene_text: str,
-    ) -> StepDelta:
-        """Extracts a StepDelta with separate system and user prompts for prefix-cache reuse."""
-        return self.extract_delta(user_prompt, scene_text, system_prompt=system_prompt)

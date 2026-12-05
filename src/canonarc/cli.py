@@ -4,14 +4,16 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
-from .audit import infer_audit_export_format
-from .bible import infer_export_format
-from .engine import CanonArcEngine
+from .audit import AuditService, infer_audit_export_format
+from .bible import BibleService, infer_export_format
+from .engine import POVSpec, RetrievalQuery, World, WorldPolicy
+from .keys import parse_observer_chain
 from .models import TargetType, TimelineInfo
-from .store.epistemics import parse_observer_chain
+from .presets import InteractiveFictionAdapter
 
 
 def _render_tree(timelines: Sequence[TimelineInfo]) -> str:
@@ -45,8 +47,8 @@ def _render_tree(timelines: Sequence[TimelineInfo]) -> str:
 
 
 def _cmd_tree(args: argparse.Namespace) -> int:
-    with CanonArcEngine(args.db_path, on_embedder_mismatch="ignore") as engine:
-        timelines = engine.list_timelines()
+    with World(args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")) as world:
+        timelines = world.list_timelines()
     if args.json:
         print(json.dumps([t.model_dump() for t in timelines], indent=2))
     else:
@@ -55,28 +57,36 @@ def _cmd_tree(args: argparse.Namespace) -> int:
 
 
 def _cmd_inspect(args: argparse.Namespace) -> int:
-    with CanonArcEngine(args.db_path, timeline_id=args.timeline) as engine:
-        tl_info = engine.store.get_timeline(args.timeline)
-        if tl_info is None:
+    with World(args.db_path) as world:
+        try:
+            tl = world.timeline(args.timeline)
+        except ValueError:
             print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
             return 1
+        tl_info = tl.info()
         target_step = args.step if args.step is not None else tl_info.head_step
         inclusive = args.step is None or bool(args.inclusive)
         pov_chain = parse_observer_chain(args.pov_chain) if args.pov_chain else None
-        ctx = engine.retrieve_context(
+        pov: POVSpec | None = None
+        if args.pov or pov_chain or args.epistemic_default:
+            pov = POVSpec(
+                entity_ids=tuple(args.pov or ()),
+                chain=tuple(pov_chain or ()),
+                epistemic_default=args.epistemic_default,
+            )
+        ctx = tl.retrieve_context(
             target_step,
-            text=args.text or "",
-            pov_entity_ids=args.pov or None,
-            pov_chain=pov_chain,
-            epistemic_default=args.epistemic_default,
-            inclusive=inclusive,
-            timeline_id=args.timeline,
-            fallback_on_empty_mentions="all" if not args.text else "pov_only",
+            RetrievalQuery(
+                text=args.text or "",
+                pov=pov,
+                inclusive=inclusive,
+                fallback_on_empty_mentions="all" if not args.text else "pov_only",
+            ),
         )
         if args.json:
             print(json.dumps(ctx.model_dump(), indent=2))
         else:
-            print(engine.format_context(ctx))
+            print(InteractiveFictionAdapter().render(ctx))
     return 0
 
 
@@ -104,24 +114,25 @@ def _cmd_epistemic_diff(args: argparse.Namespace) -> int:
             parsed_types.append(mapped)
         target_types = parsed_types or None
 
-    with CanonArcEngine(
+    with World(
         args.db_path,
-        timeline_id=args.timeline,
-        epistemic_default=args.epistemic_default,
-        on_embedder_mismatch="ignore",
-    ) as engine:
-        tl_info = engine.store.get_timeline(args.timeline)
-        if tl_info is None:
+        policy=WorldPolicy(
+            epistemic_default=args.epistemic_default,
+            on_embedder_mismatch="ignore",
+        ),
+    ) as world:
+        try:
+            tl = world.timeline(args.timeline)
+        except ValueError:
             print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
             return 1
-        report = engine.epistemic_diff(
+        report = tl.epistemics.diff(
             args.observer_a,
             args.observer_b,
             at_step=args.step,
             perspective=args.perspective,
             target_types=target_types,
             epistemic_default=args.epistemic_default,
-            timeline_id=args.timeline,
         )
 
     if args.json:
@@ -156,49 +167,50 @@ def _cmd_epistemic_diff(args: argparse.Namespace) -> int:
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
-    with CanonArcEngine(args.db_path, on_embedder_mismatch="ignore") as engine:
-        diff = engine.diff_timelines(args.timeline_a, args.timeline_b, at_step=args.step)
+    with World(args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")) as world:
+        diff = world.diff_timelines(args.timeline_a, args.timeline_b, at_step=args.step)
     if args.json:
-        print(json.dumps(diff, indent=2))
+        print(json.dumps(asdict(diff), indent=2))
     else:
         print(f"Diff {args.timeline_a} vs {args.timeline_b} @ step {args.step}:")
-        print(f"  Only in {args.timeline_a}: {diff['only_in_a']}")
-        print(f"  Only in {args.timeline_b}: {diff['only_in_b']}")
-        print(f"  Changed ({len(diff['changed'])}):")
-        for item in diff["changed"]:
-            print(f"    - {item['subject_key']}: {item['timeline_a']} vs {item['timeline_b']}")
-        print(f"  Identical keys: {len(diff['identical'])}")
+        print(f"  Only in {args.timeline_a}: {diff.only_in_a}")
+        print(f"  Only in {args.timeline_b}: {diff.only_in_b}")
+        print(f"  Changed ({len(diff.changed)}):")
+        for item in diff.changed:
+            print(f"    - {item.subject_key}: {item.timeline_a} vs {item.timeline_b}")
+        print(f"  Identical keys: {len(diff.identical)}")
     return 0
 
 
 def _cmd_history(args: argparse.Namespace) -> int:
-    with CanonArcEngine(args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore") as engine:
-        hist = engine.get_history(args.subject_key, timeline_id=args.timeline, record_type=args.type)
+    with World(args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")) as world:
+        tl = world.timeline(args.timeline)
+        hist = tl.get_history(args.subject_key, record_type=args.type)
     if args.json:
-        print(json.dumps(hist, indent=2))
+        print(json.dumps([asdict(item) for item in hist], indent=2))
     else:
         if not hist:
             print(f"No revisions found for '{args.subject_key}' on '{args.timeline}'.")
             return 0
         for item in hist:
-            end_step = item["valid_to_step"] if item["valid_to_step"] is not None else "HEAD"
-            tomb = " [TOMBSTONE]" if item["is_tombstone"] else ""
+            end_step = item.valid_to_step if item.valid_to_step is not None else "HEAD"
+            tomb = " [TOMBSTONE]" if item.is_tombstone else ""
             print(
-                f"[{item['valid_from_step']}..{end_step}] ({item['timeline_id']} / {item['record_type']}){tomb}: "
-                f"{json.dumps(item['payload'], ensure_ascii=False)}"
+                f"[{item.valid_from_step}..{end_step}] ({item.timeline_id} / {item.record_type}){tomb}: "
+                f"{json.dumps(item.payload, ensure_ascii=False)}"
             )
     return 0
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
     kinds = [k.strip() for k in args.kinds.split(",") if k.strip()] if args.kinds else None
-    with CanonArcEngine(args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore") as engine:
+    with World(args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")) as world:
+        bible = BibleService(world.timeline(args.timeline))
         if args.output_path == "-":
             fmt = infer_export_format(None, args.format)
-            content, _ = engine.render_bible(
+            content, _ = bible.render(
                 format=fmt,
                 at_step=args.step,
-                timeline_id=args.timeline,
                 kinds=kinds,
                 include_state=bool(args.include_state),
                 include_edges=not bool(args.no_edges),
@@ -209,11 +221,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
             )
             sys.stdout.write(content)
             return 0
-        result = engine.export_bible(
+        result = bible.export(
             args.output_path,
             format=args.format,
             at_step=args.step,
-            timeline_id=args.timeline,
             kinds=kinds,
             include_state=bool(args.include_state),
             include_edges=not bool(args.no_edges),
@@ -247,13 +258,13 @@ def _cmd_import(args: argparse.Namespace) -> int:
                 return 2
             src_col, dst_col = pair.split("=", 1)
             col_map[src_col.strip()] = dst_col.strip()
-    with CanonArcEngine(args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore") as engine:
+    with World(args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")) as world:
+        bible = BibleService(world.timeline(args.timeline))
         if args.if_changed:
-            report = engine.sync_bible_if_changed(
+            report = bible.sync_if_changed(
                 args.input_path,
                 format=args.format,
                 step=args.step,
-                timeline_id=args.timeline,
                 mode=args.mode,
                 target_lang=args.target_lang,
                 auto_inflect=False,
@@ -263,11 +274,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
                 force=bool(args.force),
             )
         else:
-            report = engine.sync_bible(
+            report = bible.sync(
                 args.input_path,
                 format=args.format,
                 step=args.step,
-                timeline_id=args.timeline,
                 mode=args.mode,
                 target_lang=args.target_lang,
                 auto_inflect=False,
@@ -339,11 +349,12 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         if args.exclude_rules
         else None
     )
-    with CanonArcEngine(
-        args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore"
-    ) as engine:
-        tl_info = engine.store.get_timeline(args.timeline)
-        if tl_info is None:
+    with World(
+        args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
+    ) as world:
+        try:
+            auditor = AuditService(world.timeline(args.timeline))
+        except ValueError:
             print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
             return 1
 
@@ -354,11 +365,10 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             target_text = (
                 Path(args.target).read_text(encoding="utf-8") if args.target else ""
             )
-            report = engine.audit_step(
+            report = auditor.audit_step(
                 args.step,
                 source_text=source_text,
                 target_text=target_text,
-                timeline_id=args.timeline,
                 include_rules=include_rules,
                 exclude_rules=exclude_rules,
                 min_severity=args.min_severity,
@@ -372,8 +382,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
                     print(f"Error reading --pairs-jsonl: {exc}", file=sys.stderr)
                     return 2
-            report = engine.audit_timeline(
-                timeline_id=args.timeline,
+            report = auditor.audit_timeline(
                 from_step=args.from_step,
                 to_step=args.to_step,
                 texts=texts,
@@ -397,13 +406,13 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 
 def _cmd_duplicates(args: argparse.Namespace) -> int:
-    with CanonArcEngine(
-        args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore"
-    ) as engine:
+    with World(
+        args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
+    ) as world:
         try:
-            candidates = engine.find_duplicate_candidates(
+            auditor = AuditService(world.timeline(args.timeline))
+            candidates = auditor.find_duplicate_candidates(
                 at_step=args.step,
-                timeline_id=args.timeline,
                 fuzzy_threshold=args.threshold,
                 same_kind_only=not bool(args.allow_cross_kind),
             )
@@ -441,15 +450,15 @@ def _cmd_duplicates(args: argparse.Namespace) -> int:
 
 
 def _cmd_merge(args: argparse.Namespace) -> int:
-    with CanonArcEngine(
-        args.db_path, timeline_id=args.timeline, on_embedder_mismatch="ignore"
-    ) as engine:
+    with World(
+        args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
+    ) as world:
         try:
-            report = engine.merge_entities(
+            tl = world.timeline(args.timeline)
+            report = tl.entities.merge(
                 args.duplicate_id,
                 args.canonical_id,
                 step=args.step,
-                timeline_id=args.timeline,
                 merge_attributes=not bool(args.no_attributes),
                 migrate_edges=not bool(args.no_edges),
                 migrate_voice=not bool(args.no_voice),

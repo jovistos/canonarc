@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import StepContext
+from .adapters import BasePromptAdapter
 from .formatting import (
     EpisodeOrdering,
     _format_episode_awareness_tags,
@@ -8,31 +9,25 @@ from .formatting import (
     _scene_agent_ids,
     _validate_episode_ordering,
 )
-from .policy import SchemaPolicy
 
 
-class SimulationPreset:
+class SimulationAdapter(BasePromptAdapter):
     """Preset for multi-agent social, financial, or domain-agnostic simulations."""
 
     def __init__(
         self,
-        policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "score",
         show_awareness: bool = True,
         show_ignorant: bool = False,
     ) -> None:
-        self.policy: SchemaPolicy = policy or SchemaPolicy(
-            hard_filter_keys=(),
-            soft_boost_weights={"stance": 0.15, "tone": 0.10},
-        )
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
         self.show_awareness: bool = show_awareness
         self.show_ignorant: bool = show_ignorant
 
-    def format_prompt_context(self, ctx: StepContext) -> str:
+    def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"=== Agent Simulation State (Tick {ctx.step}) ==="]
         for e in ctx.entities:
             priv = f", private_state={e.private_state}" if e.private_state else ""

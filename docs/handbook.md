@@ -20,7 +20,7 @@
 4. [Chapter 3: Causal Time Travel, Branching & Non-Linear Narrative Time](#chapter-3-causal-time-travel-branching--non-linear-narrative-time)
 5. [Chapter 4: Mention Resolution, The Voice Bank, Anti-Drift Gates & Embedders](#chapter-4-mention-resolution-the-voice-bank-anti-drift-gates--embedders)
 6. [Chapter 5: Tier 6 Episodic Event Ledger, Epistemic Visibility & POV Projection](#chapter-5-tier-6-episodic-event-ledger-epistemic-visibility--pov-projection)
-7. [Chapter 6: The Live LLM Loop — Transactions, Extractors, Presets & Hooks](#chapter-6-the-live-llm-loop--transactions-extractors-presets--hooks)
+7. [Chapter 6: The Live LLM Loop — Transactions, Extractors, Adapters & Hooks](#chapter-6-the-live-llm-loop--transactions-extractors-adapters--hooks)
 8. [Chapter 7: End-to-End Walkthrough & CLI Debugging — The Arthur & Merlin Case Study](#chapter-7-end-to-end-walkthrough--cli-debugging--the-arthur--merlin-case-study)
 9. [Chapter 8: Scaling, Benchmarks, Failure Modes & Architectural Reference](#chapter-8-scaling-benchmarks-failure-modes--architectural-reference)
 
@@ -116,7 +116,7 @@ When Arthur's mood cools back to `"calm"` at Step 90, a state-only store erases 
 
 ## Chapter 1: The Core Ontological Model (The 6-Tier Superset)
 
-> **Learning Objectives:** Master the 6-tier data hierarchy in [`src/canonarc/models.py`](../src/canonarc/models.py), understand how each Pydantic model maps to a tier, and see how causal provenance connects state to events.
+> **Learning Objectives:** Master the 6-tier data hierarchy in [`src/canonarc/models/`](../src/canonarc/models), understand how each Pydantic model maps to a tier, and see how causal provenance connects state to events.
 
 `canonarc` models narrative state as a **6-Tier Architectural Superset**. Rather than flattening everything into text chunks or a single JSON blob, each kind of narrative truth lives at its natural level of abstraction:
 
@@ -195,7 +195,7 @@ Relationships are directed, typed multigraph edges keyed by `source_id:relation_
 - Domain-specific types: `kinship`, `debt`, `allegiance`, `holds` (inventory).
 
 ```python
-from canonarc import EdgeDelta
+from canonarc.models import EdgeDelta
 
 # Arthur -> Merlin: informal & furious; Merlin -> Arthur remains independent
 arthur_to_merlin = EdgeDelta(
@@ -209,7 +209,7 @@ arthur_to_merlin = EdgeDelta(
 ```
 
 ### Tier 3: Rolling State Deltas & Windowed Trajectories (`EntityDelta`, `EdgeDelta`, `StepDelta`)
-`canonarc` uses **Resolve-on-Write** materialization: when `apply_delta()` receives `EntityDelta(entity_id="char_arthur", state={"mood": "calm"})` (with `merge_state=True`), it fetches Arthur's active state along the lineage, merges the patch, and appends a complete materialized JSON snapshot into `graph_revisions`.
+`canonarc` uses **Resolve-on-Write** materialization: when a `StepDelta` containing `EntityDelta(entity_id="char_arthur", state={"mood": "calm"})` (with `merge_state=True`) is committed through `WritePipeline`, it fetches Arthur's active state along the lineage, merges the patch, and appends a complete materialized JSON snapshot into `graph_revisions`.
 
 On read, SQL window functions automatically populate three trajectory fields on every `EntityRecord` and `DirectedEdgeRecord`:
 - `prior_state`: The state dictionary immediately before the current revision.
@@ -243,8 +243,8 @@ During `retrieve_context()`, Tier 4 cleanly partitions the resolved graph into t
 ### Tier 5: Gated Dynamic Voice Bank (`VoiceExemplar`, `DialogueCandidate`)
 Stores vetted historical dialogue lines with `speaker_id`, optional `addressee_id`, `metadata` (such as `register` and `tone`), `quality_score`, `distinctiveness_score`, and a float32 embedding vector. Covered in depth in **Chapter 4**.
 
-### Tier 6: Episodic Event Ledger (`EpisodeRecord`, `EpistemicUpdate`)
-Stores immutable N-ary plot events with semantic participant roles (`participants={"char_arthur": "giver", "item_excalibur": "instrument", "char_lancelot": "recipient"}`), `witnesses` (compiled into `scope="group"`/`"chain"` epistemic rows), optional diegetic coordinates (`story_time`, `chapter_id`, `scene_id`), `salience` ($\in [0.0, 10.0]$), `consolidated_from`, and unified higher-order epistemic tracking via `epistemic_states` + `epistemic_group_members`. Covered in depth in **Chapter 5**.
+### Tier 6: Episodic Event Ledger (`EpisodeInput` / `EpisodeRecord`, `EpistemicUpdate`)
+Stores immutable N-ary plot events with semantic participant roles (`participants={"char_arthur": "giver", "item_excalibur": "instrument", "char_lancelot": "recipient"}`), `witnesses` (compiled into `scope="group"`/`"chain"` epistemic rows), optional diegetic coordinates (`story_time`, `chapter_id`, `scene_id`), and `salience` ($\in [0.0, 10.0]$). Write-side payloads use `EpisodeInput`; the engine assigns `timeline_id` and `step` (the episode repository assigns `seq`) to produce `EpisodeRecord`, and consolidation adds `consolidated_from`. Unified higher-order epistemic tracking lives in `epistemic_states` + `epistemic_group_members`. Covered in depth in **Chapter 5**.
 
 ---
 
@@ -302,6 +302,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     episode_id   TEXT NOT NULL,
     timeline_id  TEXT NOT NULL REFERENCES timelines(timeline_id),
     step         INTEGER NOT NULL,
+    seq          INTEGER NOT NULL DEFAULT 0,  -- preserves same-step insertion order
     predicate    TEXT NOT NULL DEFAULT 'event',
     summary      TEXT NOT NULL,
     location_id  TEXT,
@@ -365,7 +366,7 @@ CREATE TABLE IF NOT EXISTS step_checkpoints (
 **Why these design choices matter:**
 - **Append-only `graph_revisions` + `is_tombstone`:** Because rows are never updated in place, point-in-time queries at *any* historical step are deterministic and rollback is a single indexed `DELETE WHERE step > :cutoff`.
 - **Composite primary keys `(timeline_id, episode_id)` and `(timeline_id, exemplar_id)`:** Two divergent branches can independently generate or modify the same logical ID without colliding in SQLite.
-- **`episodes_fts` + bounded SQL pre-filtering:** On long-running campaigns (hundreds or thousands of episodes), `CausalStore.get_lineage_episodes(..., limit=...)` narrows candidates directly inside SQLite—combining POV visibility, pinned causal provenance IDs, participant/witness/location overlap, and FTS5 summary matches—before Python/NumPy ever scores embeddings.
+- **`episodes_fts` + bounded SQL pre-filtering:** On long-running campaigns (hundreds or thousands of episodes), `SQLiteStore.episodes.get_lineage_candidates(timeline_id, cutoff_step, EpisodeQuery(limit=...))` narrows candidates directly inside SQLite—combining POV visibility, pinned causal provenance IDs, participant/witness/location overlap, and FTS5 summary matches—before `EpistemicProjector` and the episode ranker ever touch embeddings.
 
 ### 2.2 The Recursive Lineage CTE (Line-by-Line Architecture)
 
@@ -502,55 +503,66 @@ flowchart LR
 ```
 
 ```python
-from canonarc import CanonArcEngine, TimelineBranchConflictError
+from canonarc import RetrievalQuery, World
+from canonarc.store import TimelineBranchConflictError
 
-with CanonArcEngine("save.sqlite") as engine:
-    # Fork an alternate route at Step 20 without copying any data
-    engine.branch(at_step=20, name="dark_pact", switch=True)
+with World("save.sqlite") as world:
+    campaign = world.timeline("main")
+
+    # Fork an alternate route at Step 20 without copying any data.
+    # The returned handle IS the branch — there is no global "active timeline".
+    dark_pact = campaign.branch(at_step=20, name="dark_pact")
 
     # Rewind 'dark_pact' to Step 25 (deletes graph_revisions, voice_exemplars,
     # episodes, epistemic_states, and step_checkpoints at step > 25 atomically)
-    deleted = engine.rollback_to(step=25, timeline_id="dark_pact")
+    deleted = dark_pact.rollback_to(25)
 
     # Safety guard: rolling 'main' back past a child's fork_step raises an error
     try:
-        engine.rollback_to(step=10, timeline_id="main")
+        campaign.rollback_to(10)
     except TimelineBranchConflictError:
         # Either prune the child branch first or pass force=True
-        engine.delete_timeline("dark_pact", cascade=True)
-        engine.rollback_to(step=10, timeline_id="main")
+        world.delete_timeline("dark_pact", cascade=True)
+        campaign.rollback_to(10)
 ```
 
 > [!WARNING]
 > **Branch Conflict Protection:** Rolling `main` back to Step 10 when `dark_pact` forked at Step 20 would silently amputate `dark_pact`'s inherited history. `canonarc` raises `TimelineBranchConflictError` unless you explicitly pass `force=True` or delete the descendant branch first with `delete_timeline("dark_pact", cascade=True)`.
 
-### 3.2 Concurrency-Safe Timeline Sessions (`use_timeline` & `session`)
+### 3.2 Concurrency-Safe Timeline Handles
 
-In web servers, async game backends, or parallel Tree-of-Thought planners, calling `engine.checkout(...)` mutates global engine state and creates race conditions. `canonarc` provides two concurrency-safe alternatives:
+There is no global active timeline to `checkout()` and no mutable shared session
+state. `World.timeline(timeline_id)` returns an immutable `Timeline` handle bound
+to exactly one `timeline_id`; the handle holds no `World` reference and is safe to
+pass between functions, asyncio tasks, or worker threads:
 
 ```python
-# 1. Task-local ContextVar scoping (safe across asyncio tasks)
-with engine.use_timeline("dark_pact") as tl:
-    ctx = engine.retrieve_context(step=30, mentions=["Arthur"])
-    tl.commit_step(step=30, delta=my_delta)
+from canonarc import RetrievalQuery
 
-# 2. Explicit immutable TimelineSession handle (passable between functions)
-route_a = engine.session("main")
-route_b = engine.session("dark_pact")
-ctx_a = route_a.retrieve_context(step=30, mentions=["Arthur"])
-ctx_b = route_b.retrieve_context(step=30, mentions=["Arthur"])
+route_a = world.timeline("main")
+route_b = world.timeline("dark_pact")
+
+ctx_a = route_a.retrieve_context(30, RetrievalQuery(mentions=("Arthur",)))
+ctx_b = route_b.retrieve_context(30, RetrievalQuery(mentions=("Arthur",)))
+
+route_b.commit_step(30, delta=my_delta)
 ```
+
+Call `tl.clone()` when you want a fresh handle object bound to the same timeline
+(for example to keep lifecycle ownership explicit in a request handler).
 
 ### 3.3 Counterfactual Diffs & Portable Save-Slot Snapshots
 
 - **Compare two timelines at any step:**
   ```python
-  diff = engine.diff_timelines("main", "dark_pact", at_step=50)
-  # Returns: {"only_in_a": [...], "only_in_b": [...], "changed": [...], "identical": [...]}
+  diff = world.diff_timelines("main", "dark_pact", at_step=50)
+  # TimelineDiff(only_in_a=[...], only_in_b=[...],
+  #              changed=[TimelineDiffChange(subject_key, timeline_a, timeline_b), ...],
+  #              identical=[...])
   ```
 - **Export a standalone save slot:**
   ```python
-  engine.export_snapshot("saves/slot_01.sqlite", at_step=50, timeline_id="dark_pact")
+  dark_pact.export_snapshot("saves/slot_01.sqlite", at_step=50)
   ```
   `export_snapshot()` flattens the resolved lineage state at `at_step=50` onto a standalone `'main'` timeline in `slot_01.sqlite` (preserving original step numbers, `prior_state` trajectories, `revision_count`, voice exemplars, lineage episodes, `epistemic_states` + `epistemic_group_members`, and `step_checkpoints`) so the file can be archived, emailed, or loaded independently.
 
@@ -566,17 +578,17 @@ flowchart LR
 ```
 
 ```python
-from canonarc import EpisodeRecord, StepDelta
+from canonarc import EpisodeInput, StepDelta
 
-engine.commit_step(
-    step=30,
+timeline.commit_step(
+    30,
     delta=StepDelta(
         is_flashback=True,
         story_time="10 years earlier",
         chapter_id="ch_04",
         scene_id="flashback_citadel",
         episodes=[
-            EpisodeRecord(
+            EpisodeInput(
                 episode_id="ep_citadel_oath",
                 predicate="oath",
                 summary="Young Arthur swore the Secret Citadel Oath before Merlin.",
@@ -601,13 +613,13 @@ When `is_flashback=True`:
 
 ### 4.1 Mention Resolution & 1-Hop Coreference ([`resolver.py`](../src/canonarc/resolver.py))
 
-Before retrieving edges, episodes, or voice lines, `CanonArcEngine.retrieve_context()` runs its `MentionResolver` (default: `DefaultLexicalResolver(fuzzy_threshold=88.0)`):
+Before retrieving edges, episodes, or voice lines, `Timeline.retrieve_context()` runs the shared `MentionResolver` (default: `DefaultLexicalResolver(fuzzy_threshold=88.0)`, available as `world.mention_resolver`):
 
 1. **Explicit mentions** (`mentions=["Arthur", "the old wizard"]`) are matched against canonical names and active aliases.
 2. **Word-boundary text scan** scans `text` longest-phrase-first (`(?<!\w)phrase(?!\w)`, with CJK-aware boundary relaxation) so `"the old wizard"` is not shadowed by `"wizard"`.
 3. **Fuzzy inflection fallback** (optional, via `rapidfuzz`) catches inflected names in morphologically rich languages (e.g., Slavic/Germanic case endings like `"Arturu"` $\to$ `"Artur"`).
 4. **Empty-mention fallback** (`fallback_on_empty_mentions`):
-   - `"pov_only"` *(default)*: If no entity is mentioned in `text`, fall back to `pov_entity_ids` (or return an empty scene if no POV is set).
+   - `"pov_only"` *(default)*: If no entity is mentioned in `text`, fall back to the POV roots in `RetrievalQuery.pov` (or return an empty scene if no POV is set).
    - `"all"`: Load all active entities (useful for CLI `inspect`).
    - `"none"`: Return an empty scene if nothing matched.
 
@@ -640,11 +652,20 @@ $$\text{Root-TTR} = \frac{|V|}{\sqrt{N}}$$
 
 Short filler lines (*"Yes, my lord."*) fail the unit count bound; repetitive generic lines fail $D \ge 0.40$.
 
-Inside `engine.step_transaction(...)`, `tx.harvest_voice(text, *, source_text="", lang=None, scorer=None)` automates both gates end-to-end: it runs Gate 1, resolves active dyadic edge metadata (`register`, `tone`, `facade` overrides, and speaker `disguise` → `persona`, overlaying any `StepDelta` staged earlier in the same transaction), scores candidates via `VoiceQualityScorer` (defaulting to the zero-LLM `HeuristicVoiceQualityScorer`, with optional `CallableVoiceQualityScorer` or batched `LLMVoiceQualityScorer`), and stages passing `VoiceExemplar`s for atomic commit.
+Harvesting is a timeline service rather than a transaction method:
+`timeline.voice.harvest(text, *, step, context, source_text="", lang=None, scorer=None, ...)`
+automates both gates end-to-end. It runs Gate 1, resolves active dyadic edge
+metadata (`register`, `tone`, `facade` overrides, and speaker `disguise` →
+`persona`, overlaying any `StepDelta` staged earlier in the same transaction),
+scores candidates via `VoiceQualityScorer` (defaulting to the zero-LLM
+`HeuristicVoiceQualityScorer`, with optional `CallableVoiceQualityScorer` or
+batched `LLMVoiceQualityScorer`), and returns a `VoiceHarvestResult`. Stage
+`result.exemplars` on the transaction (or use
+`StepRunner.run_step(..., harvest_voice=True)`, which does it for you).
 
 ### 4.3 Voice Bank Retrieval Cascade & Multi-Party Dyadic Resolution
 
-When retrieving exemplars for a speaker, `VoiceBank` applies a policy-driven cascade governed by `SchemaPolicy`:
+When retrieving exemplars for a speaker, `VoiceBank` applies a policy-driven cascade governed by `WorldPolicy.voice` (`VoicePolicy`):
 
 1. **Causal Cutoff:** Only exemplars along the active lineage with `step <= cutoff_step`.
 2. **Hard Attribute Filter** (`policy.hard_filter_keys`, default `("register",)`):
@@ -682,17 +703,17 @@ For semantic dense embeddings, plug in any adapter:
 - `OpenAICompatibleEmbedder(model="text-embedding-3-small", base_url=..., api_key=...)`
 - `OllamaEmbedder(model="nomic-embed-text")`
 
-`CausalStore` records `embedder_id` and `embedding_dim` in `store_metadata`. Reopening a database with a different embedder is controlled by `on_embedder_mismatch`:
+`SQLiteStore` records `embedder_id` and `embedding_dim` in `store_metadata`. Reopening a database with a different embedder is controlled by `WorldPolicy.on_embedder_mismatch`, passed through `World(..., policy=...)`:
 - `"warn"` *(default)*: Emits a `UserWarning`.
 - `"raise"`: Raises `EmbedderMismatchError` immediately (catches both dimension changes and same-dimension model swaps).
-- `"reindex"`: Automatically runs `engine.reindex_embeddings(batch_size=128)` on startup.
+- `"reindex"`: Automatically runs `world.reindex_embeddings(batch_size=128)` on startup.
 - `"ignore"`: Skips the startup check.
 
 ---
 
 ## Chapter 5: Tier 6 Episodic Event Ledger, Epistemic Visibility & POV Projection
 
-> **Learning Objectives:** Model asymmetric character knowledge and higher-order beliefs via `epistemic_states` (`chain` / `group` common knowledge / `public`), enforce anti-metagaming via `resolve_pov()` and `pov_chain` projection, understand zero-leak `believed_embedding` vector isolation, tune the 4-signal episodic ranker, and compact old history.
+> **Learning Objectives:** Model asymmetric character knowledge and higher-order beliefs via `epistemic_states` (`chain` / `group` common knowledge / `public`), enforce anti-metagaming via `POVSpec` projection and `EpistemicProjector`, understand zero-leak `believed_embedding` vector isolation, tune the 4-signal episodic ranker, and compact old history.
 
 ### 5.1 Unified Epistemic States (`EpistemicUpdate` & `ResolvedBelief`)
 
@@ -710,7 +731,7 @@ Every epistemic belief across `entity`, `edge`, `alias`, and `episode` targets i
 
 ### 5.2 POV Projection Across Tiers 1–6 (`resolve_pov` & `project_scene_for_pov`)
 
-Passing `pov_entity_ids=["char_mordred"]` or `pov_chain=["char_bob", "char_alice"]` projects the **entire 6-tier world state** through that observer chain's resolved beliefs (respecting `epistemic_default="open" | "closed"`):
+Passing `RetrievalQuery(..., pov=POVSpec.single("char_mordred"))` or `pov=POVSpec.nested("char_bob", "char_alice")` projects the **entire 6-tier world state** through that observer chain's resolved beliefs (respecting `epistemic_default="open" | "closed"`). `EpistemicProjector` owns all POV mention/graph/episode projection, and POV episode summaries/embeddings are substituted **before** ranking:
 
 ```mermaid
 flowchart LR
@@ -721,14 +742,15 @@ flowchart LR
     GT -->|"pov=['char_eurycleia']\n(Pierced Insider)"| E["Eurycleia's Projected Context\n• Resolves char_odysseus with\n  disguised_as='The Hooded Beggar' (pierced)\n• Sees Mordred -> Arthur [facade] ONLY\n  (Mordred's hidden hostile stance concealed!)"]
 ```
 
-**Multi-POV Modes (`pov_mode`) & `pov_chain`:**
-- `pov_chain=["char_bob", "char_alice"]`: Projects arbitrary-depth nested beliefs (what Bob believes Alice knows).
-- `pov_mode="any"` *(default — union)*: Visible if **at least one** POV entity knows it.
-- `pov_mode="all"` *(intersection — common ground)*: Visible **only if every** POV entity knows it and shares the same believed value.
+**POV Specification (`POVSpec`) & Multi-POV Modes:**
+- `POVSpec.nested("char_bob", "char_alice")`: Projects arbitrary-depth nested beliefs (what Bob believes Alice knows).
+- `POVSpec.multi([...], mode="any")` *(default union)*: Visible if **at least one** POV entity knows it.
+- `POVSpec.multi([...], mode="all")` *(intersection — common ground)*: Visible **only if every** POV entity knows it and shares the same believed value.
+- The resolved orientation metadata is exposed on `ctx.view` (`POVView` vs. `OmniscientView`); check `ctx.is_pov` before reading `ctx.view.episode_gaps`, `ctx.view.common_knowledge_episode_ids`, or `ctx.view.episode_provenance`.
 
-**Epistemic Diff (`epistemic_diff`) & Pluggable `ObservabilityPolicy`:**
-- Use `engine.epistemic_diff(observer_a, observer_b, at_step=..., perspective="subjective")` for anti-metagaming gap detection (comparing `[A]` vs. `[A, B]` without leaking ground truth) or `perspective="omniscient"` for evaluation/GM debugging (comparing `[A]` vs. `[B]` with `ground_truth_value` attached).
-- Inject `observability_policy=CoLocationObservabilityPolicy(restricted_rooms=..., hidden_triggers=...)` on `CanonArcEngine` to auto-emit $O(N)$ common-knowledge watermarks for co-located unrestricted agents on every `apply_delta()` (default is `ExplicitWitnessPolicy`).
+**Epistemic Diff & Pluggable `ObservabilityPolicy`:**
+- Use `timeline.epistemics.diff(observer_a, observer_b, at_step=..., perspective="subjective")` for anti-metagaming gap detection (comparing `[A]` vs. `[A, B]` without leaking ground truth) or `perspective="omniscient"` for evaluation/GM debugging (comparing `[A]` vs. `[B]` with `ground_truth_value` attached).
+- Inject `WorldPlugins(observability=CoLocationObservabilityPolicy(restricted_rooms=..., hidden_triggers=...))` to auto-emit $O(N)$ common-knowledge watermarks for co-located unrestricted agents on every committed `StepDelta` (default is `ExplicitWitnessPolicy`).
 
 ### 5.3 The 4-Signal Tier 6 Episodic Ranker Math ([`episodic.py`](../src/canonarc/episodic.py))
 
@@ -754,33 +776,36 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
 
 - **Structured Analytics:** Query betrayal counts, location histories, or character arcs directly:
   ```python
-  betrayals = engine.query_episodes(
-      participants=["char_arthur", "char_mordred"],
+  betrayals = timeline.episodes.query(
+      participants=("char_arthur", "char_mordred"),
       match_all_participants=True,
       predicate="betrayal",
       min_salience=7.0,
   )
   ```
-- **Automated LLM-Backed Compaction (`consolidate_episodes_auto` & `consolidate_chapter`):** For long-form localization (300–1,000+ chunks) and long-running RPG campaigns, `canonarc` can query eligible low-salience episodes, resolve canonical entity/location names, summarize them via your configured `JsonCompletionClient` (sharing `CachedDeltaExtractor` and `TokenUsage` accounting), and commit the compacted episode in one call:
+- **Automated LLM-Backed Compaction (`consolidate_auto` & `consolidate_chapter`):** For long-form localization (300–1,000+ chunks) and long-running RPG campaigns, `canonarc` can query eligible low-salience episodes, resolve canonical entity/location names, summarize them via your configured `JsonCompletionClient` (sharing `CachedDeltaExtractor` and `TokenUsage` accounting), and commit the compacted episode in one call:
   ```python
+  from canonarc.policy import ConsolidationConfig
+
   # 1. Zero-LLM readiness check (optional gate)
-  if engine.count_consolidatable_episodes(step=100, before_step=50, chapter_id="ch_1") >= 5:
-      # 2. One-call chapter compaction (reuses engine.extractor automatically)
-      compacted = engine.consolidate_chapter(
-          step=100,
-          chapter_id="ch_1",
-          max_salience=4.0,
-          min_episodes=3,
-          max_participants=5,              # prevents cameo overlap flooding in Tier 6
-          epistemic_merge="intersection",  # optional: strict POV isolation (no secret leakage)
+  if timeline.episodes.count_consolidatable(100, before_step=50, chapter_id="ch_1") >= 5:
+      # 2. One-call chapter compaction (reuses the World's episode_consolidator)
+      compacted = timeline.episodes.consolidate_chapter(
+          100,
+          "ch_1",
+          config=ConsolidationConfig(
+              max_salience=4.0,
+              min_episodes=3,
+              max_participants=5,              # prevents cameo overlap flooding in Tier 6
+              epistemic_merge="intersection",  # optional: strict POV isolation (no secret leakage)
+          ),
       )
 
   # Or compact a sliding step window across chapters (e.g., every 25 RPG turns):
-  engine.consolidate_episodes_auto(
-      step=100,
+  timeline.episodes.consolidate_auto(
+      100,
       before_step=75,
-      max_salience=4.0,
-      max_episodes_per_batch=30,
+      config=ConsolidationConfig(max_salience=4.0, max_episodes_per_batch=30),
   )
   ```
   - **Built-in safety guards:**
@@ -788,54 +813,96 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
     - `preserve_deceived=True` (default) preserves episodes carrying `"deceived"` false beliefs.
     - `anchor_step="last_target"` (default in `consolidate_episodes_auto` / `consolidate_chapter`) stamps the summary at the last compacted episode's chronological step rather than `step`, preventing an Act 1 recap from outranking fresh Act 5 events.
     - **Branch safety:** Raises `TimelineBranchConflictError` *before* calling the LLM if a child timeline forked after the target episodes (override with `force=True`).
-    - **Pluggable / offline summarizers:** Configure `CanonArcEngine(..., episode_consolidator=...)` or pass `consolidator=` with `LLMEpisodeConsolidator(client)`, `CallableEpisodeConsolidator(fn)`, or the zero-LLM `HeuristicEpisodeConsolidator()`.
+    - **Pluggable / offline summarizers:** Configure `WorldPlugins(episode_consolidator=...)` or pass `consolidator=` per call with `LLMEpisodeConsolidator(client)`, `CallableEpisodeConsolidator(fn)`, or the zero-LLM `HeuristicEpisodeConsolidator()`.
 
-- **Low-Level Manual Compaction (`consolidate_episodes`):** When you already have a hand-written or externally generated summary string (reducing SQLite size by up to **78.5%** and speeding up retrieval by ~21% at 1,500 steps):
+- **Low-Level Manual Compaction (`consolidate`):** When you already have a hand-written or externally generated summary string (reducing SQLite size by up to **78.5%** and speeding up retrieval by ~21% at 1,500 steps):
   ```python
-  engine.consolidate_episodes(
-      step=100,
+  timeline.episodes.consolidate(
+      100,
       before_step=50,
-      max_salience=4.0,
       summary="Act I: Arthur and Merlin stabilized the northern border before tensions grew.",
       chapter_id="act_1",
-      salience=7.5,
+      config=ConsolidationConfig(max_salience=4.0, salience=7.5),
   )
   ```
 
 ---
 
-## Chapter 6: The Live LLM Loop — Transactions, Extractors, Presets & Hooks
+## Chapter 6: The Live LLM Loop — Transactions, Extractors, Adapters & Hooks
 
-> **Learning Objectives:** Wire `canonarc` into a live LLM loop using `step_transaction()`, configure zero-dependency extractors and disk caching, compare all 3 `DomainPreset` outputs, customize `SchemaPolicy`, and attach `BaseEngineHooks`.
+> **Learning Objectives:** Wire `canonarc` into a live LLM loop using `Timeline.step()` + `StepRunner`, configure zero-dependency extractors and disk caching, compare the built-in `PromptAdapter` outputs, customize `WorldPolicy`, and attach `BaseEngineHooks`.
 
-### 6.1 The Full Turn Lifecycle (`step_transaction`)
+### 6.1 The Full Turn Lifecycle (`Timeline.step` + `StepRunner`)
+
+`Timeline.step()` owns the read/stage/commit transaction. `canonarc.workflows.StepRunner`
+composes extraction, normalization, optional draft auditing, optional voice
+harvesting, and trace collection on top of it — the engine transaction itself
+contains no LLM or prompt logic.
 
 ```mermaid
 sequenceDiagram
     participant App as Game / Pipeline
-    participant Eng as CanonArcEngine
+    participant TL as Timeline
     participant Res as MentionResolver
-    participant DB as CausalStore (SQLite)
+    participant DB as SQLiteStore
     participant LLM as Generator / Extractor LLM
     participant Hook as EngineHooks
 
-    App->>Eng: with engine.step_transaction(step=85, text=cue, pov_entity_ids=...) as tx
-    Note over Eng,DB: If rerun_clean=True, checks for child-branch conflicts on enter
-    Eng->>DB: Recursive Lineage CTE (step < 85)
-    Eng->>Res: resolve(text, mentions, entities, aliases)
-    Eng->>DB: Bounded FTS5 + lineage episode & voice fetch
-    Eng-->>App: tx.context (POV-projected StepContext)
-    App->>Eng: format_context(tx.context) via DomainPreset
+    App->>TL: with timeline.step(85, query) as tx
+    Note over TL,DB: If rerun_clean=True, checks for child-branch conflicts on enter
+    TL->>DB: Recursive Lineage CTE (step < 85)
+    TL->>Res: resolve(text, mentions, entities, aliases)
+    TL->>DB: Bounded FTS5 + lineage episode & voice fetch
+    TL-->>App: tx.context (POV-projected StepContext)
+    App->>App: adapter.render(tx.context)
     App->>LLM: Generate next scene / dialogue
     LLM-->>App: generated_scene
-    App->>Eng: tx.extract_and_commit(generated_scene, exemplars=...)
-    Eng->>LLM: DeltaExtractor.extract_delta(prompt, generated_scene)
-    Eng->>Eng: normalize_delta() & stage mutations
-    Note over Eng,DB: On clean exit: atomic rollback_to(step - 1) if rerun_clean=True, then commit_step()
-    Eng->>Hook: on_before_commit(...) / on_gate_rejected('gate2', ...)
-    Eng->>DB: Atomic commit (revisions + episodes + epistemics + Gate 2 vetted exemplars)
-    Eng->>Hook: on_after_commit(...)
+    App->>TL: StepRunner.extract_delta(tx.context, generated_scene)
+    TL->>LLM: DeltaExtractor.extract_delta(system_prompt, user_prompt, text)
+    App->>TL: tx.stage_delta(outcome.normalized_delta)
+    opt harvest_voice=True
+      App->>TL: timeline.voice.harvest(...) then tx.stage_exemplars(...)
+    end
+    Note over TL,DB: On clean exit: atomic rollback to step-1 (rerun_clean), then persist
+    TL->>Hook: on_before_commit(...) / on_gate_rejected('gate2', ...)
+    TL->>DB: Atomic commit (revisions + episodes + epistemics + vetted exemplars)
+    TL->>Hook: on_after_commit(...)
     Note over App,DB: Any unhandled exception inside `with` aborts without modifying DB!
+```
+
+The one-call form:
+
+```python
+from canonarc import POVSpec, RetrievalQuery, World
+from canonarc.presets import InteractiveFictionAdapter
+from canonarc.workflows import StepRunner
+
+world = World("story_save.sqlite")
+timeline = world.timeline("main")
+runner = StepRunner(timeline, adapter=InteractiveFictionAdapter(), extractor=extractor)
+
+query = RetrievalQuery(text=scene_cue, pov=POVSpec.single("char_arthur"))
+result = runner.run_step(85, generated_scene, query=query, harvest_voice=True)
+
+print(result.trace.model_dump(mode="json"))   # StepTrace: context summary, staged delta,
+                                              # voice counts, committed IDs, audits, usage
+```
+
+The explicit form for deterministic deltas or custom orchestration:
+
+```python
+with timeline.step(85, query) as tx:
+    prompt = adapter.render(tx.context)
+    generated_scene = call_your_llm(prompt)
+
+    # Option A: LLM extraction through the runner
+    outcome = runner.extract_delta(tx.context, generated_scene)
+    tx.stage_delta(outcome.normalized_delta)
+
+    # Option B: deterministic deltas from a game engine
+    # tx.stage_delta(StepDelta(entities=[...], episodes=[...]))
+    # tx.stage_exemplars([VoiceExemplar(...)])
+    # tx.set_checkpoint(content_hash=..., metadata={...})
 ```
 
 ### 6.2 Zero-Dependency Extractors, Normalization & Caching ([`extractors/`](../src/canonarc/extractors))
@@ -843,12 +910,14 @@ sequenceDiagram
 `canonarc` ships with zero-dependency HTTP extractors (using `urllib.request`) that handle `<think>` block stripping, Markdown JSON fence stripping, transient `429`/`5xx` retries, and Pydantic validation-error repair loops:
 
 ```python
-from canonarc import (
+from canonarc import POVSpec, RetrievalQuery, World
+from canonarc.extractors import (
     CachedDeltaExtractor,
-    CanonArcEngine,
     OpenAICompatibleExtractor,
     load_dotenv,
 )
+from canonarc.presets import InteractiveFictionAdapter
+from canonarc.workflows import StepRunner
 
 load_dotenv()  # Optional zero-dependency .env loader
 
@@ -860,16 +929,21 @@ raw_extractor = OpenAICompatibleExtractor.from_gemini()       # GEMINI_API_KEY
 # Wrap with content-addressed SHA-256 disk caching for reproducible dev/CI runs
 extractor = CachedDeltaExtractor(raw_extractor, cache_dir=".canonarc_cache")
 
-with CanonArcEngine("story_save.sqlite", extractor=extractor) as engine:
-    with engine.step_transaction(step=85, text=scene_cue, pov_entity_ids=["char_arthur"]) as tx:
-        prompt = engine.format_context(tx.context)
-        generated_scene = call_your_llm(prompt)
-        tx.extract_and_commit(generated_scene)
+with World("story_save.sqlite") as world:
+    timeline = world.timeline("main")
+    adapter = InteractiveFictionAdapter()
+    runner = StepRunner(timeline, adapter=adapter, extractor=extractor)
 
-    # Export a compact, JSON-ready provenance trace for per-step audit logs:
+    query = RetrievalQuery(text=scene_cue, pov=POVSpec.single("char_arthur"))
+    prompt = adapter.render(timeline.retrieve_context(85, query))
+    generated_scene = call_your_llm(prompt)
+
+    result = runner.run_step(85, generated_scene, query=query)
+
+    # Compact, JSON-ready provenance trace for per-step audit logs:
     # resolved mentions (including alias_kind/lang), injected IDs & counts,
-    # audit_draft() attempts, staged delta, voice harvest counts, committed IDs, and stage usage.
-    step_trace = tx.to_trace_dict()
+    # staged delta, voice harvest counts, committed IDs, and per-stage usage.
+    step_trace = result.trace.model_dump(mode="json")
 
     print("Billable tokens:", extractor.billable_usage.total_tokens)
     print("Est. USD:", extractor.billable_usage.estimate_cost_usd(model=raw_extractor.model))
@@ -878,13 +952,10 @@ with CanonArcEngine("story_save.sqlite", extractor=extractor) as engine:
 **Bridging LangChain or custom SDKs (`CallableExtractor` & `JsonCompletionClient`):** If your application already manages LLM clients (e.g., LangChain, Anthropic SDK, Google GenAI), pass `messages_fn` so `canonarc` keeps the static `system_prompt` separate from the dynamic `user_prompt` (preserving provider prefix caching even across validation retries) and return `(payload, usage)` to bridge token telemetry into `CachedDeltaExtractor`. Because `CallableExtractor` and `CachedDeltaExtractor` also implement `JsonCompletionClient.call_json_api(...)`, the **exact same adapter** powers `DeltaExtractor`, `LLMInflectionGenerator`, and `LLMVoiceQualityScorer` with unified `on_usage` accounting:
 
 ```python
-from canonarc import (
-    CachedDeltaExtractor,
-    CallableExtractor,
-    LLMInflectionGenerator,
-    LLMVoiceQualityScorer,
-    StepDelta,
-)
+from canonarc.extractors import CachedDeltaExtractor, CallableExtractor
+from canonarc.models import StepDelta
+from canonarc.workflows import LLMVoiceQualityScorer
+from canonarc.workflows.inflection import LLMInflectionGenerator
 
 def call_sdk(system_prompt: str, user_prompt: str, schema: dict, *, max_tokens=None, temperature=None):
     # `schema` is StepDelta's JSON schema during extraction, and {} for generic JSON calls
@@ -910,15 +981,15 @@ inflector = LLMInflectionGenerator(extractor, cache_dir=".canonarc_inflections")
 voice_scorer = LLMVoiceQualityScorer(extractor)
 ```
 
-**Why `engine.normalize_delta()` matters:** Even when an LLM emits natural surface names (`"Arthur"`, `"the old wizard"`) instead of canonical IDs (`"char_arthur"`, `"char_merlin"`), or links an `EdgeDelta.caused_by_episode_id` to a newly created episode in the same step, `normalize_delta()` automatically maps surface names back to canonical IDs and resolves intra-step symbolic episode references before writing to SQLite.
+**Why normalization matters:** Even when an LLM emits natural surface names (`"Arthur"`, `"the old wizard"`) instead of canonical IDs (`"char_arthur"`, `"char_merlin"`), or links an `EdgeDelta.caused_by_episode_id` to a newly created episode in the same step, `normalize_delta_for_timeline()` (`canonarc.workflows.extraction`) automatically maps surface names back to canonical IDs and resolves intra-step symbolic episode references before writing to SQLite. `StepRunner.extract_delta()` calls it for you; custom pipelines can call it directly on their timeline.
 
-**Long-book entity hygiene (`known_entity_scope`):** In multi-hundred-chunk books, a minor character introduced early may reappear many chapters later under a new epithet not yet in `AliasRecord`—causing them to miss `ctx.entities` and `ctx.related_entities`. Pass `known_entity_scope="characters_compact"` (or `"all_compact"` to include locations/factions/artifacts) to `build_extraction_messages()`, `build_extraction_prompt()`, or `tx.extract_and_commit()` to append a terse 1-line cast roster (`char_elena=Elena/Jelena, char_ivan=Ivan, ...`, ~3–5 tokens per entity) to `user_prompt` without disturbing the cached `system_prompt` prefix. Use `max_roster_entities` to bound the list on very large corpora.
+**Long-book entity hygiene (`known_entity_scope`):** In multi-hundred-chunk books, a minor character introduced early may reappear many chapters later under a new epithet not yet in `AliasRecord`—causing them to miss `ctx.entities` and `ctx.related_entities`. Pass `known_entity_scope="characters_compact"` (or `"all_compact"` to include locations/factions/artifacts) to `build_extraction_messages_for_timeline()` / `build_extraction_prompt_for_timeline()` (both in `canonarc.workflows.extraction`) or `StepRunner.extract_delta()` to append a terse 1-line cast roster (`char_elena=Elena/Jelena, char_ivan=Ivan, ...`, ~3–5 tokens per entity) to `user_prompt` without disturbing the cached `system_prompt` prefix. Use `max_roster_entities` to bound the list on very large corpora.
 
-### 6.3 Domain Presets & Rendered Prompt Outputs ([`presets/`](../src/canonarc/presets))
+### 6.3 Prompt Adapters & Rendered Prompt Outputs ([`presets/`](../src/canonarc/presets))
 
-`engine.format_context(ctx)` delegates to the active `DomainPreset`. Each preset renders the exact same `StepContext` in a format optimized for its target domain:
+`adapter.render(ctx)` renders the exact same `StepContext` in a format optimized for its target domain. Adapters own no policy: pair them with a `WorldPolicy` factory of the same domain.
 
-#### 1. `InteractiveFictionPreset` *(Default)*
+#### 1. `InteractiveFictionAdapter` *(Default)*
 Pass `include_background_edges=True` to also render off-screen 1-hop ties (`ctx.background_edges`) under a separate heading.
 
 ```markdown
@@ -933,14 +1004,14 @@ Pass `include_background_edges=True` to also render off-screen 1-hop ties (`ctx.
 - char_mordred → char_arthur [facade]: register=formal, tone=devoted, trust=0.0
 
 #### Episodic Memory (Relevant Past Events):
-- [Step 82 | argument @ loc_council_chamber | known to: char_arthur, char_merlin | ignorant: char_mordred] Arthur and Merlin argued fiercely over the concealed prophecy.
+- [Step 82 | argument @ loc_council_chamber | witnessed by: char_arthur, char_merlin] Arthur and Merlin argued fiercely over the concealed prophecy.
 
 #### Voice Bank (Historical Dialogue Anchors):
 - char_arthur [formal, calm]: "I beseech your counsel, venerable wizard, for the kingdom stands upon the precipice."
 ```
 
-#### 2. `TranslationPreset`
-Emphasizes Tier 1 binding grammar/exonyms, entity kinds, translator `notes`, T–V register, and target-language voice anchors—rendering clean human names by default (`show_entity_ids=False`) while keeping full canonical IDs in `build_extraction_messages()`. Supports `include_kind` (`True`, `"non_character"`, `False`), `extra_attributes`, `max_attr_chars`, `empty_text`, `max_voice_per_speaker`, and priority-ordered `max_context_chars` budgeting:
+#### 2. `TranslationAdapter`
+Emphasizes Tier 1 binding grammar/exonyms, entity kinds, translator `notes`, T–V register, and target-language voice anchors—rendering clean human names by default (`show_entity_ids=False`) while extraction helpers keep full canonical IDs. Supports `include_kind` (`True`, `"non_character"`, `False`), `extra_attributes`, `max_attr_chars`, `empty_text`, `max_voice_per_speaker`, and priority-ordered `max_context_chars` budgeting:
 
 ```markdown
 ## Scene character state & register — binding
@@ -949,13 +1020,13 @@ Emphasizes Tier 1 binding grammar/exonyms, entity kinds, translator `notes`, T�
 - Arthur → Merlin: register=Vi, tone=calm
 
 ## Relevant narrative episodes — context
-- [Step 82 | known to: Arthur, Merlin] Arthur and Merlin argued fiercely over the war plans.
+- [Step 82 | witnessed by: Arthur, Merlin] Arthur and Merlin argued fiercely over the war plans.
 
 ## Character voice bank — stylistic anchor
 - Arthur (Vi): "Molim vas da me saslušate pažljivo, jer kraljevstvo visi o koncu sudbine."
 ```
 
-#### 3. `SimulationPreset`
+#### 3. `SimulationAdapter`
 Emphasizes tick-based agent state, numerical affinity edges, and collective event memory:
 
 ```text
@@ -968,12 +1039,15 @@ Past Utterance Anchors:
   agent_01: We should pool our rations before crossing the mountain pass.
 ```
 
-### 6.4 Customizing `SchemaPolicy` & Lifecycle Hooks ([`hooks.py`](../src/canonarc/hooks.py))
+### 6.4 Customizing `WorldPolicy` & Lifecycle Hooks ([`hooks.py`](../src/canonarc/hooks.py))
 
-Every preset exposes a `policy: SchemaPolicy` that lets you adapt `canonarc` to non-narrative domains (such as multi-agent negotiation or comms simulations) without touching engine internals:
+Policy is supplied to the `World`, independently of the adapter, so you can adapt `canonarc` to non-narrative domains (such as multi-agent negotiation or comms simulations) without touching engine internals:
 
 ```python
-from canonarc import BaseEngineHooks, CanonArcEngine, EpisodicScoringPolicy, SchemaPolicy, SimulationPreset
+from canonarc import World, WorldPlugins
+from canonarc.hooks import BaseEngineHooks
+from canonarc.policy import EpisodicPolicy, EpisodicScoringPolicy, VoicePolicy
+from canonarc.presets import SimulationAdapter, simulation_config
 
 class TelemetryHooks(BaseEngineHooks):
     def on_after_commit(self, step, timeline_id, committed_episodes, indexed_exemplars):
@@ -982,17 +1056,22 @@ class TelemetryHooks(BaseEngineHooks):
     def on_gate_rejected(self, stage, text, reason, metadata):
         print(f"Voice rejected at {stage}: {reason}")
 
-custom_policy = SchemaPolicy(
-    hard_filter_keys=("channel",),                     # e.g. "slack" vs "email" instead of "register"
-    soft_boost_weights={"urgency": 0.25, "stance": 0.15},
-    episodic_policy=EpisodicScoringPolicy(provenance_bonus=1.2, semantic_weight=0.5, base_decay_rate=0.02),
+custom_policy = simulation_config(
+    voice=VoicePolicy(
+        hard_filter_keys=("channel",),                     # e.g. "slack" vs "email" instead of "register"
+        soft_boost_weights={"urgency": 0.25, "stance": 0.15},
+    ),
+    episodic=EpisodicPolicy(
+        scoring=EpisodicScoringPolicy(provenance_bonus=1.2, semantic_weight=0.5, base_decay_rate=0.02),
+    ),
 )
 
-engine = CanonArcEngine(
+world = World(
     "sim.sqlite",
-    preset=SimulationPreset(policy=custom_policy),
-    hooks=[TelemetryHooks()],
+    policy=custom_policy,
+    plugins=WorldPlugins(hooks=(TelemetryHooks(),)),
 )
+adapter = SimulationAdapter()   # pass to StepRunner(world.timeline("sim"), adapter=adapter, ...)
 ```
 
 ---
@@ -1008,18 +1087,23 @@ Save this script as `walkthrough_arthur.py` and run `python walkthrough_arthur.p
 ```python
 from canonarc import (
     AliasRecord,
-    CanonArcEngine,
-    EdgeDelta,
-    EntityDelta,
     EntityRecord,
-    EpisodeRecord,
+    EpisodeInput,
+    POVSpec,
+    RetrievalQuery,
     StepDelta,
     VoiceExemplar,
+    World,
 )
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.presets import InteractiveFictionAdapter
 
-with CanonArcEngine("arthur_study.sqlite") as engine:
+with World("arthur_study.sqlite") as world:
+    timeline = world.timeline("main")
+    adapter = InteractiveFictionAdapter()
+
     # 1. Tier 1 & Tier 4: Seed entities, aliases, and a scoped disguise at Step 0
-    engine.register_entity(
+    timeline.entities.register(
         EntityRecord(
             entity_id="char_arthur",
             canonical_name="Arthur",
@@ -1029,7 +1113,7 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
         ),
         step=0,
     )
-    engine.register_entity(
+    timeline.entities.register(
         EntityRecord(
             entity_id="char_merlin",
             canonical_name="Merlin",
@@ -1048,13 +1132,13 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
         step=0,
     )
     # Record who can pierce Merlin's disguise (Mordred is not in the group, so Mordred is fooled!)
-    engine.record_common_knowledge(
+    timeline.epistemics.record_common_knowledge(
         step=0,
         group_members=["char_merlin", "char_arthur"],
         target_type="alias",
         target_key="char_merlin:the grey pilgrim",
     )
-    engine.register_entity(
+    timeline.entities.register(
         EntityRecord(
             entity_id="char_mordred",
             canonical_name="Mordred",
@@ -1065,8 +1149,8 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     )
 
     # 2. Tier 2 & Tier 5: Seed initial stances, a facade, and vetted voice anchors (Step 10)
-    engine.commit_step(
-        step=10,
+    timeline.commit_step(
+        10,
         delta=StepDelta(
             edges=[
                 EdgeDelta(
@@ -1110,8 +1194,8 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     )
 
     # 3. Tier 3 & Tier 6: Secret council argument at Step 82 (Mordred NOT present)
-    engine.commit_step(
-        step=82,
+    timeline.commit_step(
+        82,
         delta=StepDelta(
             entities=[
                 EntityDelta(
@@ -1132,7 +1216,7 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
                 )
             ],
             episodes=[
-                EpisodeRecord(
+                EpisodeInput(
                     episode_id="ep_arg_82",
                     predicate="argument",
                     summary="Arthur confronted Merlin over the concealed dragon prophecy in the council chamber.",
@@ -1145,8 +1229,8 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     )
 
     # 4. Step 90: Arthur cools down (state resets cleanly, trajectory preserves Step 82!)
-    engine.commit_step(
-        step=90,
+    timeline.commit_step(
+        90,
         delta=StepDelta(
             entities=[
                 EntityDelta(
@@ -1167,7 +1251,7 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     )
 
     # 5. Step 92: Feed Mordred a deceptive cover story
-    engine.record_belief(
+    timeline.epistemics.record_belief(
         step=92,
         observer_chain=["char_mordred"],
         target_type="episode",
@@ -1181,25 +1265,27 @@ with CanonArcEngine("arthur_study.sqlite") as engine:
     scene_text = "Arthur addressed the grey pilgrim while Mordred listened intently."
 
     # Lens A: Arthur's POV (pierces disguise, knows secret prophecy, sees Mordred's facade only)
-    ctx_arthur = engine.retrieve_context(
-        step=95, text=scene_text, pov_entity_ids=["char_arthur"]
+    ctx_arthur = timeline.retrieve_context(
+        95,
+        RetrievalQuery(text=scene_text, pov=POVSpec.single("char_arthur")),
     )
     print("=== ARTHUR POV ===")
-    print(engine.format_context(ctx_arthur))
+    print(adapter.render(ctx_arthur))
 
     # Lens B: Mordred's POV (fooled by disguise -> masked:char_merlin, recalls cover story only!)
-    ctx_mordred = engine.retrieve_context(
-        step=95, text=scene_text, pov_entity_ids=["char_mordred"]
+    ctx_mordred = timeline.retrieve_context(
+        95,
+        RetrievalQuery(text=scene_text, pov=POVSpec.single("char_mordred")),
     )
     print("\n=== MORDRED POV ===")
-    print(engine.format_context(ctx_mordred))
+    print(adapter.render(ctx_mordred))
 
     # --- TIME TRAVEL: BRANCH & DIFF ---
     # Fork BEFORE the Step 82 argument to explore a peaceful route
-    engine.branch(at_step=50, name="peaceful_council", switch=False)
-    diff = engine.diff_timelines("main", "peaceful_council", at_step=95)
+    peaceful = timeline.branch(at_step=50, name="peaceful_council")
+    diff = world.diff_timelines("main", "peaceful_council", at_step=95)
     print("\n=== TIMELINE DIFF (main vs peaceful_council @ step 95) ===")
-    print("Changed keys:", [c["subject_key"] for c in diff["changed"]])
+    print("Changed keys:", [change.subject_key for change in diff.changed])
 ```
 
 ### 7.2 What to Observe in the Output
@@ -1270,28 +1356,31 @@ Measured by [`scripts/benchmark_engine_performance.py`](../scripts/benchmark_eng
 Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.md)) highlight four recurring LLM failure modes to monitor when running automated extraction:
 1. **Epistemic Witness Leaks:** Small LLMs occasionally include an off-screen character in `EpisodeRecord.witnesses`. *Mitigation:* Always verify witnesses against room occupancy (`location_id`) and audit `epistemic_leak_count` in tests.
 2. **Flashback State Clobbering:** Without `is_flashback=True`, an extractor reading a flashback chunk may overwrite a character's present-day mood with their past mood. *Mitigation:* Prompt for `is_flashback=True` on non-linear scenes.
-3. **Long-Horizon Mood & Location Drift:** Over 18+ sequential chapters, minor misses compound. *Mitigation:* Use `step_transaction(rerun_clean=True)`, periodic `consolidate_episodes()`, and top-$K$ bounded retrieval so per-step prompt tokens stay $O(1)$.
-4. **Surface-Name Hallucination & Mid-Book Entity Splits:** Models may emit natural names instead of IDs, or invent duplicate `entity_id`s when an off-screen minor character returns under a new epithet. *Mitigation:* Rely on `engine.normalize_delta()` for known names/aliases and pass `known_entity_scope="characters_compact"` (or `"all_compact"`) to `build_extraction_messages()` / `build_extraction_prompt()` / `tx.extract_and_commit()` so the extractor sees a terse 1-line cast roster for ID reuse.
+3. **Long-Horizon Mood & Location Drift:** Over 18+ sequential chapters, minor misses compound. *Mitigation:* Use `timeline.step(..., rerun_clean=True)`, periodic `timeline.episodes.consolidate(...)`, and top-$K$ bounded retrieval so per-step prompt tokens stay $O(1)$.
+4. **Surface-Name Hallucination & Mid-Book Entity Splits:** Models may emit natural names instead of IDs, or invent duplicate `entity_id`s when an off-screen minor character returns under a new epithet. *Mitigation:* Rely on `normalize_delta_for_timeline()` for known names/aliases and pass `known_entity_scope="characters_compact"` (or `"all_compact"`) to `build_extraction_messages_for_timeline()` / `StepRunner.extract_delta()` so the extractor sees a terse 1-line cast roster for ID reuse.
 
 ### 8.3 Component Mapping (`src/canonarc/`)
 
 | Subsystem | Primary Code File | Key Classes & Functions | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Data Models** | [`src/canonarc/models.py`](../src/canonarc/models.py) | `EntityRecord`, `AliasRecord`, `DirectedEdgeRecord`, `EpisodeRecord`, `EpistemicUpdate`, `ResolvedBelief`, `VoiceExemplar`, `StepDelta`, `StepContext`, `ResolvedMention` | Pydantic v2 schemas for Tiers 1–6 & Unified Epistemics |
-| **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `MemoryStore`, `CheckpointStore`, `MetadataStore`, `CausalStore`, `TimelineBranchConflictError` | 9-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, checkpoints, metadata, migrations, snapshots, deletions, rollbacks |
+| **Policy & Models** | [`src/canonarc/policy.py`](../src/canonarc/policy.py), [`src/canonarc/models/`](../src/canonarc/models) | `WorldPolicy`, `GraphPolicy`, `VoicePolicy`, `EpisodicPolicy`, `TierProfile`; `EntityInput`/`EntityRecord`/`ProjectedEntity`, `EpisodeInput`/`EpisodeRecord`, `StepDelta`, `GraphPatch`, `EpistemicUpdate`, `StepContext` | Pure serializable policy and the Input / Record / Projected Pydantic schema surface for Tiers 1–6 |
+| **Storage & CTE** | [`src/canonarc/store/`](../src/canonarc/store) | `StorageBackend`, `SQLiteStore`, `GraphRepo`, `EpistemicRepo`, `EpisodeRepo`, `VoiceRepo`, `CheckpointRepo`, `EpisodeQuery`, `ObserverFilter`, `TimelineDiff` | Typed repository boundaries, 9-table SQLite schema, recursive lineage CTE (incl. `first_seen_step`), FTS5 pre-filtering, snapshots, deletions, rollbacks |
 | **Embedders** | [`src/canonarc/embedders.py`](../src/canonarc/embedders.py) | `Embedder`, `OfflineNgramEmbedder`, `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `EmbedderMismatchError` | CJK-aware signed CRC32 hashing, batch vectorization, mismatch detection & migration |
-| **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `LLMVoiceQualityScorer` | Multi-script dialogue regex, Gate 1 Root-TTR, automated Gate 2 scoring & `StepTransaction.harvest_voice()`, multi-party dyadic Round-Robin retrieval |
+| **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `resolve_speaker_voice_targets` | Multi-script dialogue regex, Gate 1 Root-TTR, automated Gate 2 scoring via `timeline.voice.harvest()`, multi-party dyadic Round-Robin retrieval |
 | **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `LLMEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & automated episode consolidation |
 | **Observability** | [`src/canonarc/observability.py`](../src/canonarc/observability.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy`, `CoLocationObservabilityPolicy` | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
 | **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
 | **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and audits |
-| **Inflections** | [`src/canonarc/inflections.py`](../src/canonarc/inflections.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `LLMInflectionGenerator`, `generate_inflections_batch` | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
+| **Inflections** | [`src/canonarc/inflections.py`](../src/canonarc/inflections.py) + [`src/canonarc/workflows/inflection.py`](../src/canonarc/workflows/inflection.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `generate_inflections_batch` (pure Layer 2) and `LLMInflectionGenerator` (Layer 3) | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
 | **LLM Extractors** | [`src/canonarc/extractors/`](../src/canonarc/extractors) | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor`, `TokenUsage`, `load_dotenv` | Zero-dep OpenAI/Gemini/DeepSeek/LM Studio clients, unified JSON completion protocol, `<think>` stripping, retry loop, SHA-256 cache, cost estimation |
-| **Lifecycle Hooks** | [`src/canonarc/hooks.py`](../src/canonarc/hooks.py) | `EngineHooks`, `BaseEngineHooks` | Observability callbacks for commit, rollback, branch, and Gate 1/2 rejections |
-| **Domain Presets** | [`src/canonarc/presets/`](../src/canonarc/presets) | `DomainPreset`, `SchemaPolicy`, `TierProfile`, `InteractiveFictionPreset`, `TranslationPreset`, `SimulationPreset` | Domain prompt formatters, declarative tier profiles (`LEXICON_ONLY` / `STATE_ONLY` / `FULL`), and policy-driven filter/boost weights |
-| **Engine Facade** | [`src/canonarc/engine/`](../src/canonarc/engine) | `CanonArcEngine`, `StepTransaction`, `TimelineSession`, `StepTransactionTrace` | Unified Tier 1–6 retrieval, POV projection, `normalize_delta`, consolidation, `plan_resume`, `merge_entities`, `contextvars` sessions |
-| **Series Bible I/O** | [`src/canonarc/bible/`](../src/canonarc/bible) | `BibleBuilder`, `bootstrap_bible`, `BibleSection`, `BibleDraft`, `BibleConflict`, `BibleBootstrapReport`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed`, `BibleExportResult`, `BibleSyncReport` | Sequential LLM Series Bible bootstrapping (with disk cache, conflict logging & duplicate scan), CSV/JSON/Markdown export with optional read-only provenance, and change-aware diff/upsert/merge/replace sync |
-| **QA Audits** | [`src/canonarc/audit/`](../src/canonarc/audit) | `AuditRule`, `AuditReport`, `default_audit_rules`, `run_audit_draft`, `run_audit_step`, `run_audit_timeline`, `find_duplicate_candidates` | Pre-commit draft & timeline continuity/localization QA rules (exonym leaks, register flips, placeholders, omissions, near-duplicates) |
+| **Lifecycle Hooks** | [`src/canonarc/hooks.py`](../src/canonarc/hooks.py) | `EngineHooks`, `BaseEngineHooks` | Observability callbacks for commit, rollback, branch, Gate 1/2 rejections, entity merges, and episode consolidation |
+| **Prompt Adapters** | [`src/canonarc/presets/`](../src/canonarc/presets) | `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `interactive_fiction_config`, `translation_config`, `simulation_config`, `conversational_config`, `narrative_tom_config` | Prompt rendering, extraction instructions/schema pruning, and pure domain `WorldPolicy` factories |
+| **Engine** | [`src/canonarc/engine/`](../src/canonarc/engine) | `World`, `WorldPlugins`, `Timeline`, `StepTransaction`, `WritePipeline`, `EntityService`, `EpistemicService`, `EpisodeService`, `VoiceService`, `CheckpointService`, `TimelineSnapshot` | Immutable composition root, concurrency-safe timeline handles/services, Tier 1–6 retrieval, two-phase write pipeline, snapshots, `plan_resume` |
+| **Epistemics & POV** | [`src/canonarc/epistemics/`](../src/canonarc/epistemics) | `POVSpec`, `ResolvedPOV`, `EpistemicProjector`, `resolve_pov`, `epistemic_diff`, `query_awareness`, `collect_omniscient_beliefs` | POV mention/graph/episode projection, belief resolution and `truth_status`, common knowledge, epistemic diffs |
+| **Workflows (Layer 3)** | [`src/canonarc/workflows/`](../src/canonarc/workflows) | `StepRunner`, `StepTrace`, `ExtractionConfig`, `build_extraction_messages_for_timeline`, `normalize_delta_for_timeline`, `LLMEpisodeConsolidator`, `LLMVoiceQualityScorer`, `LLMInflectionGenerator` | End-to-end LLM orchestration, prompting/schema pruning, provenance traces, and usage/cost accounting |
+| **Conversational Analysis** | [`src/canonarc/analysis/`](../src/canonarc/analysis) | `ConversationalAnalysisService`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`, `find_unobserved_episodes`, `link_recap_or_overhearing` | Physical presence/absence cohorts and recap/overhearing linking over a committed timeline |
+| **Series Bible I/O** | [`src/canonarc/bible/`](../src/canonarc/bible) | `BibleService`, `BibleBuilder`, `bootstrap_bible`, `BibleSection`, `BibleDraft`, `BibleConflict`, `BibleBootstrapReport`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed`, `BibleExportResult`, `BibleSyncReport` | Sequential LLM Series Bible bootstrapping (disk cache, conflict logging, duplicate scan), CSV/JSON/Markdown export with optional provenance, and change-aware diff/upsert/merge/replace sync |
+| **QA Audits** | [`src/canonarc/audit/`](../src/canonarc/audit) | `AuditService`, `AuditRule`, `AuditReport`, `default_audit_rules`, `run_audit_draft`, `run_audit_step`, `run_audit_timeline`, `find_duplicate_candidates` | Pre-commit draft and timeline continuity/localization QA rules (exonym leaks, register flips, placeholders, omissions, near-duplicates) |
 | **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / epistemic-diff / diff / history / export / import / audit / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing, QA auditing, duplicate merging, and Series Bible I/O for `.sqlite` saves |
 
 ### 8.4 Hands-On Study Exercises & Next Steps

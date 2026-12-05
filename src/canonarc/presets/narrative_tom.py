@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ..models import DirectedEdgeRecord, StepContext
+from ..models import DirectedEdgeRecord, POVView, StepContext
+from .adapters import BasePromptAdapter
+from .configs import DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS
 from .formatting import (
     EpisodeOrdering,
     _direct_common_knowledge_episode_ids,
@@ -11,22 +13,9 @@ from .formatting import (
     _format_nested_pov_banner,
     _validate_episode_ordering,
 )
-from .policy import ExtractionSchemaOptions, SchemaPolicy
-
-DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS = ExtractionSchemaOptions(
-    include_aliases=False,
-    include_base_attributes=False,
-    include_entity_removal=False,
-    include_flashbacks=False,
-    include_hierarchy=False,
-    include_salience=False,
-    include_metadata=False,
-    include_epistemic_advanced=False,
-    compact=True,
-)
 
 
-class NarrativeToMPreset:
+class NarrativeToMAdapter(BasePromptAdapter):
     """Preset for prose narratives and social/pragmatic Theory-of-Mind reasoning.
 
     Designed for benchmarks and applications involving prose stories (e.g., OpenToM,
@@ -42,21 +31,16 @@ class NarrativeToMPreset:
       ``ConversationalPreset``.
     """
 
+    schema_options = DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS
+
     def __init__(
         self,
-        policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "step",
         show_awareness: bool = False,
         show_ignorant: bool = False,
     ) -> None:
-        self.policy: SchemaPolicy = policy or SchemaPolicy.with_tiers(
-            (1, 2, 3, 4, 6),
-            hard_filter_keys=(),
-            soft_boost_weights={"tone": 0.10},
-            extraction_schema=DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS,
-        )
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
         self.show_awareness: bool = show_awareness
@@ -79,7 +63,7 @@ class NarrativeToMPreset:
             line += f" (caused by: {edge.caused_by_episode_id})"
         return line
 
-    def format_prompt_context(self, ctx: StepContext) -> str:
+    def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Narrative Context (Step {ctx.step})"]
 
         direct_ck_ids = _direct_common_knowledge_episode_ids(ctx)
@@ -120,7 +104,11 @@ class NarrativeToMPreset:
             lines.append("\n#### Character Beliefs & Misconceptions:")
             lines.extend(belief_lines)
 
-        show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
+        show_gaps = (
+            self.order_episodes_by == "step"
+            and isinstance(ctx.view, POVView)
+            and bool(ctx.view.episode_gaps)
+        )
         if ctx.episodes or show_gaps:
             lines.append("\n#### Narrative Events:")
             lines.extend(

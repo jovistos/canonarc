@@ -5,22 +5,17 @@ from typing import Any
 
 import pytest
 
-from canonarc import (
-    AliasRecord,
-    BaseEngineHooks,
+from canonarc import AliasRecord, EntityRecord, StepDelta, World, WorldPlugins, WorldPolicy
+from canonarc.engine import RetrievalQuery
+from canonarc.hooks import BaseEngineHooks
+from canonarc.models import DialogueCandidate, EdgeDelta, EntityDelta
+from canonarc.voice import (
     CallableVoiceQualityScorer,
-    CanonArcEngine,
-    DialogueCandidate,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
     HeuristicVoiceQualityScorer,
-    InteractiveFictionPreset,
-    LLMVoiceQualityScorer,
-    SchemaPolicy,
-    StepDelta,
     VoiceScoreResult,
 )
+from canonarc.workflows.voice import LLMVoiceQualityScorer
+from compat import apply_delta, harvest_voice
 
 
 class _RecordingHooks(BaseEngineHooks):
@@ -201,19 +196,20 @@ def test_llm_voice_quality_scorer_batching_and_fallback():
 
 def test_step_transaction_harvest_voice_serbian_dyadic_edges_and_retrieval():
     hooks = _RecordingHooks()
-    engine = CanonArcEngine(":memory:", hooks=[hooks])
+    world = World(":memory:", plugins=WorldPlugins(hooks=[hooks]))
+    tl = world.timeline("main")
 
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"),
         aliases=[AliasRecord(alias="Eleni", entity_id="char_elena")],
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_marko", canonical_name="Marko", kind="character"),
         aliases=[AliasRecord(alias="Marka", entity_id="char_marko"), AliasRecord(alias="Marku", entity_id="char_marko")],
         step=0,
     )
-    engine.apply_delta(
+    apply_delta(tl, 
         0,
         StepDelta(
             edges=[
@@ -233,8 +229,8 @@ def test_step_transaction_harvest_voice_serbian_dyadic_edges_and_retrieval():
         "Marko slegnu ramenima. „Dobro.“"
     )
 
-    with engine.step_transaction(1, text=sr_text, lang="sr") as tx:
-        harvested = tx.harvest_voice(
+    with tl.step(1, RetrievalQuery(text=sr_text, lang="sr")) as tx:
+        harvested = harvest_voice(tl, tx,
             sr_text,
             source_text='Elena looked sharply at Marko. "Do not meddle..."',
             lang="sr",
@@ -248,7 +244,7 @@ def test_step_transaction_harvest_voice_serbian_dyadic_edges_and_retrieval():
 
     # Committed atomically on __exit__ and retrievable at step 2 with register hard filter
     assert hooks.after_commits[-1] == (1, 1)
-    ctx2 = engine.retrieve_context(2, text="Elena i Marko razgovaraju u biblioteci.", lang="sr")
+    ctx2 = tl.retrieve_context(2, RetrievalQuery(text="Elena i Marko razgovaraju u biblioteci.", lang="sr"))
     assert len(ctx2.voice_exemplars) == 1
     assert ctx2.voice_exemplars[0].speaker_id == "char_elena"
     assert ctx2.voice_exemplars[0].metadata["register"] == "Vi"
@@ -256,16 +252,17 @@ def test_step_transaction_harvest_voice_serbian_dyadic_edges_and_retrieval():
 
 def test_harvest_voice_staged_delta_overlay_facade_and_persona():
     """Intra-step register shifts, facade overrides, and disguise persona are reflected immediately."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="char_elena", canonical_name="Elena", kind="character"),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_marko", canonical_name="Marko", kind="character"),
         step=0,
     )
-    engine.apply_delta(
+    apply_delta(tl, 
         0,
         StepDelta(
             edges=[
@@ -284,9 +281,9 @@ def test_harvest_voice_staged_delta_overlay_facade_and_persona():
         '"Stop pretending you never saw the forged seal inside the archive vault tonight!"'
     )
 
-    with engine.step_transaction(1, text=scene) as tx:
+    with tl.step(1, RetrievalQuery(text=scene)) as tx:
         # Stage a register shift + facade + disguise in the same transaction before harvesting
-        tx.commit(
+        tx.stage_delta(
             StepDelta(
                 entities=[
                     EntityDelta(
@@ -310,7 +307,7 @@ def test_harvest_voice_staged_delta_overlay_facade_and_persona():
                 ],
             )
         )
-        harvested = tx.harvest_voice(scene)
+        harvested = harvest_voice(tl, tx,scene)
         assert len(harvested) == 1
         ex = harvested[0]
         assert ex.metadata["register"] == "ti"
@@ -319,16 +316,17 @@ def test_harvest_voice_staged_delta_overlay_facade_and_persona():
 
 
 def test_harvest_voice_infers_addressee_in_two_character_scene():
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="char_merlin", canonical_name="Merlin", kind="character"),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_arthur", canonical_name="Arthur", kind="character"),
         step=0,
     )
-    engine.apply_delta(
+    apply_delta(tl, 
         0,
         StepDelta(
             edges=[
@@ -348,8 +346,8 @@ def test_harvest_voice_infers_addressee_in_two_character_scene():
         "The heavy oak door groaned against the winter wind outside the citadel walls.\n\n"
         'Merlin whispered, "The ancient parchment reveals an ominous portent that threatens the sovereign destiny of Camelot!"'
     )
-    with engine.step_transaction(1, text=scene) as tx:
-        harvested = tx.harvest_voice(scene)
+    with tl.step(1, RetrievalQuery(text=scene)) as tx:
+        harvested = harvest_voice(tl, tx,scene)
         assert len(harvested) == 1
         assert harvested[0].speaker_id == "char_merlin"
         assert harvested[0].addressee_id == "char_arthur"
@@ -359,14 +357,11 @@ def test_harvest_voice_infers_addressee_in_two_character_scene():
 
 def test_harvest_voice_gate2_rejection_hooks_dry_run_and_rollback():
     hooks = _RecordingHooks()
-    engine = CanonArcEngine(
-        ":memory:",
-        voice_scorer=CallableVoiceQualityScorer(
+    world = World(":memory:", plugins=WorldPlugins(voice_scorer=CallableVoiceQualityScorer(
             lambda c: VoiceScoreResult(score=5.5, reason="too generic")
-        ),
-        hooks=[hooks],
-    )
-    engine.register_entity(
+        ), hooks=[hooks]))
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="char_merlin", canonical_name="Merlin", kind="character"),
         step=0,
     )
@@ -376,43 +371,41 @@ def test_harvest_voice_gate2_rejection_hooks_dry_run_and_rollback():
     )
 
     # 1. Rejected by Gate 2 -> fires hook, commits 0 exemplars
-    with engine.step_transaction(1, text=scene) as tx:
-        harvested = tx.harvest_voice(scene)
+    with tl.step(1, RetrievalQuery(text=scene)) as tx:
+        harvested = harvest_voice(tl, tx,scene)
         assert harvested == []
 
     gate2_rejections = [r for r in hooks.gate_rejections if r[0] == "gate2"]
     assert len(gate2_rejections) == 1
     assert "too generic" in gate2_rejections[0][2]
-    assert engine.store.get_lineage_voice_exemplars("main", 1, "char_merlin") == []
+    assert world.store.voice.get_lineage("main", 1, "char_merlin") == []
 
     # 2. stage=False returns passing exemplars without committing them
-    with engine.step_transaction(2, text=scene) as tx:
-        preview = tx.harvest_voice(
+    with tl.step(2, RetrievalQuery(text=scene)) as tx:
+        preview = harvest_voice(tl, tx,
             scene,
             scorer=CallableVoiceQualityScorer(lambda c: 9.2),
             stage=False,
         )
         assert len(preview) == 1
         assert preview[0].quality_score == 9.2
-    assert engine.store.get_lineage_voice_exemplars("main", 2, "char_merlin") == []
+    assert world.store.voice.get_lineage("main", 2, "char_merlin") == []
 
     # 3. Exception inside transaction rolls back harvested exemplars atomically
-    with pytest.raises(RuntimeError, match="boom"), engine.step_transaction(3, text=scene) as tx:
-        staged = tx.harvest_voice(
+    with pytest.raises(RuntimeError, match="boom"), tl.step(3, RetrievalQuery(text=scene)) as tx:
+        staged = harvest_voice(tl, tx,
             scene,
             scorer=CallableVoiceQualityScorer(lambda c: 9.2),
         )
         assert len(staged) == 1
         raise RuntimeError("boom")
-    assert engine.store.get_lineage_voice_exemplars("main", 3, "char_merlin") == []
+    assert world.store.voice.get_lineage("main", 3, "char_merlin") == []
 
 
 def test_harvest_voice_noop_when_tier5_disabled():
-    engine = CanonArcEngine(
-        ":memory:",
-        preset=InteractiveFictionPreset(policy=SchemaPolicy.state_only()),
-    )
-    engine.register_entity(
+    world = World(":memory:", policy=WorldPolicy.state_only())
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="char_merlin", canonical_name="Merlin", kind="character"),
         step=0,
     )
@@ -420,5 +413,5 @@ def test_harvest_voice_noop_when_tier5_disabled():
         'Merlin whispered, "The ancient parchment reveals an ominous portent that threatens '
         'the sovereign destiny of Camelot!"'
     )
-    with engine.step_transaction(1, text=scene) as tx:
-        assert tx.harvest_voice(scene) == []
+    with tl.step(1, RetrievalQuery(text=scene)) as tx:
+        assert harvest_voice(tl, tx,scene) == []

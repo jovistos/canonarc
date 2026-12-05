@@ -33,7 +33,7 @@ from .models import (
 from .sync import _sync_parsed_bible
 
 if TYPE_CHECKING:
-    from ..engine import CanonArcEngine
+    from ..engine.timeline import Timeline
 
 DEFAULT_ALLOWED_KINDS: tuple[str, ...] = (
     "character",
@@ -859,7 +859,7 @@ class _BibleAccumulator:
 
 
 def bootstrap_bible(
-    engine: CanonArcEngine,
+    timeline: Timeline,
     sections: Sequence[BibleSection | Mapping[str, Any] | str],
     *,
     client: JsonCompletionClient | None = None,
@@ -878,7 +878,6 @@ def bootstrap_bible(
     temperature: float = 0.0,
     max_retries: int = 1,
     step: int = 0,
-    timeline_id: str | None = None,
     mode: BibleSyncMode = "upsert",
     inherit_existing: bool = True,
     auto_inflect: bool = True,
@@ -892,20 +891,17 @@ def bootstrap_bible(
     same_kind_only: bool = True,
 ) -> BibleBootstrapReport:
     """Runs BibleBuilder across ordered sections, optionally exports a checkpoint draft,
-    commits into the engine at `step` (with batched inflections), and checks for near-duplicates.
+    commits into the timeline at `step` (with batched inflections), and checks for near-duplicates.
     """
-    tl = timeline_id or engine.active_timeline
-    tl_info = engine.store.get_timeline(tl)
-    if tl_info is None:
-        raise ValueError(f"Timeline '{tl}' does not exist.")
+    tl = timeline.timeline_id
 
     eff_builder = builder
     if eff_builder is None:
-        eff_client: Any = client if client is not None else engine.extractor
+        eff_client: Any = client
         if eff_client is None:
             raise ValueError(
-                "bootstrap_bible() requires either `builder`, `client`, or an `engine.extractor` "
-                "implementing JsonCompletionClient."
+                "bootstrap_bible() requires either `builder` or a `client` implementing "
+                "JsonCompletionClient."
             )
         eff_builder = BibleBuilder(
             eff_client,
@@ -927,8 +923,9 @@ def bootstrap_bible(
     initial_entities: list[EntityRecord] = []
     initial_aliases: list[AliasRecord] = []
     if inherit_existing:
-        initial_entities = engine.store.get_all_active_entities(tl, step)
-        initial_aliases = engine.store.get_all_active_aliases(tl, step)
+        snap = timeline.snapshot(step)
+        initial_entities = list(snap.entities)
+        initial_aliases = list(snap.aliases)
 
     draft = eff_builder.build(
         sections,
@@ -950,13 +947,12 @@ def bootstrap_bible(
     if commit:
         eff_target_lang = target_lang or eff_builder.target_lang
         sync_report = _sync_parsed_bible(
-            engine,
+            timeline,
             draft.to_parsed_bible(),
             source=exported_str or "bible_builder",
             eff_format="json",
             reason_tag="bible_bootstrap",
             step=step,
-            timeline_id=tl,
             mode=mode,
             target_lang=eff_target_lang,
             auto_inflect=auto_inflect,
@@ -967,9 +963,8 @@ def bootstrap_bible(
     duplicate_candidates: list[DuplicateCandidate] = []
     if commit and not dry_run and check_duplicates:
         duplicate_candidates = find_duplicate_candidates(
-            engine,
+            timeline,
             at_step=step,
-            timeline_id=tl,
             fuzzy_threshold=fuzzy_threshold,
             same_kind_only=same_kind_only,
         )

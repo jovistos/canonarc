@@ -228,7 +228,7 @@ class UnexplainedRegisterFlipRule:
         if self.skip_step_zero and ctx.step == 0:
             return []
 
-        tracked_keys = self.keys if self.keys is not None else ctx.policy.hard_filter_keys
+        tracked_keys = self.keys if self.keys is not None else ctx.config.voice.hard_filter_keys
         if not tracked_keys:
             return []
 
@@ -281,7 +281,7 @@ class UnexplainedRegisterFlipRule:
                 elif (
                     self.check_dangling_episode
                     and has_ep
-                    and ctx.policy.has_tier(6)
+                    and ctx.config.graph.has_tier(6)
                     and edge.caused_by_episode_id not in ctx.all_episode_ids
                 ):
                     issues.append(

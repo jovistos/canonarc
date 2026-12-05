@@ -26,6 +26,7 @@ from .models import (
     infer_export_format,
     infer_import_format,
 )
+from .service import BibleService
 from .sync import sync_bible, sync_bible_if_changed
 
 __all__ = [
@@ -39,6 +40,7 @@ __all__ = [
     "BibleExportResult",
     "BibleImportFormat",
     "BibleSection",
+    "BibleService",
     "BibleSyncMode",
     "BibleSyncReport",
     "bootstrap_bible",

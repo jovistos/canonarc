@@ -29,6 +29,7 @@ from .rules_translation import (
     TargetTermComplianceRule,
 )
 from .runner import (
+    AuditService,
     build_audit_context,
     default_audit_rules,
     find_duplicate_candidates,
@@ -45,6 +46,7 @@ __all__ = [
     "AuditIssue",
     "AuditReport",
     "AuditRule",
+    "AuditService",
     "AuditSeverity",
     "CallableAuditRule",
     "DuplicateCandidate",

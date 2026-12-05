@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from ..models import StepContext
+from ..models import POVView, StepContext
+from .adapters import BasePromptAdapter
 from .formatting import (
     EpisodeOrdering,
     _direct_common_knowledge_episode_ids,
@@ -9,10 +10,9 @@ from .formatting import (
     _format_nested_pov_banner,
     _validate_episode_ordering,
 )
-from .policy import SchemaPolicy
 
 
-class ConversationalPreset:
+class ConversationalAdapter(BasePromptAdapter):
     """Preset for multi-party dialogues, meetings, and Theory-of-Mind transcripts (e.g., FANToM).
 
     Defaults to chronological episode ordering (``order_episodes_by="step"``) and epistemic-safe
@@ -32,7 +32,6 @@ class ConversationalPreset:
 
     def __init__(
         self,
-        policy: SchemaPolicy | None = None,
         *,
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "step",
@@ -41,10 +40,6 @@ class ConversationalPreset:
         default_location_id: str = "room",
         away_location_id: str = "away",
     ) -> None:
-        self.policy: SchemaPolicy = policy or SchemaPolicy(
-            hard_filter_keys=(),
-            soft_boost_weights={"tone": 0.10},
-        )
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
         self.show_awareness: bool = show_awareness
@@ -52,7 +47,7 @@ class ConversationalPreset:
         self.default_location_id: str = default_location_id
         self.away_location_id: str = away_location_id
 
-    def format_prompt_context(self, ctx: StepContext) -> str:
+    def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Conversation Context (Turn {ctx.step})"]
 
         direct_ck_ids = _direct_common_knowledge_episode_ids(ctx)
@@ -98,7 +93,11 @@ class ConversationalPreset:
             lines.append("\n#### Character Beliefs & Misconceptions:")
             lines.extend(belief_lines)
 
-        show_gaps = self.order_episodes_by == "step" and bool(ctx.episode_gaps)
+        show_gaps = (
+            self.order_episodes_by == "step"
+            and isinstance(ctx.view, POVView)
+            and bool(ctx.view.episode_gaps)
+        )
         if ctx.episodes or show_gaps:
             lines.append("\n#### Conversation History:")
             lines.extend(

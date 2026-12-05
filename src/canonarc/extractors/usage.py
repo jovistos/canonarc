@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -262,3 +265,92 @@ def _coerce_usage(raw_usage: UsageInput, *, latency_ms: float) -> TokenUsage:
     if isinstance(raw_usage, Mapping):
         return TokenUsage.from_api_usage(raw_usage, latency_ms=latency_ms)
     raise TypeError(f"Unsupported usage payload type: {type(raw_usage).__name__}")
+
+
+@dataclass(frozen=True)
+class UsageEvent:
+    """A single billable LLM usage event captured within a named transaction stage."""
+
+    stage: str
+    usage: TokenUsage
+    model: str | None = None
+
+
+@dataclass
+class _UsageSink:
+    """Per-stage collection target activated through a ContextVar."""
+
+    stage: str
+    events: list[UsageEvent] = field(default_factory=list)
+
+
+_ACTIVE_USAGE_SINK: ContextVar[_UsageSink | None] = ContextVar(
+    "canonarc_active_usage_sink", default=None
+)
+_SUPPRESS_USAGE_DEPTH: ContextVar[int] = ContextVar(
+    "canonarc_suppress_usage_depth", default=0
+)
+
+
+def record_usage(usage: TokenUsage, *, model: str | None = None) -> None:
+    """Records one usage event into the currently active ``UsageCollector`` stage.
+
+    This is a no-op when no collector stage is active or when recording is currently
+    suppressed (for example while a caching wrapper measures an inner call).
+    """
+    if _SUPPRESS_USAGE_DEPTH.get() > 0:
+        return
+    sink = _ACTIVE_USAGE_SINK.get()
+    if sink is None:
+        return
+    sink.events.append(
+        UsageEvent(
+            stage=sink.stage,
+            usage=TokenUsage.from_dict(usage.to_dict()),
+            model=model,
+        )
+    )
+
+
+@contextmanager
+def suppress_usage_recording() -> Iterator[None]:
+    """Temporarily suppresses ``record_usage`` emission for nested wrapped calls."""
+    token = _SUPPRESS_USAGE_DEPTH.set(_SUPPRESS_USAGE_DEPTH.get() + 1)
+    try:
+        yield
+    finally:
+        _SUPPRESS_USAGE_DEPTH.reset(token)
+
+
+class UsageCollector:
+    """Thread/task-isolated LLM usage collector owned by a single ``StepTransaction``.
+
+    Backed by a :class:`contextvars.ContextVar` so concurrent transactions on the same
+    shared ``World`` never observe each other's billable usage events.
+    """
+
+    def __init__(self) -> None:
+        self._events: list[UsageEvent] = []
+        self._lock = threading.Lock()
+
+    @contextmanager
+    def stage(self, stage: str) -> Iterator[None]:
+        """Activates a named usage stage for the duration of the ``with`` block."""
+        sink = _UsageSink(stage=stage)
+        token = _ACTIVE_USAGE_SINK.set(sink)
+        try:
+            yield
+        finally:
+            _ACTIVE_USAGE_SINK.reset(token)
+            if sink.events:
+                with self._lock:
+                    self._events.extend(sink.events)
+
+    @property
+    def events(self) -> list[UsageEvent]:
+        """Returns a snapshot copy of all captured events, in completion order."""
+        with self._lock:
+            return list(self._events)
+
+    def __bool__(self) -> bool:
+        return bool(self.events)

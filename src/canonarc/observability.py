@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
+from .keys import edge_subject_key
 from .models import (
     DirectedEdgeRecord,
     EntityRecord,
@@ -10,12 +11,13 @@ from .models import (
     StepDelta,
     TargetType,
 )
-from .store.graph import _GraphStoreMixin
 
 
 @runtime_checkable
 class ObservabilityPolicy(Protocol):
     """Write-side middleware that derives EpistemicUpdate rows from a StepDelta."""
+
+    requires_active_state: bool
 
     def derive_epistemics(
         self,
@@ -65,6 +67,8 @@ def _compile_witness_update(
 class ExplicitWitnessPolicy:
     """Default observability policy: compiles episode participants/witnesses and passes through explicit updates."""
 
+    requires_active_state: bool = False
+
     def derive_epistemics(
         self,
         *,
@@ -101,6 +105,8 @@ class CoLocationObservabilityPolicy:
     unrestricted agents (or ``scope="chain"`` for a single agent). Absent agents receive no update,
     so their prior ``as_of_step`` automatically resolves as a ``"stale"`` belief on read.
     """
+
+    requires_active_state: bool = True
 
     def __init__(
         self,
@@ -284,7 +290,7 @@ class CoLocationObservabilityPolicy:
 
         # 5. Derive watermarks for mutated edges
         for rd in delta.edges:
-            ekey = _GraphStoreMixin.edge_subject_key(
+            ekey = edge_subject_key(
                 rd.source_id, rd.target_id, rd.relation_type
             )
             hidden_set = (

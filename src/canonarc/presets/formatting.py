@@ -3,7 +3,15 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from ..models import EpisodeGap, EpisodeRecord, StepContext, VoiceExemplar
+from ..keys import is_masked_entity_id, parse_edge_subject_key
+from ..models import (
+    EpisodeGap,
+    EpisodeRecord,
+    OmniscientView,
+    POVView,
+    StepContext,
+    VoiceExemplar,
+)
 
 EpisodeOrdering = Literal["score", "step"]
 
@@ -13,7 +21,9 @@ def _scene_agent_ids(ctx: StepContext) -> set[str]:
     return {
         e.entity_id
         for e in ctx.entities
-        if e.kind in ("character", "agent") and not e.entity_id.startswith("masked:")
+        if e.kind in ("character", "agent") and not (
+                e.is_masked or is_masked_entity_id(e.entity_id)
+            )
     }
 
 
@@ -34,9 +44,9 @@ def _format_episode_awareness_tags(
     """
     if not show_awareness and not show_ignorant:
         return ""
-    if ctx.pov_entity_ids or ctx.pov_chain:
+    if not isinstance(ctx.view, OmniscientView):
         return ""
-    report = ctx.episode_awareness.get(episode_id)
+    report = ctx.view.episode_awareness.get(episode_id)
     if report is None:
         return ""
 
@@ -174,8 +184,10 @@ def _format_episode_gap(
 
 
 def _direct_common_knowledge_episode_ids(ctx: StepContext) -> set[str]:
-    ck_set = set(ctx.common_knowledge_episode_ids)
-    prov_map = ctx.episode_provenance
+    if not isinstance(ctx.view, POVView):
+        return set()
+    ck_set = set(ctx.view.common_knowledge_episode_ids)
+    prov_map = ctx.view.episode_provenance
     return {
         ep.episode_id
         for ep in ctx.episodes
@@ -191,12 +203,13 @@ def _format_nested_pov_banner(
     item_plural: str = "events",
     witness_verb: str = "witnessed",
 ) -> list[str]:
-    if len(ctx.pov_chain) < 2:
+    view = ctx.view
+    if not isinstance(view, POVView) or len(view.pov_chain) < 2:
         return []
-    lines = [_format_pov_chain_header(ctx.pov_chain, ctx.entity_names)]
+    lines = [_format_pov_chain_header(view.pov_chain, ctx.entity_names)]
     returned_ck_count = len(direct_ck_ids)
     if returned_ck_count > 0:
-        names = [ctx.entity_names.get(eid, eid) for eid in ctx.pov_chain]
+        names = [ctx.entity_names.get(eid, eid) for eid in view.pov_chain]
         joined_names = _format_name_list(names)
         if returned_ck_count == len(ctx.episodes):
             lines.append(
@@ -224,9 +237,11 @@ def _format_epistemic_episode_timeline(
     gap_unit_plural: str | None = None,
 ) -> list[str]:
     """Formats episodes with provenance, co-presence tags, and optional interleaved EpisodeGaps."""
-    has_nested_pov = len(ctx.pov_chain) >= 2
-    ck_set = set(ctx.common_knowledge_episode_ids)
-    prov_map = ctx.episode_provenance
+    view = ctx.view if isinstance(ctx.view, POVView) else None
+    has_nested_pov = view is not None and len(view.pov_chain) >= 2
+    ck_set = set(view.common_knowledge_episode_ids) if view is not None else set()
+    prov_map = view.episode_provenance if view is not None else {}
+    episode_gaps = view.episode_gaps if view is not None else []
     eff_direct_ck_ids = (
         direct_ck_ids if direct_ck_ids is not None else _direct_common_knowledge_episode_ids(ctx)
     )
@@ -278,10 +293,10 @@ def _format_epistemic_episode_timeline(
         )
 
     ordered_episodes = _order_episodes(ctx.episodes, order_by)
-    show_gaps = order_by == "step" and bool(ctx.episode_gaps)
+    show_gaps = order_by == "step" and bool(episode_gaps)
     if show_gaps:
         timeline_items: list[tuple[int, int, str]] = []
-        for gap in ctx.episode_gaps:
+        for gap in episode_gaps:
             timeline_items.append(
                 (
                     gap.start_step,
@@ -310,9 +325,9 @@ def _format_epistemic_beliefs(
     """Formats omniscient divergent 1st-order beliefs and active higher-order beliefs.
 
     Returns an empty list when a POV filter is active (preventing omniscient leakage
-    into POV-scoped prompts) or when ``ctx.epistemic_beliefs`` is empty.
+    into POV-scoped prompts) or when no omniscient beliefs are attached.
     """
-    if ctx.pov_entity_ids or ctx.pov_chain or not ctx.epistemic_beliefs:
+    if not isinstance(ctx.view, OmniscientView) or not ctx.view.epistemic_beliefs:
         return []
 
     names = ctx.entity_names
@@ -330,7 +345,7 @@ def _format_epistemic_beliefs(
         return ", ".join(f"{k}={_format_val(k, v)}" for k, v in d.items() if v is not None)
 
     lines: list[str] = []
-    for b in ctx.epistemic_beliefs:
+    for b in ctx.view.epistemic_beliefs:
         observer_prefix = " believes ".join(_label(eid) for eid in b.observer_chain) + " believes"
         truth_tag = f" [{b.truth_status}]" if b.truth_status in ("false", "stale", "deceived") else ""
 
@@ -349,10 +364,14 @@ def _format_epistemic_beliefs(
             lines.append(f'- {observer_prefix} {ep_ref}: "{summary}"{truth_tag}')
             continue
 
-        if b.target_type == "edge" and "->" in b.target_key and ":" in b.target_key:
-            left, dst = b.target_key.split("->", 1)
-            src, rel = left.split(":", 1)
-            target_label = f"{_label(src)} → {_label(dst)} [{rel}]"
+        parsed_edge = (
+            parse_edge_subject_key(b.target_key) if b.target_type == "edge" else None
+        )
+        if parsed_edge is not None:
+            target_label = (
+                f"{_label(parsed_edge.source_id)} → "
+                f"{_label(parsed_edge.target_id)} [{parsed_edge.relation_type}]"
+            )
         else:
             target_label = _label(b.target_key)
 

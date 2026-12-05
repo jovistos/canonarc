@@ -2,22 +2,21 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
+from ..keys import edge_subject_key, is_masked_entity_id
 from ..models import (
     AliasRecord,
     DirectedEdgeRecord,
     EdgeDelta,
+    EdgePatch,
     EntityDelta,
     EntityMergeReport,
+    EntityPatch,
     EntityRecord,
-    StepDelta,
+    GraphPatch,
 )
-from ..store import CausalStore
-from ..store.protocols import fetch_active_graph_state
-
-if TYPE_CHECKING:
-    from .core import CanonArcEngine
+from .runtime import EngineContext
 
 
 @dataclass
@@ -61,7 +60,7 @@ def _validate_merge_args(
         raise ValueError("Both duplicate_id and canonical_id must be non-empty.")
     if dup_id == canon_id:
         raise ValueError(f"Cannot merge entity '{dup_id}' into itself.")
-    if dup_id.startswith("masked:") or canon_id.startswith("masked:"):
+    if is_masked_entity_id(dup_id) or is_masked_entity_id(canon_id):
         raise ValueError("Cannot merge synthetic 'masked:' disguise entity IDs.")
     if conflict_strategy not in ("canonical_wins", "duplicate_wins"):
         raise ValueError(
@@ -285,7 +284,7 @@ def _plan_edge_migration(
     for edge in active_edges:
         if edge.source_id != dup_id and edge.target_id != dup_id:
             continue
-        old_key = CausalStore.edge_subject_key(edge.source_id, edge.target_id, edge.relation_type)
+        old_key = edge_subject_key(edge.source_id, edge.target_id, edge.relation_type)
         plan.edges_to_tombstone.append(edge)
         plan.edges_tombstoned_keys.append(old_key)
 
@@ -295,7 +294,7 @@ def _plan_edge_migration(
             plan.self_loops_dropped.append(old_key)
             continue
 
-        new_key = CausalStore.edge_subject_key(new_src, new_tgt, edge.relation_type)
+        new_key = edge_subject_key(new_src, new_tgt, edge.relation_type)
         existing_edge = edge_index.get((new_src, new_tgt, edge.relation_type))
         if existing_edge is None:
             plan.edges_to_write.append(
@@ -347,7 +346,7 @@ def _plan_edge_migration(
 
 
 def _commit_merge_plan(
-    engine: CanonArcEngine,
+    runtime: EngineContext,
     *,
     dup_id: str,
     canon_id: str,
@@ -361,7 +360,7 @@ def _commit_merge_plan(
     migrate_voice: bool,
     migrate_episodes: bool,
 ) -> tuple[int, int, int]:
-    has_tier3 = engine._policy.has_tier(3)
+    has_tier3 = runtime.policy.graph.has_tier(3)
     entity_deltas: list[EntityDelta] = [
         EntityDelta(
             entity_id=canon_id,
@@ -386,79 +385,64 @@ def _commit_merge_plan(
         )
     entity_deltas.extend(location_ref_deltas)
 
-    tombstone_entity_fn = getattr(engine.store, "tombstone_entity", None)
-    tombstone_edge_fn = getattr(engine.store, "tombstone_edge", None)
-    migrate_voice_fn = getattr(engine.store, "migrate_entity_voice_exemplars", None)
-    migrate_episodes_fn = getattr(engine.store, "migrate_entity_episodes", None)
-
     voice_migrated = 0
     episodes_migrated = 0
     epistemics_migrated = 0
 
-    with engine._store_transaction():
-        engine.store.apply_delta(
-            step,
-            StepDelta(entities=entity_deltas, edges=edge_plan.edges_to_write),
-            timeline_id=timeline_id,
+    tombstone_edges = [
+        EdgeDelta(
+            source_id=old_edge.source_id,
+            target_id=old_edge.target_id,
+            relation_type=old_edge.relation_type,
+            remove=True,
         )
-        if edge_plan.edges_to_tombstone:
-            if callable(tombstone_edge_fn):
-                for old_edge in edge_plan.edges_to_tombstone:
-                    tombstone_edge_fn(
-                        old_edge.source_id,
-                        old_edge.target_id,
-                        old_edge.relation_type,
-                        step=step,
-                        timeline_id=timeline_id,
-                    )
-            else:
-                engine.store.apply_delta(
-                    step,
-                    StepDelta(
-                        edges=[
-                            EdgeDelta(
-                                source_id=old_edge.source_id,
-                                target_id=old_edge.target_id,
-                                relation_type=old_edge.relation_type,
-                                remove=True,
-                            )
-                            for old_edge in edge_plan.edges_to_tombstone
-                        ]
-                    ),
-                    timeline_id=timeline_id,
-                )
-        if callable(tombstone_entity_fn):
-            tombstone_entity_fn(
-                dup_id,
-                step=step,
-                timeline_id=timeline_id,
-                payload={"merged_into": canon_id, "reason": reason},
+        for old_edge in edge_plan.edges_to_tombstone
+    ]
+    entity_deltas.append(
+        EntityPatch(
+            entity_id=dup_id,
+            remove=True,
+            reason=reason,
+            tombstone_payload={"merged_into": canon_id, "reason": reason},
+        )
+    )
+
+    with runtime.store.transaction():
+        runtime.store.graph.apply_patch(
+            timeline_id,
+            step,
+            GraphPatch(
+                entities=[
+                    EntityPatch(**ed.model_dump()) for ed in entity_deltas
+                ],
+                edges=[
+                    EdgePatch(**ed.model_dump())
+                    for ed in [*edge_plan.edges_to_write, *tombstone_edges]
+                ],
+            ),
+        )
+        if migrate_voice and runtime.policy.graph.has_tier(5):
+            voice_migrated = runtime.store.voice.migrate_entity(
+                timeline_id, dup_id, canon_id, step=step, dry_run=False
             )
-        else:
-            engine.store.apply_delta(
-                step,
-                StepDelta(entities=[EntityDelta(entity_id=dup_id, remove=True)]),
-                timeline_id=timeline_id,
+        if migrate_episodes and runtime.policy.graph.has_tier(6):
+            episodes_migrated = runtime.store.episodes.migrate_entity(
+                timeline_id, dup_id, canon_id, step=step, dry_run=False
             )
-        if migrate_voice and engine._policy.has_tier(5) and callable(migrate_voice_fn):
-            voice_migrated = migrate_voice_fn(
-                dup_id, canon_id, step=step, timeline_id=timeline_id, dry_run=False
-            )
-        if migrate_episodes and engine._policy.has_tier(6) and callable(migrate_episodes_fn):
-            episodes_migrated, epistemics_migrated = migrate_episodes_fn(
-                dup_id, canon_id, step=step, timeline_id=timeline_id, dry_run=False
+            epistemics_migrated = runtime.store.epistemics.migrate_entity(
+                timeline_id, dup_id, canon_id, step=step, dry_run=False
             )
 
     return voice_migrated, episodes_migrated, epistemics_migrated
 
 
 def merge_entities_impl(
-    engine: CanonArcEngine,
+    runtime: EngineContext,
+    timeline_id: str,
     duplicate_id: str,
     canonical_id: str,
     *,
     step: int | None = None,
-    timeline_id: str | None = None,
     merge_attributes: bool = True,
     migrate_edges: bool = True,
     migrate_voice: bool = True,
@@ -471,16 +455,16 @@ def merge_entities_impl(
     """Atomically merges duplicate_id into canonical_id at (timeline_id, step)."""
     dup_id, canon_id = _validate_merge_args(duplicate_id, canonical_id, conflict_strategy)
 
-    tl = timeline_id or engine.active_timeline
-    tl_info = engine.store.get_timeline(tl)
+    tl = timeline_id
+    tl_info = runtime.store.timelines.get(tl)
     if tl_info is None:
         raise ValueError(f"Timeline '{tl}' does not exist.")
     eff_step = tl_info.head_step if step is None else step
     if eff_step < 0:
         raise ValueError(f"step must be non-negative, got {eff_step}.")
 
-    active_entities, active_aliases, active_edges = fetch_active_graph_state(
-        engine.store, tl, eff_step
+    active_entities, active_aliases, active_edges = runtime.store.graph.get_active_state(
+        tl, eff_step
     )
     entity_by_id = {e.entity_id: e for e in active_entities}
     dup_ent = entity_by_id.get(dup_id)
@@ -505,7 +489,7 @@ def merge_entities_impl(
         warnings_list.append(msg)
 
     eff_reason = reason if reason is not None else f"Merged entity '{dup_id}' into '{canon_id}'"
-    has_tier3 = engine._policy.has_tier(3)
+    has_tier3 = runtime.policy.graph.has_tier(3)
 
     alias_plan = _plan_alias_migration(dup_ent, canon_ent, active_aliases)
     attr_plan = _merge_entity_attributes(
@@ -523,13 +507,13 @@ def merge_entities_impl(
         has_tier3=has_tier3,
         reason=eff_reason,
     )
-    if migrate_edges and engine._policy.has_tier(2):
+    if migrate_edges and runtime.policy.graph.has_tier(2):
         edge_plan = _plan_edge_migration(
             dup_id,
             canon_id,
             active_edges,
             conflict_strategy=conflict_strategy,
-            hard_keys=engine._policy.hard_filter_keys,
+            hard_keys=runtime.policy.voice.hard_filter_keys,
             reason=eff_reason,
             warnings_list=warnings_list,
         )
@@ -537,21 +521,24 @@ def merge_entities_impl(
         edge_plan = _EdgeMigrationPlan([], [], [], [], [], [])
 
     if dry_run:
-        migrate_voice_fn = getattr(engine.store, "migrate_entity_voice_exemplars", None)
-        migrate_episodes_fn = getattr(engine.store, "migrate_entity_episodes", None)
         voice_migrated = (
-            migrate_voice_fn(dup_id, canon_id, step=eff_step, timeline_id=tl, dry_run=True)
-            if migrate_voice and engine._policy.has_tier(5) and callable(migrate_voice_fn)
+            runtime.store.voice.migrate_entity(tl, dup_id, canon_id, step=eff_step, dry_run=True)
+            if migrate_voice and runtime.policy.graph.has_tier(5)
             else 0
         )
-        episodes_migrated, epistemics_migrated = (
-            migrate_episodes_fn(dup_id, canon_id, step=eff_step, timeline_id=tl, dry_run=True)
-            if migrate_episodes and engine._policy.has_tier(6) and callable(migrate_episodes_fn)
-            else (0, 0)
-        )
+        if migrate_episodes and runtime.policy.graph.has_tier(6):
+            episodes_migrated = runtime.store.episodes.migrate_entity(
+                tl, dup_id, canon_id, step=eff_step, dry_run=True
+            )
+            epistemics_migrated = runtime.store.epistemics.migrate_entity(
+                tl, dup_id, canon_id, step=eff_step, dry_run=True
+            )
+        else:
+            episodes_migrated = 0
+            epistemics_migrated = 0
     else:
         voice_migrated, episodes_migrated, epistemics_migrated = _commit_merge_plan(
-            engine,
+            runtime,
             dup_id=dup_id,
             canon_id=canon_id,
             timeline_id=tl,

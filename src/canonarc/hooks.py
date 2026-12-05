@@ -3,11 +3,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal, Protocol
 
-from .models import EpisodeRecord, StepDelta, TimelineInfo, VoiceExemplar
+from .models import (
+    EntityMergeReport,
+    EpisodeInput,
+    EpisodeRecord,
+    StepDelta,
+    TimelineInfo,
+    VoiceExemplar,
+)
 
 
 class EngineHooks(Protocol):
-    """Observability and middleware lifecycle hook interface for CanonArcEngine."""
+    """Observability and middleware lifecycle hook interface for World and Timeline."""
 
     def on_before_commit(
         self,
@@ -15,7 +22,7 @@ class EngineHooks(Protocol):
         timeline_id: str,
         delta: StepDelta | None,
         exemplars: Sequence[VoiceExemplar],
-        episodes: Sequence[EpisodeRecord],
+        episodes: Sequence[EpisodeInput],
     ) -> None: ...
 
     def on_after_commit(
@@ -38,6 +45,16 @@ class EngineHooks(Protocol):
         metadata: dict[str, Any],
     ) -> None: ...
 
+    def on_entities_merged(self, report: EntityMergeReport) -> None: ...
+
+    def on_episodes_consolidated(
+        self,
+        timeline_id: str,
+        step: int,
+        consolidated: EpisodeRecord,
+        source_episode_ids: Sequence[str],
+    ) -> None: ...
+
 
 class BaseEngineHooks:
     """No-op base class for subclassing only the lifecycle hooks you need."""
@@ -48,7 +65,7 @@ class BaseEngineHooks:
         timeline_id: str,
         delta: StepDelta | None,
         exemplars: Sequence[VoiceExemplar],
-        episodes: Sequence[EpisodeRecord],
+        episodes: Sequence[EpisodeInput],
     ) -> None:
         return None
 
@@ -73,5 +90,17 @@ class BaseEngineHooks:
         text: str,
         reason: str,
         metadata: dict[str, Any],
+    ) -> None:
+        return None
+
+    def on_entities_merged(self, report: EntityMergeReport) -> None:
+        return None
+
+    def on_episodes_consolidated(
+        self,
+        timeline_id: str,
+        step: int,
+        consolidated: EpisodeRecord,
+        source_episode_ids: Sequence[str],
     ) -> None:
         return None

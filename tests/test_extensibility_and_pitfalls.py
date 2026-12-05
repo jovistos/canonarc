@@ -4,49 +4,43 @@ import sys
 import numpy as np
 import pytest
 
-from canonarc import (
-    CanonArcEngine,
-    CausalStore,
-    DefaultLexicalResolver,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    OfflineNgramEmbedder,
-    ResolvedMention,
-    SchemaPolicy,
-    SimulationPreset,
-    StepDelta,
-    TimelineBranchConflictError,
-    VoiceBank,
-    VoiceExemplar,
-)
+from canonarc import EntityRecord, EpisodeRecord, POVSpec, SQLiteStore, StepDelta, VoiceExemplar, World, WorldPlugins
+from canonarc.embedders import OfflineNgramEmbedder
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EdgeDelta, EntityDelta, ResolvedMention
+from canonarc.policy import VoicePolicy
+from canonarc.presets import simulation_config
+from canonarc.resolver import DefaultLexicalResolver
+from canonarc.store import TimelineBranchConflictError
+from canonarc.voice import VoiceBank
+from compat import extract_and_commit
 
 
 def test_custom_store_injection():
-    custom_store = CausalStore(":memory:")
-    engine = CanonArcEngine(store=custom_store)
-    assert engine.store is custom_store
-    engine.register_entity(EntityRecord(entity_id="a1", canonical_name="Trader Alice"), step=0)
-    ctx = engine.retrieve_context(step=1, mentions=["Trader Alice"])
+    custom_store = SQLiteStore(":memory:")
+    world = World(store=custom_store)
+    tl = world.timeline("main")
+    assert world.store is custom_store
+    tl.entities.register(EntityRecord(entity_id="a1", canonical_name="Trader Alice"), step=0)
+    ctx = tl.retrieve_context(step=1, query=RetrievalQuery(mentions=("Trader Alice",)))
     assert len(ctx.entities) == 1
     assert ctx.entities[0].entity_id == "a1"
-    engine.close()
+    world.close()
 
 
 def test_schema_policy_domain_keys_and_sparse_fallback():
-    policy = SchemaPolicy(
+    voice_policy = VoicePolicy(
         hard_filter_keys=("channel",),
         soft_boost_weights={"urgency": 0.25, "stance": 0.15},
         fallback_on_empty_hard_filter=True,
         hard_filter_mismatch_penalty=0.2,
     )
-    preset = SimulationPreset(policy=policy)
-    engine = CanonArcEngine(":memory:", preset=preset)
+    world = World(":memory:", policy=simulation_config(voice=voice_policy))
+    tl = world.timeline("main")
 
-    engine.register_entity(EntityRecord(entity_id="agent_risk", canonical_name="RiskOfficer"), step=0)
-    engine.register_entity(EntityRecord(entity_id="agent_desk", canonical_name="TradingDesk"), step=0)
-    engine.commit_step(
+    tl.entities.register(EntityRecord(entity_id="agent_risk", canonical_name="RiskOfficer"), step=0)
+    tl.entities.register(EntityRecord(entity_id="agent_desk", canonical_name="TradingDesk"), step=0)
+    tl.commit_step(
         step=1,
         delta=StepDelta(
             edges=[
@@ -75,12 +69,15 @@ def test_schema_policy_domain_keys_and_sparse_fallback():
         bypass_gate=True,
     )
 
-    ctx = engine.retrieve_context(step=2, text="RiskOfficer pinged TradingDesk", top_k_voice=2)
+    ctx = tl.retrieve_context(
+        step=2,
+        query=RetrievalQuery(text="RiskOfficer pinged TradingDesk", top_k_voice=2),
+    )
     assert len(ctx.voice_exemplars) == 1
     assert "Cut exposure" in ctx.voice_exemplars[0].text
 
     # Now switch channel to 'phone' where 0 exemplars exist -> fallback_on_empty_hard_filter prevents starvation
-    engine.commit_step(
+    tl.commit_step(
         step=2,
         delta=StepDelta(
             edges=[
@@ -93,82 +90,96 @@ def test_schema_policy_domain_keys_and_sparse_fallback():
             ]
         ),
     )
-    ctx_fallback = engine.retrieve_context(step=3, text="RiskOfficer called TradingDesk", top_k_voice=1)
+    ctx_fallback = tl.retrieve_context(
+        step=3,
+        query=RetrievalQuery(text="RiskOfficer called TradingDesk", top_k_voice=1),
+    )
     assert len(ctx_fallback.voice_exemplars) == 1
+    world.close()
 
 
 def test_word_boundary_and_fuzzy_mention_resolver():
-    engine = CanonArcEngine(
-        ":memory:",
-        mention_resolver=DefaultLexicalResolver(fuzzy_threshold=85.0),
-    )
-    engine.register_entity(EntityRecord(entity_id="char_art", canonical_name="Art"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_artur", canonical_name="Artur"), step=0)
+    world = World(":memory:", plugins=WorldPlugins(mention_resolver=DefaultLexicalResolver(fuzzy_threshold=85.0)))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_art", canonical_name="Art"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_artur", canonical_name="Artur"), step=0)
 
     # "started" must NOT match "Art"
-    ctx_false = engine.retrieve_context(
+    ctx_false = tl.retrieve_context(
         step=1,
-        text="The storm started at midnight.",
-        fallback_on_empty_mentions="none",
+        query=RetrievalQuery(
+            text="The storm started at midnight.",
+            fallback_on_empty_mentions="none",
+        ),
     )
     assert ctx_false.resolved_mentions == []
     assert ctx_false.entities == []
 
     # Inflected form "Artura" should fuzzy-match "Artur"
-    ctx_inflected = engine.retrieve_context(
+    ctx_inflected = tl.retrieve_context(
         step=1,
-        text="Videli smo Artura na trgu.",
-        fallback_on_empty_mentions="none",
+        query=RetrievalQuery(
+            text="Videli smo Artura na trgu.",
+            fallback_on_empty_mentions="none",
+        ),
     )
     assert [m.entity_id for m in ctx_inflected.resolved_mentions] == ["char_artur"]
     assert ctx_inflected.resolved_mentions[0].matched_via == "fuzzy"
+    world.close()
 
-    # Default engine (without explicit fallback_on_empty_mentions) must NOT dump all entities on empty match
-    default_engine = CanonArcEngine(":memory:")
-    default_engine.register_entity(EntityRecord(entity_id="char_art", canonical_name="Art"), step=0)
-    default_engine.register_entity(EntityRecord(entity_id="char_zh", canonical_name="李雷"), step=0)
+    # Default world (without explicit fallback_on_empty_mentions) must NOT dump all entities on empty match
+    default_world = World(":memory:")
+    default_tl = default_world.timeline("main")
+    default_tl.entities.register(EntityRecord(entity_id="char_art", canonical_name="Art"), step=0)
+    default_tl.entities.register(EntityRecord(entity_id="char_zh", canonical_name="李雷"), step=0)
 
-    ctx_empty = default_engine.retrieve_context(step=1, text="The storm started at midnight.")
+    ctx_empty = default_tl.retrieve_context(
+        step=1, query=RetrievalQuery(text="The storm started at midnight.")
+    )
     assert ctx_empty.entities == []
 
     # CJK entity without spaces around it should still match
-    ctx_zh = default_engine.retrieve_context(step=1, text="李雷去了学校。")
+    ctx_zh = default_tl.retrieve_context(step=1, query=RetrievalQuery(text="李雷去了学校。"))
     assert [e.entity_id for e in ctx_zh.entities] == ["char_zh"]
-    default_engine.close()
+    default_world.close()
 
 
 def test_custom_mention_resolver_and_pov_fallback():
     class StubNERResolver:
-        def resolve(self, text, explicit_mentions, entities, aliases):
+        def resolve(self, text, explicit_mentions, entities, aliases, *, lang=None):
             return [ResolvedMention(surface_text="he", entity_id="char_bob", matched_via="alias")]
 
-    engine = CanonArcEngine(":memory:", mention_resolver=StubNERResolver())
-    engine.register_entity(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
+    world = World(":memory:", plugins=WorldPlugins(mention_resolver=StubNERResolver()))
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_alice", canonical_name="Alice"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_bob", canonical_name="Bob"), step=0)
 
-    ctx = engine.retrieve_context(step=1, text="He nodded.")
+    ctx = tl.retrieve_context(step=1, query=RetrievalQuery(text="He nodded."))
     assert [e.entity_id for e in ctx.entities] == ["char_bob"]
 
     # Test pov_only fallback when resolver returns nothing
     class EmptyResolver:
-        def resolve(self, text, explicit_mentions, entities, aliases):
+        def resolve(self, text, explicit_mentions, entities, aliases, *, lang=None):
             return []
 
-    engine.mention_resolver = EmptyResolver()
-    ctx_pov = engine.retrieve_context(
+    tl = world.with_plugins(mention_resolver=EmptyResolver()).timeline("main")
+    ctx_pov = tl.retrieve_context(
         step=1,
-        text="Silence.",
-        pov_entity_ids=["char_alice"],
-        fallback_on_empty_mentions="pov_only",
+        query=RetrievalQuery(
+            text="Silence.",
+            pov=POVSpec.single("char_alice"),
+            fallback_on_empty_mentions="pov_only",
+        ),
     )
     assert [e.entity_id for e in ctx_pov.entities] == ["char_alice"]
+    world.close()
 
 
 def test_extraction_prompt_normalization_and_transaction():
     class MockExtractor:
-        def extract_delta(self, prompt: str, scene_text: str) -> StepDelta:
-            assert "char_arthur" in prompt
-            assert "StepDelta" in prompt
+        def extract_delta(self, system_prompt: str, user_prompt: str, scene_text: str) -> StepDelta:
+            assert "char_arthur" in system_prompt
+            assert "StepDelta" in system_prompt
             # Simulate LLM emitting display names & temporary episode ID
             return StepDelta(
                 episodes=[
@@ -189,20 +200,23 @@ def test_extraction_prompt_normalization_and_transaction():
                 ],
             )
 
-    engine = CanonArcEngine(":memory:", extractor=MockExtractor())
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
+    extractor = MockExtractor()
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
 
-    with engine.step_transaction(1, text="Arthur confronted Merlin.") as tx:
-        delta = tx.extract_and_commit("Arthur slammed the table.")
+    with tl.step(1, RetrievalQuery(text="Arthur confronted Merlin.")) as tx:
+        delta = extract_and_commit(tl, tx, "Arthur slammed the table.", extractor=extractor)
         assert delta.edges[0].source_id == "char_arthur"
         assert delta.edges[0].target_id == "char_merlin"
         assert "char_arthur" in delta.episodes[0].participants
 
-    ctx = engine.retrieve_context(step=2, text="Arthur spoke to Merlin.")
+    ctx = tl.retrieve_context(step=2, query=RetrievalQuery(text="Arthur spoke to Merlin."))
     assert len(ctx.active_edges) == 1
     assert ctx.active_edges[0].state["tone"] == "angry"
     assert ctx.active_edges[0].caused_by_episode_id == "temp_ep_1"
+    world.close()
 
 
 def test_deterministic_ngram_embedder_across_subprocesses():
@@ -232,12 +246,13 @@ def test_dimension_mismatch_guard_in_voice_bank():
 
 
 def test_branch_isolation_rollback_guard_snapshot_and_state_key_deletion():
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    main = world.timeline("main")
+    main.entities.register(
         EntityRecord(entity_id="c1", canonical_name="Alice", state={"mood": "calm", "disguise": "bard"}),
         step=0,
     )
-    engine.commit_step(
+    main.commit_step(
         step=2,
         delta=StepDelta(
             entities=[EntityDelta(entity_id="c1", state={"disguise": None})],
@@ -248,27 +263,27 @@ def test_branch_isolation_rollback_guard_snapshot_and_state_key_deletion():
     )
 
     # Verify None removed 'disguise' while keeping 'mood'
-    ctx3 = engine.retrieve_context(step=3, mentions=["Alice"])
+    ctx3 = main.retrieve_context(step=3, query=RetrievalQuery(mentions=("Alice",)))
     assert ctx3.entities[0].state == {"mood": "calm"}
 
     # Branch at step 2: voice exemplar at step 2 MUST be visible on child branch
-    engine.branch(at_step=2, name="alt", switch=True)
-    ctx_alt = engine.retrieve_context(step=3, mentions=["Alice"], top_k_voice=1)
+    alt = main.branch(at_step=2, name="alt")
+    ctx_alt = alt.retrieve_context(step=3, query=RetrievalQuery(mentions=("Alice",), top_k_voice=1))
     assert len(ctx_alt.voice_exemplars) == 1
 
     # Committing same episode_id on 'alt' must NOT overwrite 'main'
-    engine.commit_step(
+    alt.commit_step(
         step=3,
         delta=StepDelta(episodes=[EpisodeRecord(episode_id="ep_shared", summary="Alt branch event")]),
     )
-    main_eps = engine.query_episodes(timeline_id="main")
-    alt_eps = engine.query_episodes(timeline_id="alt")
+    main_eps = main.episodes.query()
+    alt_eps = alt.episodes.query()
     assert [e.summary for e in main_eps] == ["Shared step 2 event"]
     assert any(e.summary == "Alt branch event" for e in alt_eps)
 
     # Rolling back 'main' before child branch fork_step=2 must raise TimelineBranchConflictError
     with pytest.raises(TimelineBranchConflictError):
-        engine.rollback_to(1, timeline_id="main")
+        main.rollback_to(1)
 
     # Export snapshot must preserve voice exemplars and valid_from_step
     import tempfile
@@ -276,17 +291,19 @@ def test_branch_isolation_rollback_guard_snapshot_and_state_key_deletion():
 
     with tempfile.TemporaryDirectory() as tmp:
         snap_path = Path(tmp) / "snap.db"
-        engine.export_snapshot(snap_path, at_step=3, timeline_id="alt")
-        snap_engine = CanonArcEngine(snap_path)
-        snap_ctx = snap_engine.retrieve_context(step=4, mentions=["Alice"], top_k_voice=1)
+        alt.export_snapshot(snap_path, at_step=3)
+        snap_world = World(snap_path)
+        snap_tl = snap_world.timeline("main")
+        snap_ctx = snap_tl.retrieve_context(
+            step=4, query=RetrievalQuery(mentions=("Alice",), top_k_voice=1)
+        )
         assert len(snap_ctx.voice_exemplars) == 1
         assert snap_ctx.entities[0].valid_from_step == 2
-        snap_engine.close()
+        snap_world.close()
 
-    # Passing force=True on TimelineSession and CanonArcEngine overrides the branch conflict guard
-    main_session = engine.session("main")
+    # Passing force=True on Timeline overrides the branch conflict guard
     with pytest.raises(TimelineBranchConflictError):
-        main_session.rollback_to(1)
-    assert main_session.rollback_to(1, force=True) >= 1
-    assert engine.rollback_to(0, timeline_id="main", force=True) >= 0
-    engine.close()
+        main.rollback_to(1)
+    assert main.rollback_to(1, force=True) >= 1
+    assert main.rollback_to(0, force=True) >= 0
+    world.close()

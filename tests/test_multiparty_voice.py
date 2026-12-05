@@ -1,22 +1,19 @@
-from canonarc import (
-    CanonArcEngine,
-    EdgeDelta,
-    EntityRecord,
-    StepDelta,
-    VoiceExemplar,
-)
+from canonarc import EntityRecord, StepDelta, VoiceExemplar, World
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EdgeDelta
 
 
 def test_multiparty_voice_resolution_preserves_all_copresent_registers():
     """Arthur in a room with both Merlin (ti/furious) and the Queen (Vi/reverent)
     must receive exemplars for both registers via Round-Robin rather than locking
     onto an arbitrary first edge."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_queen", canonical_name="Queen"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_queen", canonical_name="Queen"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=5,
         delta=StepDelta(
             edges=[
@@ -57,10 +54,12 @@ def test_multiparty_voice_resolution_preserves_all_copresent_registers():
     )
 
     # Mention Queen first, then Merlin -> Queen's Vi exemplar leads, Merlin's ti exemplar follows
-    ctx_queen_first = engine.retrieve_context(
+    ctx_queen_first = tl.retrieve_context(
         step=10,
-        text="Arthur bowed to the Queen, then glared at Merlin.",
-        top_k_voice=2,
+        query=RetrievalQuery(
+            text="Arthur bowed to the Queen, then glared at Merlin.",
+            top_k_voice=2,
+        ),
     )
     ids_q_first = [ex.exemplar_id for ex in ctx_queen_first.voice_exemplars]
     assert ids_q_first == ["ex_queen_vi", "ex_merlin_ti"]
@@ -68,23 +67,27 @@ def test_multiparty_voice_resolution_preserves_all_copresent_registers():
     assert ctx_queen_first.voice_exemplars[1].metadata.get("for_addressee") == "char_merlin"
 
     # Mention Merlin first, then Queen -> Merlin's ti exemplar leads, Queen's Vi exemplar follows
-    ctx_merlin_first = engine.retrieve_context(
+    ctx_merlin_first = tl.retrieve_context(
         step=10,
-        text="Arthur snapped at Merlin before turning to the Queen.",
-        top_k_voice=2,
+        query=RetrievalQuery(
+            text="Arthur snapped at Merlin before turning to the Queen.",
+            top_k_voice=2,
+        ),
     )
     ids_m_first = [ex.exemplar_id for ex in ctx_merlin_first.voice_exemplars]
     assert ids_m_first == ["ex_merlin_ti", "ex_queen_vi"]
+    world.close()
 
 
 def test_per_pair_facade_does_not_contaminate_other_addressees():
     """A facade edge toward a Spy must not override Arthur's genuine stance toward Lancelot."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_spy", canonical_name="Spy"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_lancelot", canonical_name="Lancelot"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_spy", canonical_name="Spy"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_lancelot", canonical_name="Lancelot"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=5,
         delta=StepDelta(
             edges=[
@@ -124,23 +127,27 @@ def test_per_pair_facade_does_not_contaminate_other_addressees():
         ],
     )
 
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         step=10,
-        text="Arthur whispered to Lancelot while the Spy watched.",
-        top_k_voice=2,
+        query=RetrievalQuery(
+            text="Arthur whispered to Lancelot while the Spy watched.",
+            top_k_voice=2,
+        ),
     )
     ids = [ex.exemplar_id for ex in ctx.voice_exemplars]
     assert ids == ["ex_lancelot_stance", "ex_spy_facade"]
+    world.close()
 
 
 def test_offscreen_facade_does_not_override_inscene_stance():
     """An active facade toward an absent character must not override an in-scene stance."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_absent_king", canonical_name="Leodegrance"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_merlin", canonical_name="Merlin"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_absent_king", canonical_name="Leodegrance"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=5,
         delta=StepDelta(
             edges=[
@@ -181,24 +188,28 @@ def test_offscreen_facade_does_not_override_inscene_stance():
     )
 
     # Leodegrance is NOT in the scene
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         step=10,
-        text="Arthur confronted Merlin in the tower.",
-        mentions=["Arthur", "Merlin"],
-        top_k_voice=2,
+        query=RetrievalQuery(
+            text="Arthur confronted Merlin in the tower.",
+            mentions=("Arthur", "Merlin"),
+            top_k_voice=2,
+        ),
     )
     ids = [ex.exemplar_id for ex in ctx.voice_exemplars]
     assert ids == ["ex_merlin_ti"]
+    world.close()
 
 
 def test_per_pair_edge_layer_merging_preserves_split_register_and_tone():
     """A base/kinship edge carrying register and a stance edge carrying tone
     for the same target must merge rather than dropping one attribute."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_morgana", canonical_name="Morgana"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_morgana", canonical_name="Morgana"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=5,
         delta=StepDelta(
             edges=[
@@ -247,11 +258,14 @@ def test_per_pair_edge_layer_merging_preserves_split_register_and_tone():
         ],
     )
 
-    ctx = engine.retrieve_context(
+    ctx = tl.retrieve_context(
         step=10,
-        text="Arthur watched Morgana closely.",
-        mentions=["Arthur", "Morgana"],
-        top_k_voice=1,
+        query=RetrievalQuery(
+            text="Arthur watched Morgana closely.",
+            mentions=("Arthur", "Morgana"),
+            top_k_voice=1,
+        ),
     )
     assert len(ctx.voice_exemplars) == 1
     assert ctx.voice_exemplars[0].exemplar_id == "ex_ti_suspicious"
+    world.close()

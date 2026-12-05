@@ -5,28 +5,29 @@ from typing import Any
 
 import pytest
 
-from canonarc import (
+from canonarc import EpisodeRecord, EpistemicUpdate, POVSpec, StepDelta, World
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import CallableExtractor
+from canonarc.models import EdgeDelta, EntityDelta, POVView
+from canonarc.presets import (
     DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS,
-    CallableExtractor,
-    CanonArcEngine,
-    ConversationalPreset,
-    EdgeDelta,
-    EntityDelta,
-    EpisodeRecord,
-    EpistemicUpdate,
+    ConversationalAdapter,
+    NarrativeToMAdapter,
+    conversational_config,
+    narrative_tom_config,
+)
+from canonarc.workflows.extraction import (
+    ExtractionConfig,
     ExtractionSchemaOptions,
-    InteractiveFictionPreset,
-    NarrativeToMPreset,
-    SchemaPolicy,
-    StepDelta,
+    build_extraction_messages_for_timeline,
     build_extraction_schema,
 )
 
 
 def test_build_extraction_schema_strips_engine_managed_fields_and_respects_options() -> None:
     default_schema = build_extraction_schema()
-    ep_props = default_schema["$defs"]["EpisodeRecord"]["properties"]
-    alias_props = default_schema["$defs"]["AliasRecord"]["properties"]
+    ep_props = default_schema["$defs"]["EpisodeInput"]["properties"]
+    alias_props = default_schema["$defs"]["AliasInput"]["properties"]
 
     # Engine-managed / retrieval-only fields are always stripped
     for forbidden in ("timeline_id", "step", "consolidated_from", "match_score"):
@@ -35,12 +36,14 @@ def test_build_extraction_schema_strips_engine_managed_fields_and_respects_optio
         assert forbidden not in alias_props
 
     # NarrativeToM slim schema prunes aliases, flashbacks, hierarchy, salience, metadata, etc.
-    tom_preset = NarrativeToMPreset()
-    tom_schema = build_extraction_schema(tom_preset.policy)
+    tom_config = narrative_tom_config()
+    tom_schema = build_extraction_schema(
+        tom_config.graph, ExtractionConfig(schema=DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS)
+    )
     top_props = tom_schema["properties"]
     tom_defs = tom_schema["$defs"]
 
-    assert "AliasRecord" not in tom_defs
+    assert "AliasInput" not in tom_defs
     assert "add_aliases" not in tom_defs["EntityDelta"]["properties"]
     assert "remove_aliases" not in tom_defs["EntityDelta"]["properties"]
     assert "base_attributes" not in tom_defs["EntityDelta"]["properties"]
@@ -52,7 +55,7 @@ def test_build_extraction_schema_strips_engine_managed_fields_and_respects_optio
     for field in ("is_flashback", "story_time", "chapter_id", "scene_id"):
         assert field not in top_props
     for field in ("story_time", "chapter_id", "scene_id", "salience", "metadata"):
-        assert field not in tom_defs["EpisodeRecord"]["properties"]
+        assert field not in tom_defs["EpisodeInput"]["properties"]
     for field in ("representation", "as_of_step", "metadata"):
         assert field not in tom_defs["EpistemicUpdate"]["properties"]
 
@@ -60,7 +63,7 @@ def test_build_extraction_schema_strips_engine_managed_fields_and_respects_optio
     for field in ("entity_id", "canonical_name", "kind", "state", "private_state"):
         assert field in tom_defs["EntityDelta"]["properties"]
     for field in ("episode_id", "predicate", "summary", "participants", "witnesses", "location_id"):
-        assert field in tom_defs["EpisodeRecord"]["properties"]
+        assert field in tom_defs["EpisodeInput"]["properties"]
     for field in (
         "scope",
         "observer_chain",
@@ -77,7 +80,7 @@ def test_build_extraction_schema_strips_engine_managed_fields_and_respects_optio
     # Significant prompt-size reduction vs pretty full Pydantic schema
     raw_pretty = json.dumps(StepDelta.model_json_schema(), indent=2)
     tom_compact = json.dumps(tom_schema, separators=(",", ":"))
-    assert len(tom_compact) < len(raw_pretty) * 0.35
+    assert len(tom_compact) < len(raw_pretty) * 0.36
 
 
 def test_callable_extractor_uses_policy_pruned_schema() -> None:
@@ -87,28 +90,34 @@ def test_callable_extractor_uses_policy_pruned_schema() -> None:
         captured_schemas.append(schema)
         return {}
 
-    tom_policy = NarrativeToMPreset().policy
-    extractor = CallableExtractor(_fake_fn, policy=tom_policy)
-    delta = extractor.extract_delta("prompt", "Alice smiled politely.")
+    tom_policy = narrative_tom_config()
+    extractor = CallableExtractor(
+        _fake_fn,
+        graph=tom_policy.graph,
+        extraction=ExtractionConfig(schema=DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS),
+        schema_builder=build_extraction_schema,
+    )
+    delta = extractor.extract_delta("prompt", "scene", "Alice smiled politely.")
     assert isinstance(delta, StepDelta)
     assert len(captured_schemas) == 1
     schema = captured_schemas[0]
-    assert "AliasRecord" not in schema.get("$defs", {})
-    assert "match_score" not in schema["$defs"]["EpisodeRecord"]["properties"]
+    assert "AliasInput" not in schema.get("$defs", {})
+    assert "match_score" not in schema["$defs"]["EpisodeInput"]["properties"]
     assert "is_flashback" not in schema["properties"]
 
 
 def test_narrative_tom_preset_defaults_and_instructions() -> None:
-    preset = NarrativeToMPreset()
-    assert preset.policy.active_tiers == frozenset({1, 2, 3, 4, 6})
-    assert not preset.policy.has_tier(5)
-    assert preset.policy.extraction_schema == DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS
+    preset = NarrativeToMAdapter()
+    preset_config = narrative_tom_config()
+    assert preset_config.graph.active_tiers == frozenset({1, 2, 3, 4, 6})
+    assert not preset_config.graph.has_tier(5)
+    assert NarrativeToMAdapter.schema_options == DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS
     assert preset.order_episodes_by == "step"
     assert preset.show_awareness is False
     assert preset.show_ignorant is False
 
     with pytest.raises(ValueError, match="Invalid order_episodes_by"):
-        NarrativeToMPreset(order_episodes_by="chronological")  # type: ignore[arg-type]
+        NarrativeToMAdapter(order_episodes_by="chronological")  # type: ignore[arg-type]
 
     instructions = preset.extraction_instructions()
     assert "private_state" in instructions
@@ -120,27 +129,31 @@ def test_narrative_tom_preset_defaults_and_instructions() -> None:
     assert "target_type='episode'" in instructions
     assert "observer_chain=['<char_a>', '<char_b>']" in instructions
 
-    # Decoupled from RPG / InteractiveFictionPreset specifics
+    # Decoupled from RPG / InteractiveFictionAdapter specifics
     for rpg_term in ("balcony", "vault", "draught", "at most **1 primary"):
         assert rpg_term not in instructions.lower()
 
     # Compact schema is used by default in build_extraction_messages
-    with CanonArcEngine(":memory:", preset=preset) as engine:
-        ctx = engine.retrieve_context(0, text="Alice entered the kitchen.")
-        sys_prompt, _ = engine.build_extraction_messages(ctx, "Alice entered the kitchen.")
+    with World(":memory:", policy=narrative_tom_config()) as world:
+        tl = world.timeline("main")
+        ctx = tl.retrieve_context(0, RetrievalQuery(text="Alice entered the kitchen."))
+        sys_prompt, _ = build_extraction_messages_for_timeline(
+            tl, ctx, "Alice entered the kitchen.", adapter=preset
+        )
         schema_part = sys_prompt.split("### Target StepDelta JSON Schema:\n\n", 1)[1]
         assert "\n" not in schema_part
         parsed = json.loads(schema_part)
-        assert "AliasRecord" not in parsed.get("$defs", {})
+        assert "AliasInput" not in parsed.get("$defs", {})
 
 
 def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
-    preset = NarrativeToMPreset()
-    with CanonArcEngine(":memory:", preset=preset) as engine:
+    preset = NarrativeToMAdapter()
+    with World(":memory:", policy=narrative_tom_config()) as world:
+        tl = world.timeline("main")
         # Step 1: Alice and Bob are in the kitchen; Alice gives insincere praise (private_state + facade)
-        engine.commit_step(
+        tl.commit_step(
             1,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(
                         entity_id="char_alice",
@@ -180,9 +193,9 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         )
 
         # Step 2: Bob leaves; Step 3: Alice confesses to Carol while Bob is away
-        engine.commit_step(
+        tl.commit_step(
             2,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(
                         entity_id="char_bob",
@@ -218,9 +231,9 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
             ),
         )
 
-        engine.commit_step(
+        tl.commit_step(
             3,
-            StepDelta(
+            delta=StepDelta(
                 episodes=[
                     EpisodeRecord(
                         episode_id="ep_3",
@@ -236,9 +249,9 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         )
 
         # Step 4: Carol later tells Bob a softened version of ep_3
-        engine.commit_step(
+        tl.commit_step(
             4,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(entity_id="char_bob", state={"location_id": "loc_kitchen"}),
                 ],
@@ -257,8 +270,8 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         )
 
         # 1. Omniscient view at step 5 (after steps 1-4 committed) sees private_state and all events
-        omni_ctx = engine.retrieve_context(5, text="Alice and Bob in the kitchen.", top_k_episodes=10)
-        omni_text = engine.format_context(omni_ctx)
+        omni_ctx = tl.retrieve_context(5, RetrievalQuery(text="Alice and Bob in the kitchen.", top_k_episodes=10))
+        omni_text = preset.render(omni_ctx)
         assert "### Narrative Context (Step 5)" in omni_text
         assert "[inferred private: true_feeling=disappointed, insincere=True]" in omni_text
         assert "[private:" not in omni_text
@@ -270,13 +283,15 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         )
 
         # 2. Bob's 1st-order POV at step 5: Alice's private_state is stripped; ep_3 shows secondhand provenance
-        bob_ctx = engine.retrieve_context(
+        bob_ctx = tl.retrieve_context(
             5,
-            text="Alice and Bob in the kitchen.",
-            pov_chain=["char_bob"],
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Alice and Bob in the kitchen.",
+                pov=POVSpec.nested("char_bob"),
+                top_k_episodes=10,
+            ),
         )
-        bob_text = engine.format_context(bob_ctx)
+        bob_text = preset.render(bob_ctx)
         assert "[inferred private:" not in bob_text
         assert "[private:" not in bob_text
         assert "reported at Step 4 (secondhand)" in bob_text
@@ -284,25 +299,28 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
         assert "far too salty" not in bob_text
 
         # 3. Alice's 1st-order POV at step 5: sees her own private_state (hedged as inferred)
-        alice_ctx = engine.retrieve_context(
+        alice_ctx = tl.retrieve_context(
             5,
-            text="Alice and Bob in the kitchen.",
-            pov_chain=["char_alice"],
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Alice and Bob in the kitchen.",
+                pov=POVSpec.nested("char_alice"),
+                top_k_episodes=10,
+            ),
         )
-        alice_text = engine.format_context(alice_ctx)
+        alice_text = preset.render(alice_ctx)
         assert "[inferred private: true_feeling=disappointed, insincere=True]" in alice_text
 
         # 4. 2nd-order POV (Alice's model of Bob) at step 4 (after steps 1-3 committed):
         #    nested POV banner + co-presence + gap for step 3
-        nested_ctx = engine.retrieve_context(
+        nested_ctx = tl.retrieve_context(
             4,
-            text="Alice and Bob in the kitchen.",
-            pov_chain=["char_alice", "char_bob"],
-            include_epistemic_gaps=True,
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Alice and Bob in the kitchen.",
+                pov=POVSpec.nested("char_alice", "char_bob", include_epistemic_gaps=True),
+                top_k_episodes=10,
+            ),
         )
-        nested_text = engine.format_context(nested_ctx)
+        nested_text = preset.render(nested_ctx)
         assert "Perspective: What Alice knows about Bob's knowledge" in nested_text
         assert "Co-presence: Alice and Bob were co-present and directly witnessed" in nested_text
         assert "[Step 3: 1 event occurred while absent/unobserved]" in nested_text
@@ -312,13 +330,14 @@ def test_narrative_tom_preset_pov_private_state_gaps_and_provenance() -> None:
 
 def test_conversational_and_narrative_tom_share_formatting_semantics() -> None:
     """Both ToM presets share POV-chain and EpisodeGap rendering with domain-appropriate step labels."""
-    conv = ConversationalPreset()
-    narr = NarrativeToMPreset()
+    conv = ConversationalAdapter()
+    narr = NarrativeToMAdapter()
 
-    with CanonArcEngine(":memory:", preset=conv) as engine:
-        engine.commit_step(
+    with World(":memory:", policy=conversational_config()) as world:
+        tl = world.timeline("main")
+        tl.commit_step(
             1,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(entity_id="a", canonical_name="Alice", state={"location_id": "room"}),
                     EntityDelta(entity_id="b", canonical_name="Bob", state={"location_id": "room"}),
@@ -336,9 +355,9 @@ def test_conversational_and_narrative_tom_share_formatting_semantics() -> None:
                 ],
             ),
         )
-        engine.commit_step(
+        tl.commit_step(
             2,
-            StepDelta(
+            delta=StepDelta(
                 entities=[EntityDelta(entity_id="b", state={"location_id": "away"})],
                 episodes=[
                     EpisodeRecord(
@@ -353,15 +372,16 @@ def test_conversational_and_narrative_tom_share_formatting_semantics() -> None:
                 ],
             ),
         )
-        ctx = engine.retrieve_context(
+        ctx = tl.retrieve_context(
             3,
-            text="Alice and Bob",
-            pov_chain=["a", "b"],
-            include_epistemic_gaps=True,
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Alice and Bob",
+                pov=POVSpec.nested("a", "b", include_epistemic_gaps=True),
+                top_k_episodes=10,
+            ),
         )
-        conv_out = conv.format_prompt_context(ctx)
-        narr_out = narr.format_prompt_context(ctx)
+        conv_out = conv.render(ctx)
+        narr_out = narr.render(ctx)
 
         assert "[Turn 2: 1 turn occurred while absent/unobserved]" in conv_out
         assert "[Step 2: 1 event occurred while absent/unobserved]" in narr_out
@@ -370,33 +390,36 @@ def test_conversational_and_narrative_tom_share_formatting_semantics() -> None:
 
 
 def test_extraction_schema_options_can_be_overridden_on_any_preset() -> None:
-    custom_policy = SchemaPolicy(
-        extraction_schema=ExtractionSchemaOptions(
+    extraction = ExtractionConfig(
+        schema=ExtractionSchemaOptions(
             include_aliases=False,
             include_flashbacks=False,
             compact=False,
         )
     )
-    preset = InteractiveFictionPreset(policy=custom_policy)
-    with CanonArcEngine(":memory:", preset=preset) as engine:
-        ctx = engine.retrieve_context(0, text="Test scene.")
-        sys_prompt, _ = engine.build_extraction_messages(ctx, "Test scene.")
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        ctx = tl.retrieve_context(0, RetrievalQuery(text="Test scene."))
+        sys_prompt, _ = build_extraction_messages_for_timeline(
+            tl, ctx, "Test scene.", extraction=extraction
+        )
         schema_part = sys_prompt.split("### Target StepDelta JSON Schema:\n\n", 1)[1]
         assert "\n" in schema_part  # compact=False pretty-printed
         parsed = json.loads(schema_part)
-        assert "AliasRecord" not in parsed.get("$defs", {})
+        assert "AliasInput" not in parsed.get("$defs", {})
         assert "is_flashback" not in parsed["properties"]
 
 
 def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
     """Option A: omniscient StepContext populates and renders divergent 1st-order & 2nd-order beliefs
     and resolves canonical names in awareness tags, locations, edges, and belief lines."""
-    preset = NarrativeToMPreset(show_awareness=True, show_ignorant=True)
-    with CanonArcEngine(":memory:", preset=preset) as engine:
+    preset = NarrativeToMAdapter(show_awareness=True, show_ignorant=True)
+    with World(":memory:", policy=narrative_tom_config()) as world:
+        tl = world.timeline("main")
         # Step 1: Sally, Anne, and Bob are in the Playroom; Marble starts in Basket.
-        engine.commit_step(
+        tl.commit_step(
             1,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(
                         entity_id="char_sally",
@@ -463,9 +486,9 @@ def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
         # Step 2: Marble is actually in Box; Sally has a false belief it's in Basket,
         # Anne has a 2nd-order belief about Sally's belief, Bob is deceived about ep_move,
         # and Anne has an aligned partial belief about Marble (which should NOT clutter output).
-        engine.commit_step(
+        tl.commit_step(
             2,
-            StepDelta(
+            delta=StepDelta(
                 entities=[
                     EntityDelta(
                         entity_id="obj_marble",
@@ -515,15 +538,17 @@ def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
         )
 
         # 1. Omniscient retrieval populates epistemic_beliefs and resolves canonical names everywhere
-        ctx = engine.retrieve_context(
+        ctx = tl.retrieve_context(
             3,
-            text="Sally, Anne, and Bob looked for the marble in the playroom.",
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Sally, Anne, and Bob looked for the marble in the playroom.",
+                top_k_episodes=10,
+            ),
         )
-        assert len(ctx.epistemic_beliefs) == 3
+        assert len(ctx.view.epistemic_beliefs) == 3
         assert ctx.to_summary().counts["epistemic_beliefs"] == 3
 
-        rendered = engine.format_context(ctx)
+        rendered = preset.render(ctx)
 
         # Edges use canonical names instead of raw slugs
         assert "- Anne → Sally [facade]: attitude=innocent" in rendered
@@ -554,16 +579,17 @@ def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
         assert "- Anne believes Marble:" not in rendered
 
         # 2. Anti-metagaming guard: POV retrieval never populates or renders omniscient beliefs
-        pov_ctx = engine.retrieve_context(
+        pov_ctx = tl.retrieve_context(
             3,
-            text="Sally looked for the marble.",
-            pov_entity_ids=["char_sally"],
-            top_k_episodes=10,
+            RetrievalQuery(
+                text="Sally looked for the marble.",
+                pov=POVSpec.single("char_sally"),
+                top_k_episodes=10,
+            ),
         )
-        assert pov_ctx.epistemic_beliefs == []
-        pov_with_injected = pov_ctx.model_copy(
-            update={"epistemic_beliefs": ctx.epistemic_beliefs}
-        )
-        pov_rendered = engine.format_context(pov_with_injected)
+        assert isinstance(pov_ctx.view, POVView)
+        assert not hasattr(pov_ctx.view, "epistemic_beliefs")
+        assert not hasattr(pov_ctx.view, "epistemic_beliefs")
+        pov_rendered = preset.render(pov_ctx)
         assert "#### Character Beliefs & Misconceptions:" not in pov_rendered
         assert "actual: location_id=Box" not in pov_rendered

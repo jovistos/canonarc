@@ -32,8 +32,8 @@
 - Arthur's register toward Merlin (`informal, contemptuous`) is independent of Merlin's register toward Arthur (`formal, patient`).
 
 ### Tier 3: Rolling State Deltas & Windowed Trajectory
-- Ingestion pipeline extracts JSON diffs (`StepDelta`) after each scene or chunk.
-- **Resolve-on-Write**: Instead of storing unmerged deltas, `apply_delta()` resolves the active state at `step` and materializes the complete state dictionary into a new revision row.
+- Ingestion pipeline extracts JSON diffs (`StepDelta`) after each scene or chunk. `StepDelta` is the high-level write payload; before persistence its Tier 1–4 slice is projected into a backend-neutral `GraphPatch` (`StepDelta.to_graph_patch()`).
+- **Resolve-on-Write**: Instead of storing unmerged deltas, `WritePipeline` resolves the active state at `step` and materializes the complete state dictionary into a new revision row.
 - **Windowed Trajectory Tracking**: The query engine uses `LEAD(...) OVER` and `COUNT(*) OVER` window functions to attach `prior_state`, `prior_step`, and `revision_count` directly to active entity and edge records. State resets (e.g. Arthur's mood cooling from `"furious"` back to `"calm"`) do not erase knowledge of the prior emotional state.
 
 ### Tier 4: Temporal Versioning & 1-Hop Expansion
@@ -52,10 +52,10 @@
 - **Unified Epistemic Layer, Common Knowledge & POV Projection**:
   - Replaces legacy per-episode join tables, `belief_state` edges, and `AliasRecord.known_to` with a single append-only `epistemic_states` + `epistemic_group_members` layer supporting `scope: "chain" | "group" | "public"` across `entity`, `edge`, `alias`, and `episode` targets.
   - Supports arbitrary-depth higher-order observer chains (`observer_chain`, e.g. `["bob", "alice"]`), $O(N)$ common knowledge (`scope="group"` automatically matching any chain whose members are in the group), zero-duplication stale beliefs via temporal watermarks (`as_of_step`), selective retraction (`status="forgotten" | "suppressed"`), and deterministic `truth_status` derivation (`aligned | stale | deceived | false | unknown`).
-  - When `pov_chain` or `pov_entity_ids` is specified in `retrieve_context()`, the engine resolves POV beliefs via `resolve_pov()` (respecting `epistemic_default="open" | "closed"`): unpierced `disguise` aliases (resolved via `target_type="alias"` beliefs) are masked to `persona_name`, `private_state` and unwitnessed/deceived causal provenance (`reason` / `caused_by_episode_id`) are redacted, watermarked/overridden states project onto entities and edges, and `facade` edges hide private `stance` edges while driving outward voice exemplar selection.
-  - **Deceived & Relayed-Testimony Vector Isolation**: For overridden or relayed episodes (`believed_payload={"summary": "..."}` with `is_deceptive=False` for truthful partial recaps or `is_deceptive=True` for deceptive cover stories, or `metadata={"relayed_summary": "..."}`), `believed_embedding` is computed at write time and scored directly by `DefaultEpisodeRanker` so unseen ground-truth embeddings never leak into semantic retrieval. `StepContext.episode_provenance` (`EpisodeEpistemicMeta`) separates direct witnessing (`source="perception"`) from secondhand testimony (`source="testimony"`), suppresses `location_id`/`location_bonus` for testimony-only views, and supports configurable `EpisodicScoringPolicy.testimony_without_summary` (`"verbatim" | "stub" | "omit"`).
+  - When a `POVSpec` is supplied in `RetrievalQuery.pov` (`single`/`multi`/`nested`), `EpistemicProjector` resolves POV beliefs (respecting `epistemic_default="open" | "closed"`): unpierced `disguise` aliases (resolved via `target_type="alias"` beliefs) are masked to `persona_name`, `private_state` and unwitnessed/deceived causal provenance (`reason` / `caused_by_episode_id`) are redacted, watermarked/overridden states project onto entities and edges, and `facade` edges hide private `stance` edges while driving outward voice exemplar selection.
+  - **Deceived & Relayed-Testimony Vector Isolation**: For overridden or relayed episodes (`believed_payload={"summary": "..."}` with `is_deceptive=False` for truthful partial recaps or `is_deceptive=True` for deceptive cover stories, or `metadata={"relayed_summary": "..."}`), `believed_embedding` is computed at write time and substituted by `EpistemicProjector.project_episodes()` into a `ProjectedEpisode` before any ranker sees the candidate, so unseen ground-truth summaries, locations, and embeddings never leak — even into custom `EpisodeRanker` plugins. `StepContext.episode_provenance` (`EpisodeEpistemicMeta`) separates direct witnessing (`source="perception"`) from secondhand testimony (`source="testimony"`), suppresses `location_id`/`location_bonus` for testimony-only views, and supports configurable `EpisodicScoringPolicy.testimony_without_summary` (`"verbatim" | "stub" | "omit"`).
   - **Epistemic Diff & Pluggable Observability**: `epistemic_diff()` compares subjective (`[A]` vs. `[A, B]`, anti-metagaming) or omniscient (`[A]` vs. `[B]`) belief states to surface `BeliefGap` reports, while pluggable `ObservabilityPolicy` write middleware (`ExplicitWitnessPolicy` default, or `CoLocationObservabilityPolicy` for spatial simulations) derives `EpistemicUpdate` rows from `StepDelta` mutations without embedding domain physics in SQLite storage.
-- **Hybrid 4-Signal Scorer & Compaction**: `DefaultEpisodeRanker` (configured via `EpisodicScoringPolicy`) ranks candidate episodes using POV visibility, causal provenance pinning, entity/location cue overlap, semantic cosine similarity, and salience-modulated recency decay. `retrieve_context()` bounds candidate loading in SQL via `CausalStore.get_lineage_episodes(..., limit=...)` (combining POV filtering, pinned provenance, `participants`/`witnesses`/`location_id` cue matching, and `episodes_fts` FTS5 summary matching) and checks provenance visibility via `get_known_episode_ids()`. Older low-salience episodes can be compacted manually via `consolidate_episodes()` or automatically via `consolidate_episodes_auto()` / `consolidate_chapter()` using pluggable `EpisodeConsolidator` implementations (`LLMEpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator`) with provenance, deceived-POV, participant-cap, chronological-anchoring, and child-branch safety guards (`consolidated_from`).
+- **Hybrid 4-Signal Scorer & Compaction**: `DefaultEpisodeRanker` (configured via `EpisodicScoringPolicy`) scores pre-projected `ProjectedEpisode` candidates using causal provenance pinning, entity/location cue overlap, semantic cosine similarity over the already-redacted summary/embedding, and salience-modulated recency decay anchored at the witnessed/reported step. `EpistemicProjector` is the single owner of all `BeliefRow` reads and POV episode classification (visibility, summary/embedding substitution, common-knowledge detection, and provenance); both `project_episodes()` and `compute_episode_gaps()` share one classifier. `retrieve_context()` bounds candidate loading in SQL via `SQLiteStore.episodes.get_lineage_candidates(timeline_id, cutoff_step, EpisodeQuery(limit=...))` (combining POV filtering, pinned provenance, `participants`/`witnesses`/`location_id` cue matching, and `episodes_fts` FTS5 summary matching). Older low-salience episodes can be compacted manually via `timeline.episodes.consolidate()` or automatically via `timeline.episodes.consolidate_auto()` / `consolidate_chapter()` using pluggable `EpisodeConsolidator` implementations (`LLMEpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator`) with provenance, deceived-POV, participant-cap, chronological-anchoring, and child-branch safety guards (`consolidated_from`).
 
 ---
 
@@ -306,17 +306,90 @@ WHERE rn = 1 AND is_tombstone = 0;
 
 | Module | Responsibility |
 | :--- | :--- |
-| `models.py` | Pydantic v2 schemas for Tiers 1–6, `EpistemicUpdate`, `ResolvedBelief`, `BeliefGap`, `EpistemicDiffReport`, `StepDelta`, `StepContext`, and `ResolvedMention` |
-| `observability.py` | Write-side `ObservabilityPolicy` protocol, `ExplicitWitnessPolicy` (default), and `CoLocationObservabilityPolicy` (spatial/embodied sims) |
-| `store/` | `MemoryStore` protocol & SQLite `CausalStore` (`schema`, `graph`, `epistemics`, `episodes`, `timelines`, `checkpoints`, `migrations`) |
+| `models/` | Focused Pydantic v2 schema modules using the Input / Record / Projected split: `EntityInput` / `EntityRecord` / `ProjectedEntity`, `AliasInput` / `AliasRecord`, `EpisodeInput` / `EpisodeRecord` / `ProjectedEpisode`, plus internal `EntityPatch` / `EdgePatch` / `GraphPatch` and `StepDelta.to_graph_patch()`. Ground-truth records never carry POV mask metadata. Re-exports the public model surface from `models/__init__.py`. |
+| `policy.py` | Pure, JSON-serializable `WorldPolicy` tree (`GraphPolicy`, `VoicePolicy`, `EpisodicPolicy`, `TextPolicy`, `FuzzyEntityGuardConfig`), `TierProfile`, and `WorldPolicy.full()/state_only()/lexicon_only()` factories. Prompt/schema configuration lives in Layer 3 `workflows/extraction.py`. |
+| `observability.py` | Write-side `ObservabilityPolicy` protocol with `requires_active_state`, `ExplicitWitnessPolicy` (default, no active-state read), and `CoLocationObservabilityPolicy` (spatial/embodied sims) |
+| `store/` | `StorageBackend` protocol with typed repositories (`graph`, `epistemics`, `episodes`, `timelines`, `checkpoints`, `metadata`) and an optional `reindex` capability; SQLite implementation composed from `store/sqlite/` repositories. `GraphRepo` accepts only `apply_patch(GraphPatch)` (tombstones included), `EpisodeRepo` consumes the unified `EpisodeQuery`, and POV filters use the normalized `ObserverFilter`. `WatermarkedRevisionRow.rev_state` exposes decoded state (never raw `_provenance` JSON); the storage layer never imports `StepDelta`, `World`, or `Timeline`. |
 | `embedders.py` | `Embedder` protocol, `OfflineNgramEmbedder` (CJK + signed hashing), `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder` |
-| `voice/` | `IngestionGate`, `VoiceBank`, and `VoiceQualityScorer` (`gate`, `bank`, `scoring`) |
-| `episodic.py` | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, and `EpisodeConsolidator` implementations |
+| `voice/` | `IngestionGate`, `VoiceBank`, dyadic `resolve_speaker_voice_targets` (`targets.py`), and `VoiceQualityScorer` (`gate`, `bank`, `scoring`) |
+| `episodic.py` | `EpisodeRanker` protocol over `ProjectedEpisode`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, and `EpisodeConsolidator` implementations |
 | `resolver.py` | `MentionResolver` & `DefaultLexicalResolver` (word-boundary, fuzzy inflection, alias span matching) |
-| `extractors/` | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor`, and usage tracking |
-| `hooks.py` | `EngineHooks` & `BaseEngineHooks` lifecycle callbacks (commit, rollback, branch, gate rejection) |
-| `presets/` | `TierProfile`, `SchemaPolicy`, `InteractiveFictionPreset`, `TranslationPreset`, and `SimulationPreset` |
+| `extractors/` | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor` (thread-isolated per-miss usage capture), and usage tracking (`UsageCollector`, `TokenUsage`, `record_usage`) |
+| `hooks.py` | `EngineHooks` & `BaseEngineHooks` lifecycle callbacks (commit, rollback, branch, gate rejection, entity merge, episode consolidation) |
+| `presets/` | Layer 3 `PromptAdapter` implementations (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`) plus pure `WorldPolicy` factories in `configs.py`. Adapters own no `WorldPolicy`; call `adapter.render(ctx)` for prompt rendering and `adapter.extraction_schema(config)` for schema pruning. |
 | `bible/` | Sequential LLM Series Bible bootstrapping (`builder`), lossless CSV/JSON/Markdown export, and idempotent diff/upsert sync (`export`, `parsers`, `sync`, `models`) |
 | `audit/` | Pluggable deterministic QA & continuity audit engine (`models`, `runner`, `rules_continuity`, `rules_translation`, `text_utils`) |
-| `engine/` | `CanonArcEngine`, `StepTransaction`, `TimelineSession`, retrieval, epistemics, seeding, mutations, embeddings, harvesting, normalization, consolidation, merging, resume, traces |
+| `engine/` | Immutable `World` composition root (`WorldPlugins`, `with_policy`, `with_plugins`), internal `EngineContext` bundle, `Timeline` handles with no `World` reference, `StepTransaction` (retrieval + staging + atomic commit only), snapshot API, and the two-phase `WritePipeline` (`prepare` outside the DB transaction, `persist` inside it) plus embeddings, seeding, merging, consolidation, resume, and services under `engine/services/`. |
+| `epistemics/` | Cohesive Layer 2 POV/epistemic subsystem: `pov.py` (`POVSpec`, `ResolvedPOV`), `resolver.py` (`resolve_pov`, `epistemic_diff`, `query_awareness` + watermark fallback), and `projector.py` (`EpistemicProjector` and all POV mention/graph/episode projection). `EpistemicService` lives in `engine/services/epistemics.py`. |
+| `workflows/` | Layer 3 toolkits: `StepRunner`/`StepTrace`, extraction prompting/schema/normalization (`extraction.py`), usage/cost traces (`traces.py`), LLM episode consolidation (`consolidation.py`), LLM voice scoring (`voice.py`), and LLM inflection generation (`inflection.py`). |
 | `cli.py` | `canonarc` CLI inspector (`tree`, `inspect`, `epistemic-diff`, `diff`, `history`, `export`, `import`, `audit`, `duplicates`, `merge`) |
+
+---
+
+## 5. Unified Write Pipeline & Narrow Storage Boundaries
+
+All Tier 1–6 writes flow through `engine.pipeline.WritePipeline` using a single
+immutable `StepCommitBatch`. The pipeline is explicitly two-phase so network I/O
+never runs under the storage write lock:
+
+```text
+StepDelta / episodes / exemplars / epistemics
+                    │
+                    ▼
+        StepCommitBatch(delta=..., exemplars=...)
+                    │
+                    ▼
+  WritePipeline.prepare(timeline_id, step, batch)   # OUTSIDE any transaction
+    1. hooks.on_before_commit(...)
+    2. tier gating + flashback filtering
+    3. prepare episodes -> batch-embed summaries
+    4. if observability.requires_active_state:
+         graph.get_active_state -> derive_epistemics once
+         -> batch-embed episode override summaries
+    5. voice gate + batch embedding (if exemplars)
+    6. project GraphPatch
+    -> PreparedWriteBatch
+
+                    │
+                    ▼
+  with store.transaction():                          # ONE atomic transaction
+  WritePipeline.persist(prepared)
+        episodes.insert(...)
+        epistemics.record_updates(..., embeddings=...)
+        graph.apply_patch(..., graph_patch) iff not graph_patch.is_empty
+        voice.insert(...) iff exemplars
+        checkpoints.record(...) iff batch.record_checkpoint
+                    │
+                    ▼
+  WritePipeline.emit_after_commit(...)               # after clean commit
+```
+
+Consequences:
+
+- `Timeline.commit_step()` merges `episodes` into `delta.episodes` **before** entering
+  the pipeline, so a step can never apply its delta twice.
+- `Timeline.episodes.index(step, episodes)` and `Timeline.epistemics.record(step, updates)`
+  both construct a `StepCommitBatch` and delegate to `WritePipeline`, guaranteeing
+  identical tier gating, override embedding, observability, and hook behavior.
+- `EngineContext` is the internal composition root passed to timeline-bound engine
+  services; it is no longer exported or reachable via `Timeline.runtime`. Layer 3
+  code uses `Timeline.policy`, `Timeline.text_processor`, `Timeline.snapshot(...)`,
+  and the `Timeline` services.
+- Storage boundaries expose typed values (`GraphPatch`, `EpisodeQuery`,
+  `ObserverFilter`) rather than engine-level write payloads.
+
+```text
+EngineContext ──► StorageBackend
+   │                    ├─ GraphRepo.apply_patch(GraphPatch)
+   │                    ├─ EpisodeRepo.get_lineage_candidates(tl, cutoff, EpisodeQuery)
+   │                    ├─ EpistemicRepo.record_updates(...)
+   │                    └─ EpisodeRepo.insert(...)
+   └─ pipeline / retrieval / epistemics.projector / epistemics.service
+```
+
+`CachedDeltaExtractor` captures each cache miss inside a locally-scoped
+`UsageCollector`; the collector is a `ContextVar`-backed, thread/task-isolated sink,
+so concurrent misses on a shared extractor cannot observe one another's token
+counts. Custom extractors that do not emit `record_usage` events fall back to
+exactly one billed call measured by wall-clock latency — no shared `total_usage`
+snapshot/diffing remains anywhere in the package.

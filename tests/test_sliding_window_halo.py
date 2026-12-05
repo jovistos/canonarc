@@ -1,30 +1,26 @@
 from __future__ import annotations
 
-from canonarc import (
-    AliasRecord,
-    CallableExtractor,
-    CanonArcEngine,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    StepDelta,
-)
+from canonarc import AliasRecord, EntityRecord, POVSpec, StepDelta, Timeline, World
+from canonarc.engine import RetrievalQuery
+from canonarc.extractors import CallableExtractor
+from canonarc.models import EdgeDelta, EntityDelta
+from compat import apply_delta, extract_and_commit
 
 
-def _seed_council_cast(engine: CanonArcEngine) -> None:
-    engine.register_entity(
+def _seed_council_cast(tl: Timeline) -> None:
+    tl.entities.register(
         EntityRecord(entity_id="char_elena", canonical_name="Elena", state={"mood": "calm"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_julian", canonical_name="Julian", state={"mood": "nervous"}),
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(entity_id="char_marcus", canonical_name="Marcus", state={"mood": "watchful"}),
         step=0,
     )
-    engine.commit_step(
+    tl.commit_step(
         step=0,
         delta=StepDelta(
             edges=[
@@ -41,25 +37,30 @@ def _seed_council_cast(engine: CanonArcEngine) -> None:
 
 def test_retrieve_context_prev_text_fallback_resolves_pronouns_and_edges() -> None:
     """prev_text resolves active characters & edges when target chunk has < 2 character mentions."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_council_cast(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_council_cast(tl)
 
         # Without prev_text: pronoun-only chunk resolves nothing
-        ctx_no_halo = engine.retrieve_context(
+        ctx_no_halo = tl.retrieve_context(
             step=5,
-            text="Still furious, she slammed her palm against the oak table and demanded that he empty his pockets.",
-            fallback_on_empty_mentions="none",
+            query=RetrievalQuery(
+                text="Still furious, she slammed her palm against the oak table and demanded that he empty his pockets.",
+                fallback_on_empty_mentions="none",
+            ),
         )
         assert ctx_no_halo.resolved_mentions == []
         assert ctx_no_halo.entities == []
         assert ctx_no_halo.active_edges == []
 
         # With prev_text: fallback resolves Elena & Julian and keeps their active edge
-        ctx_with_halo = engine.retrieve_context(
+        ctx_with_halo = tl.retrieve_context(
             step=5,
-            text="Still furious, she slammed her palm against the oak table and demanded that he empty his pockets.",
-            prev_text="Elena confronted Julian over the missing treasury ledger.",
-            fallback_on_empty_mentions="none",
+            query=RetrievalQuery(
+                text="Still furious, she slammed her palm against the oak table and demanded that he empty his pockets.",
+                prev_text="Elena confronted Julian over the missing treasury ledger.",
+                fallback_on_empty_mentions="none",
+            ),
         )
         ent_ids = {e.entity_id for e in ctx_with_halo.entities}
         assert ent_ids == {"char_elena", "char_julian"}
@@ -68,20 +69,23 @@ def test_retrieve_context_prev_text_fallback_resolves_pronouns_and_edges() -> No
         assert ctx_with_halo.active_edges[0].target_id == "char_julian"
 
         # When target chunk ALREADY has >= 2 characters, prev_text does not pull in extra characters
-        ctx_two_present = engine.retrieve_context(
+        ctx_two_present = tl.retrieve_context(
             step=5,
-            text="Elena faced Julian across the oak table.",
-            prev_text="Marcus paced near the terrace doors.",
-            fallback_on_empty_mentions="none",
+            query=RetrievalQuery(
+                text="Elena faced Julian across the oak table.",
+                prev_text="Marcus paced near the terrace doors.",
+                fallback_on_empty_mentions="none",
+            ),
         )
         assert {e.entity_id for e in ctx_two_present.entities} == {"char_elena", "char_julian"}
 
 
 def test_retrieve_context_prev_text_respects_epistemic_disguise() -> None:
     """Fallback mentions from prev_text still obey POV disguise masking."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_council_cast(engine)
-        engine.register_entity(
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_council_cast(tl)
+        tl.entities.register(
             EntityRecord(entity_id="char_lyra", canonical_name="Lyra", state={"mood": "watchful"}),
             aliases=[
                 AliasRecord(
@@ -94,11 +98,13 @@ def test_retrieve_context_prev_text_respects_epistemic_disguise() -> None:
             step=0,
         )
 
-        ctx_marcus = engine.retrieve_context(
+        ctx_marcus = tl.retrieve_context(
             step=2,
-            text="She lowered her voice and waited for an answer.",
-            prev_text="The hooded courier bowed low before Marcus.",
-            pov_entity_ids=["char_marcus"],
+            query=RetrievalQuery(
+                text="She lowered her voice and waited for an answer.",
+                prev_text="The hooded courier bowed low before Marcus.",
+                pov=POVSpec.single("char_marcus"),
+            ),
         )
         seen_ids = {e.entity_id for e in ctx_marcus.entities}
         assert "masked:char_lyra" in seen_ids
@@ -107,8 +113,9 @@ def test_retrieve_context_prev_text_respects_epistemic_disguise() -> None:
 
 def test_extract_dialogue_candidates_split_attribution_and_no_halo_leak() -> None:
     """prev_text / next_text attribute boundary-split quotes without extracting quotes from the halo."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_council_cast(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_council_cast(tl)
 
         # 1. Trailing quote in chunk k, speaker tag at start of chunk k+1 (next_text)
         chunk_k = '"Drop the obsidian signet right there on the oak table before I call the royal guard!"'
@@ -116,11 +123,11 @@ def test_extract_dialogue_candidates_split_attribution_and_no_halo_leak() -> Non
             'Marcus barked from the doorway, drawing his sword. '
             'Julian replied, "Please, General, this is all a terrible misunderstanding among cousins!"'
         )
-        cands_no_next = engine.extract_dialogue_candidates(chunk_k, step=1)
+        cands_no_next = tl.voice.extract_candidates(chunk_k, step=1)
         assert len(cands_no_next) == 1
         assert cands_no_next[0].speaker_id is None
 
-        cands_with_next = engine.extract_dialogue_candidates(
+        cands_with_next = tl.voice.extract_candidates(
             chunk_k,
             step=1,
             next_text=chunk_k_plus_1,
@@ -137,7 +144,7 @@ def test_extract_dialogue_candidates_split_attribution_and_no_halo_leak() -> Non
             "Elena leaned across the table toward Julian."
         )
         curr_chunk = '"You will hand over the forged treasury ledger before the bells ring at midnight."'
-        cands_with_prev = engine.extract_dialogue_candidates(
+        cands_with_prev = tl.voice.extract_candidates(
             curr_chunk,
             step=2,
             prev_text=prev_chunk,
@@ -151,8 +158,9 @@ def test_extract_dialogue_candidates_split_attribution_and_no_halo_leak() -> Non
 
 def test_build_extraction_prompt_and_step_transaction_fence_read_only_halo() -> None:
     """build_extraction_prompt and StepTransaction fence prev_text/next_text as read-only."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_council_cast(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_council_cast(tl)
 
         captured_prompts: list[str] = []
 
@@ -167,14 +175,14 @@ def test_build_extraction_prompt_and_step_transaction_fence_read_only_halo() -> 
         scene_text = '"Drop the obsidian signet right now!"'
         next_text = "Marcus barked from the doorway, drawing his sword."
 
-        with engine.step_transaction(
+        with tl.step(
             step=1,
-            text=scene_text,
-            prev_text=prev_text,
-            next_text=next_text,
+            query=RetrievalQuery(text=scene_text, prev_text=prev_text),
         ) as tx:
             assert {e.entity_id for e in tx.context.entities} == {"char_elena", "char_julian"}
-            tx.extract_and_commit(scene_text, extractor=extractor)
+            extract_and_commit(
+                tl, tx, scene_text, extractor=extractor, next_text=next_text
+            )
 
         assert len(captured_prompts) == 1
         prompt = captured_prompts[0]
@@ -188,11 +196,12 @@ def test_build_extraction_prompt_and_step_transaction_fence_read_only_halo() -> 
 
 def test_store_apply_delta_idempotent_state_guard_preserves_trajectory() -> None:
     """store.apply_delta skips no-op entity/edge revisions while still applying alias updates."""
-    with CanonArcEngine(":memory:") as engine:
-        _seed_council_cast(engine)
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        _seed_council_cast(tl)
 
         # Step 4: Elena calm -> furious; stance Vi/suspicious -> ti/furious
-        engine.apply_delta(
+        apply_delta(tl, 
             step=4,
             delta=StepDelta(
                 entities=[EntityDelta(entity_id="char_elena", state={"mood": "furious"})],
@@ -208,7 +217,7 @@ def test_store_apply_delta_idempotent_state_guard_preserves_trajectory() -> None
         )
 
         # Step 5: Re-emitting identical mood="furious" (plus adding an alias) & identical edge state
-        engine.apply_delta(
+        apply_delta(tl, 
             step=5,
             delta=StepDelta(
                 entities=[
@@ -229,18 +238,18 @@ def test_store_apply_delta_idempotent_state_guard_preserves_trajectory() -> None
             ),
         )
 
-        elena = engine.store.get_active_entity("char_elena", timeline_id="main", cutoff_step=5)
+        elena = world.store.graph.get_entity("main", "char_elena", cutoff_step=5)
         assert elena is not None
         assert elena.state == {"mood": "furious"}
         assert elena.prior_state == {"mood": "calm"}
         assert elena.prior_step == 0
         assert elena.revision_count == 2  # step 0 and step 4 only
 
-        aliases = engine.store.get_all_active_aliases("main", 5)
+        aliases = world.store.graph.get_all_aliases("main", 5)
         assert any(a.alias == "the angry chancellor" and a.entity_id == "char_elena" for a in aliases)
 
-        edge = engine.store.get_active_edge(
-            "char_elena", "char_julian", relation_type="stance", timeline_id="main", cutoff_step=5
+        edge = world.store.graph.get_edge(
+            "main", "char_elena", "char_julian", relation_type="stance", cutoff_step=5
         )
         assert edge is not None
         assert edge.state == {"register": "ti", "tone": "furious", "trust": -0.95}

@@ -1,23 +1,16 @@
-from canonarc import (
-    AliasRecord,
-    CanonArcEngine,
-    CausalStore,
-    EdgeDelta,
-    EntityDelta,
-    EntityRecord,
-    EpisodeRecord,
-    InteractiveFictionPreset,
-    StepDelta,
-    TranslationPreset,
-    VoiceExemplar,
-)
+from canonarc import AliasRecord, EntityRecord, EpisodeRecord, POVSpec, StepDelta, VoiceExemplar, World
+from canonarc.engine import RetrievalQuery
+from canonarc.keys import alias_subject_key
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.presets import InteractiveFictionAdapter, TranslationAdapter, interactive_fiction_config
 
 
 def test_disguise_alias_scoped_resolution():
     """Tests that a scoped disguise alias masks the entity for fooled observers
     while resolving to the true identity for observers who see through it."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(
             entity_id="char_odysseus",
             canonical_name="Odysseus",
@@ -26,11 +19,11 @@ def test_disguise_alias_scoped_resolution():
         ),
         step=0,
     )
-    engine.register_entity(EntityRecord(entity_id="char_suitor", canonical_name="Antinous"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_eurycleia", canonical_name="Eurycleia"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_suitor", canonical_name="Antinous"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_eurycleia", canonical_name="Eurycleia"), step=0)
 
     # Step 10: Odysseus adopts beggar disguise; only Odysseus & Eurycleia know
-    engine.commit_step(
+    tl.commit_step(
         step=10,
         delta=StepDelta(
             entities=[
@@ -58,19 +51,21 @@ def test_disguise_alias_scoped_resolution():
     )
 
     # Only Odysseus and Eurycleia pierce the disguise (alias-scoped common knowledge)
-    engine.record_common_knowledge(
+    tl.epistemics.record_common_knowledge(
         step=10,
         group_members=["char_odysseus", "char_eurycleia"],
         target_type="alias",
-        target_key=CausalStore.alias_subject_key("char_odysseus", "the old beggar"),
+        target_key=alias_subject_key("char_odysseus", "the old beggar"),
     )
 
     # Antinous (fooled) sees only the masked persona, NOT Odysseus's identity or edges
-    ctx_suitor = engine.retrieve_context(
+    ctx_suitor = tl.retrieve_context(
         step=20,
-        text="Antinous mocked the old beggar by the hearth.",
-        mentions=["Antinous", "the old beggar"],
-        pov_entity_ids=["char_suitor"],
+        query=RetrievalQuery(
+            text="Antinous mocked the old beggar by the hearth.",
+            mentions=("Antinous", "the old beggar"),
+            pov=POVSpec.single("char_suitor"),
+        ),
     )
     suitor_entity_ids = {e.entity_id for e in ctx_suitor.entities}
     assert "char_odysseus" not in suitor_entity_ids
@@ -81,11 +76,13 @@ def test_disguise_alias_scoped_resolution():
     assert len(ctx_suitor.active_edges) == 0
 
     # Eurycleia (sees through disguise) resolves to Odysseus and sees pierced annotation
-    ctx_eurycleia = engine.retrieve_context(
+    ctx_eurycleia = tl.retrieve_context(
         step=20,
-        text="Eurycleia washed the feet of the old beggar.",
-        mentions=["Eurycleia", "the old beggar"],
-        pov_entity_ids=["char_eurycleia"],
+        query=RetrievalQuery(
+            text="Eurycleia washed the feet of the old beggar.",
+            mentions=("Eurycleia", "the old beggar"),
+            pov=POVSpec.single("char_eurycleia"),
+        ),
     )
     eury_ids = {e.entity_id for e in ctx_eurycleia.entities}
     assert "char_odysseus" in eury_ids
@@ -98,11 +95,12 @@ def test_disguise_alias_scoped_resolution():
 def test_private_state_and_provenance_redaction():
     """Tests that private_state and unwitnessed causal provenance (reason / caused_by_episode_id)
     are redacted when querying from an ignorant character's POV."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_lancelot", canonical_name="Lancelot"), step=0)
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_lancelot", canonical_name="Lancelot"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=42,
         delta=StepDelta(
             episodes=[
@@ -127,11 +125,13 @@ def test_private_state_and_provenance_redaction():
     )
 
     # Lancelot's POV: sees observable mood='tense', but private_state and secret reason are redacted
-    ctx_lancelot = engine.retrieve_context(
+    ctx_lancelot = tl.retrieve_context(
         step=50,
-        text="Lancelot observed Arthur across the table.",
-        mentions=["Lancelot", "Arthur"],
-        pov_entity_ids=["char_lancelot"],
+        query=RetrievalQuery(
+            text="Lancelot observed Arthur across the table.",
+            mentions=("Lancelot", "Arthur"),
+            pov=POVSpec.single("char_lancelot"),
+        ),
     )
     arthur_for_lancelot = next(e for e in ctx_lancelot.entities if e.entity_id == "char_arthur")
     assert arthur_for_lancelot.state == {"mood": "tense"}
@@ -141,11 +141,13 @@ def test_private_state_and_provenance_redaction():
     assert len(ctx_lancelot.episodes) == 0
 
     # Arthur's POV: retains his own private_state, reason, and causal episode
-    ctx_arthur = engine.retrieve_context(
+    ctx_arthur = tl.retrieve_context(
         step=50,
-        text="Arthur watched Lancelot lift the chalice.",
-        mentions=["Arthur", "Lancelot"],
-        pov_entity_ids=["char_arthur"],
+        query=RetrievalQuery(
+            text="Arthur watched Lancelot lift the chalice.",
+            mentions=("Arthur", "Lancelot"),
+            pov=POVSpec.single("char_arthur"),
+        ),
     )
     arthur_for_arthur = next(e for e in ctx_arthur.entities if e.entity_id == "char_arthur")
     assert arthur_for_arthur.private_state == {"secret_action": "poisoned_chalice", "guilt": "high"}
@@ -156,15 +158,16 @@ def test_private_state_and_provenance_redaction():
 
 def test_deception_and_believed_summary():
     """Tests that a deceived epistemic belief gives the observer a false summary while preserving ground truth for others."""
-    engine = CanonArcEngine(":memory:")
+    world = World(":memory:")
+    tl = world.timeline("main")
     for eid, name in [
         ("char_mordred", "Mordred"),
         ("char_gawain", "Gawain"),
         ("char_guinevere", "Guinevere"),
     ]:
-        engine.register_entity(EntityRecord(entity_id=eid, canonical_name=name), step=0)
+        tl.entities.register(EntityRecord(entity_id=eid, canonical_name=name), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=30,
         delta=StepDelta(
             episodes=[
@@ -180,7 +183,7 @@ def test_deception_and_believed_summary():
     )
 
     # Step 35: Mordred deceives Guinevere into believing Gawain stole it
-    engine.record_belief(
+    tl.epistemics.record_belief(
         step=35,
         observer_chain=["char_guinevere"],
         target_type="episode",
@@ -191,23 +194,27 @@ def test_deception_and_believed_summary():
     )
 
     # Guinevere's POV recalls the false believed_summary
-    ctx_guin = engine.retrieve_context(
+    ctx_guin = tl.retrieve_context(
         step=40,
-        text="Guinevere confronted the knights about the crown.",
-        mentions=["Guinevere"],
-        pov_entity_ids=["char_guinevere"],
+        query=RetrievalQuery(
+            text="Guinevere confronted the knights about the crown.",
+            mentions=("Guinevere",),
+            pov=POVSpec.single("char_guinevere"),
+        ),
     )
     assert len(ctx_guin.episodes) == 1
     assert ctx_guin.episodes[0].summary == "Gawain stole the royal crown from the vault."
-    assert ctx_guin.episode_provenance["ep_crown_theft"].is_deceived is True
-    assert ctx_guin.episode_provenance["ep_crown_theft"].source == "testimony"
+    assert ctx_guin.view.episode_provenance["ep_crown_theft"].is_deceived is True
+    assert ctx_guin.view.episode_provenance["ep_crown_theft"].source == "testimony"
 
     # Mordred's POV recalls the true summary
-    ctx_mordred = engine.retrieve_context(
+    ctx_mordred = tl.retrieve_context(
         step=40,
-        text="Mordred smiled in the shadows.",
-        mentions=["Mordred"],
-        pov_entity_ids=["char_mordred"],
+        query=RetrievalQuery(
+            text="Mordred smiled in the shadows.",
+            mentions=("Mordred",),
+            pov=POVSpec.single("char_mordred"),
+        ),
     )
     assert len(ctx_mordred.episodes) == 1
     assert ctx_mordred.episodes[0].summary == "Mordred stole the royal crown from the vault."
@@ -216,23 +223,24 @@ def test_deception_and_believed_summary():
 def test_stale_epistemic_belief_override():
     """Tests that a watermarked stale belief overrides ground-truth entity state for a character
     who has not yet learned of a distant change (e.g. a battlefield death)."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(
+    world = World(":memory:")
+    tl = world.timeline("main")
+    tl.entities.register(
         EntityRecord(entity_id="char_arthur", canonical_name="Arthur", state={"status": "alive"}),
         step=0,
     )
-    engine.register_entity(EntityRecord(entity_id="char_guinevere", canonical_name="Guinevere"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_guinevere", canonical_name="Guinevere"), step=0)
 
     # Step 90: Guinevere believes Arthur is alive on campaign
     # Step 100: Arthur dies in battle (ground truth)
-    engine.record_belief(
+    tl.epistemics.record_belief(
         step=90,
         observer_chain=["char_guinevere"],
         target_type="entity",
         target_key="char_arthur",
         as_of_step=90,
     )
-    engine.commit_step(
+    tl.commit_step(
         step=100,
         delta=StepDelta(
             entities=[EntityDelta(entity_id="char_arthur", state={"status": "dead"})]
@@ -240,20 +248,24 @@ def test_stale_epistemic_belief_override():
     )
 
     # Step 105: Guinevere's POV still projects Arthur as status='alive'
-    ctx_guin = engine.retrieve_context(
+    ctx_guin = tl.retrieve_context(
         step=105,
-        text="Guinevere waited for Arthur's return.",
-        mentions=["Guinevere", "Arthur"],
-        pov_entity_ids=["char_guinevere"],
+        query=RetrievalQuery(
+            text="Guinevere waited for Arthur's return.",
+            mentions=("Guinevere", "Arthur"),
+            pov=POVSpec.single("char_guinevere"),
+        ),
     )
     arthur_for_guin = next(e for e in ctx_guin.entities if e.entity_id == "char_arthur")
     assert arthur_for_guin.state["status"] == "alive"
 
     # Omniscient POV sees ground truth status='dead'
-    ctx_omni = engine.retrieve_context(
+    ctx_omni = tl.retrieve_context(
         step=105,
-        text="Arthur lay on the battlefield.",
-        mentions=["Arthur"],
+        query=RetrievalQuery(
+            text="Arthur lay on the battlefield.",
+            mentions=("Arthur",),
+        ),
     )
     arthur_omni = next(e for e in ctx_omni.entities if e.entity_id == "char_arthur")
     assert arthur_omni.state["status"] == "dead"
@@ -262,12 +274,13 @@ def test_stale_epistemic_belief_override():
 def test_facade_vs_private_stance_voice_selection_and_irony_prompt():
     """Tests that facade edges drive outward voice exemplar selection and hide private
     stance edges from non-POV observers, while omniscient presets render dramatic irony tags."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_mordred", canonical_name="Mordred"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    engine.register_entity(EntityRecord(entity_id="char_percival", canonical_name="Percival"), step=0)
+    world = World(":memory:", policy=interactive_fiction_config())
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_mordred", canonical_name="Mordred"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.entities.register(EntityRecord(entity_id="char_percival", canonical_name="Percival"), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=10,
         delta=StepDelta(
             edges=[
@@ -315,12 +328,14 @@ def test_facade_vs_private_stance_voice_selection_and_irony_prompt():
     )
 
     # Voice selection for Mordred speaking to Arthur prioritizes facade ('devoted') over private stance ('hostile')
-    ctx_arthur = engine.retrieve_context(
+    ctx_arthur = tl.retrieve_context(
         step=20,
-        text="Mordred bowed before Arthur.",
-        mentions=["Mordred", "Arthur"],
-        pov_entity_ids=["char_arthur"],
-        top_k_voice=1,
+        query=RetrievalQuery(
+            text="Mordred bowed before Arthur.",
+            mentions=("Mordred", "Arthur"),
+            pov=POVSpec.single("char_arthur"),
+            top_k_voice=1,
+        ),
     )
     assert len(ctx_arthur.voice_exemplars) == 1
     assert "Your Majesty's wisdom" in ctx_arthur.voice_exemplars[0].text
@@ -328,30 +343,33 @@ def test_facade_vs_private_stance_voice_selection_and_irony_prompt():
     assert all(e.relation_type == "facade" for e in ctx_arthur.active_edges)
 
     # Omniscient scene with Mordred & Percival shows dramatic irony ignorant tag only when opted in
-    ctx_omni = engine.retrieve_context(
+    ctx_omni = tl.retrieve_context(
         step=20,
-        text="Mordred greeted Percival in the hall.",
-        mentions=["Mordred", "Percival"],
+        query=RetrievalQuery(
+            text="Mordred greeted Percival in the hall.",
+            mentions=("Mordred", "Percival"),
+        ),
     )
     assert "char_arthur" not in {e.entity_id for e in ctx_omni.entities}
     assert "char_arthur" in {e.entity_id for e in ctx_omni.related_entities}
-    prompt_default = engine.format_context(ctx_omni)
+    prompt_default = InteractiveFictionAdapter().render(ctx_omni)
     assert "ignorant:" not in prompt_default
-    prompt_with_ignorant = InteractiveFictionPreset(show_ignorant=True).format_prompt_context(ctx_omni)
+    prompt_with_ignorant = InteractiveFictionAdapter(show_ignorant=True).render(ctx_omni)
     assert "ignorant: char_percival" in prompt_with_ignorant
 
-    # TranslationPreset also preserves epistemic boundaries (human names by default, IDs when enabled)
-    trans_prompt = TranslationPreset(show_ignorant=True).format_prompt_context(ctx_omni)
+    # TranslationAdapter also preserves epistemic boundaries (human names by default, IDs when enabled)
+    trans_prompt = TranslationAdapter(show_ignorant=True).render(ctx_omni)
     assert "ignorant: Percival" in trans_prompt
     assert "char_percival" not in trans_prompt
-    trans_prompt_with_ids = TranslationPreset(show_entity_ids=True, show_ignorant=True).format_prompt_context(ctx_omni)
+    trans_prompt_with_ids = TranslationAdapter(show_entity_ids=True, show_ignorant=True).render(ctx_omni)
     assert "ignorant: char_percival" in trans_prompt_with_ids
 
 
 def test_deceived_provenance_redaction_and_multipov_all_isolation():
     """Tests that deceived observers do not see ground-truth causal reasons or location_id,
     and that pov_mode='all' with mixed deceived + direct POVs leaks neither summary nor reason."""
-    engine = CanonArcEngine(":memory:")
+    world = World(":memory:", policy=interactive_fiction_config())
+    tl = world.timeline("main")
     for eid, name in [
         ("char_clara", "Clara"),
         ("char_mira", "Mira"),
@@ -359,9 +377,9 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
         ("loc_vault", "Royal Vault"),
     ]:
         kind = "location" if eid.startswith("loc_") else "character"
-        engine.register_entity(EntityRecord(entity_id=eid, kind=kind, canonical_name=name), step=0)
+        tl.entities.register(EntityRecord(entity_id=eid, kind=kind, canonical_name=name), step=0)
 
-    engine.commit_step(
+    tl.commit_step(
         step=10,
         delta=StepDelta(
             episodes=[
@@ -385,7 +403,7 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
             ],
         ),
     )
-    engine.record_belief(
+    tl.epistemics.record_belief(
         step=12,
         observer_chain=["char_clara"],
         target_type="episode",
@@ -396,11 +414,13 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
     )
 
     # Single deceived POV: sees believed_summary, location_id cleared, and Mira's ground-truth reason redacted
-    ctx_clara = engine.retrieve_context(
+    ctx_clara = tl.retrieve_context(
         step=15,
-        text="Clara spoke with Mira about the misplaced cipher.",
-        mentions=["Clara", "Mira"],
-        pov_entity_ids=["char_clara"],
+        query=RetrievalQuery(
+            text="Clara spoke with Mira about the misplaced cipher.",
+            mentions=("Clara", "Mira"),
+            pov=POVSpec.single("char_clara"),
+        ),
     )
     mira_clara = next(e for e in ctx_clara.entities if e.entity_id == "char_mira")
     assert mira_clara.reason is None
@@ -410,28 +430,30 @@ def test_deceived_provenance_redaction_and_multipov_all_isolation():
     assert ctx_clara.episodes[0].location_id is None
 
     # Multi-POV 'all' (Clara deceived + Mira direct): neither ground-truth summary nor reason may leak
-    ctx_all = engine.retrieve_context(
+    ctx_all = tl.retrieve_context(
         step=15,
-        text="Clara and Mira spoke in the ballroom.",
-        mentions=["Clara", "Mira"],
-        pov_entity_ids=["char_clara", "char_mira"],
-        pov_mode="all",
+        query=RetrievalQuery(
+            text="Clara and Mira spoke in the ballroom.",
+            mentions=("Clara", "Mira"),
+            pov=POVSpec.multi(["char_clara", "char_mira"], mode="all"),
+        ),
     )
     mira_all = next(e for e in ctx_all.entities if e.entity_id == "char_mira")
     assert mira_all.reason is None
     assert mira_all.caused_by_episode_id is None
     assert ctx_all.episodes == []
-    fmt_all = engine.format_context(ctx_all)
+    fmt_all = InteractiveFictionAdapter().render(ctx_all)
     assert "picked the vault lock" not in fmt_all
     assert "Lord Vance" not in fmt_all
 
 
 def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
     """Tests that masked speakers have masked:<id> on returned VoiceExemplars and
-    InteractiveFictionPreset renders stale entity beliefs as overridden state."""
-    engine = CanonArcEngine(":memory:")
-    engine.register_entity(EntityRecord(entity_id="char_clara", canonical_name="Clara"), step=0)
-    engine.register_entity(
+    InteractiveFictionAdapter renders stale entity beliefs as overridden state."""
+    world = World(":memory:", policy=interactive_fiction_config())
+    tl = world.timeline("main")
+    tl.entities.register(EntityRecord(entity_id="char_clara", canonical_name="Clara"), step=0)
+    tl.entities.register(
         EntityRecord(
             entity_id="char_vance",
             canonical_name="Lord Vance",
@@ -447,7 +469,7 @@ def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
         ],
         step=0,
     )
-    engine.register_entity(
+    tl.entities.register(
         EntityRecord(
             entity_id="char_henrik",
             canonical_name="Archivist Henrik",
@@ -455,14 +477,14 @@ def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
         ),
         step=0,
     )
-    engine.record_belief(
+    tl.epistemics.record_belief(
         step=5,
         observer_chain=["char_clara"],
         target_type="entity",
         target_key="char_henrik",
         believed_payload={"status": "alive"},
     )
-    engine.commit_step(
+    tl.commit_step(
         step=5,
         exemplars=[
             VoiceExemplar(
@@ -476,21 +498,24 @@ def test_masked_speaker_voice_exemplar_speaker_id_and_status_rendering():
         ],
     )
 
-    ctx_clara = engine.retrieve_context(
+    ctx_clara = tl.retrieve_context(
         step=10,
-        text="Clara greeted The Velvet Courier and asked about Archivist Henrik.",
-        pov_entity_ids=["char_clara"],
-        top_k_voice=1,
+        query=RetrievalQuery(
+            text="Clara greeted The Velvet Courier and asked about Archivist Henrik.",
+            pov=POVSpec.single("char_clara"),
+            top_k_voice=1,
+        ),
     )
     assert len(ctx_clara.voice_exemplars) == 1
     assert ctx_clara.voice_exemplars[0].speaker_id == "masked:char_vance"
-    fmt_clara = engine.format_context(ctx_clara)
+    fmt_clara = InteractiveFictionAdapter().render(ctx_clara)
     assert "char_vance" not in fmt_clara.replace("masked:char_vance", "")
     assert "status: alive" in fmt_clara
 
-    ctx_gm = engine.retrieve_context(
+    ctx_gm = tl.retrieve_context(
         step=10,
-        text="Clara greeted The Velvet Courier and asked about Archivist Henrik.",
-        pov_entity_ids=None,
+        query=RetrievalQuery(
+            text="Clara greeted The Velvet Courier and asked about Archivist Henrik.",
+        ),
     )
-    assert "status: incapacitated" in engine.format_context(ctx_gm)
+    assert "status: incapacitated" in InteractiveFictionAdapter().render(ctx_gm)

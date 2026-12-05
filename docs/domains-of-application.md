@@ -2,24 +2,24 @@
 
 `canonarc` is designed for applications where **time moves in discrete causal steps** (turns, scenes, ticks, or chunks), **world state must be rewindable and branchable**, and **who knows what—and how characters speak to each other—matters**.
 
-This guide outlines the primary domains with built-in support, adjacent domains enabled by `SchemaPolicy` and custom presets, and scenarios where a different memory architecture is a better fit.
+This guide outlines the primary domains with built-in support, adjacent domains enabled by `WorldPolicy` and custom prompt adapters, and scenarios where a different memory architecture is a better fit.
 
 ---
 
-## 1. Primary Domains (Built-In Presets)
+## 1. Primary Domains (Built-In Adapters)
 
-These domains are directly supported by built-in [Domain Presets](presets.md) and core engine features.
+These domains are directly supported by built-in [prompt adapters](presets.md) and core engine features.
 
 ### Interactive Fiction, Visual Novels & Narrative RPGs
-- **Preset:** `InteractiveFictionPreset`
+- **Adapter:** `InteractiveFictionAdapter` (+ `interactive_fiction_config()`)
 - **Typical targets:** Ren'Py, Ink, Twine, text adventures, and LLM-driven RPGs.
 - **Why `canonarc` fits:**
   - **Zero-copy branching & `< 1ms` rollback:** `branch()` and `rollback_to()` support save-scumming, alternate story routes, and 60 FPS game loops (see [Causal Time Travel](time-travel.md)).
   - **Portable save slots:** The entire multiverse of timelines, graph revisions, episodic events, and embeddings lives in a single `.sqlite` file, with standalone snapshots via `export_snapshot()`.
-  - **Anti-metagaming:** Per-character POV projection (`pov_entity_ids`) ensures NPCs only act on events they witnessed or were told about.
+  - **Anti-metagaming:** Per-character POV projection (`POVSpec.single(...)` / `POVSpec.nested(...)`) ensures NPCs only act on events they witnessed or were told about.
 
 ### Literary & Video Game Localization / Translation Pipelines
-- **Preset:** `TranslationPreset`
+- **Adapter:** `TranslationAdapter` (+ `translation_config()`)
 - **Typical targets:** Sequential novel translation, JRPG/visual novel localization, and dubbing or subtitle pipelines.
 - **Real-world example:** [blebel-ai-book-translator](https://github.com/jovistos/blebel-ai-book-translator) — book translation app powered by `canonarc`.
 - **Why `canonarc` fits:**
@@ -28,7 +28,7 @@ These domains are directly supported by built-in [Domain Presets](presets.md) an
   - **Anti-drift voice anchoring (Tier 5):** The gated [Voice Bank](voice-bank.md) preserves each character's diction and syntax without compounding translation drift.
 
 ### Multi-Agent Autonomous Simulations & Social Dynamics
-- **Preset:** `SimulationPreset`
+- **Adapter:** `SimulationAdapter` (+ `simulation_config()`)
 - **Typical targets:** Generative agent towns, economic/diplomatic simulations, faction politics, and social-behavior research.
 - **Why `canonarc` fits:**
   - **Per-tick state & directed affinity:** Tracks internal agent states, directed trust/affinity edges, and N-ary shared events (`item_transfer`, `alliance`, `betrayal`).
@@ -36,7 +36,7 @@ These domains are directly supported by built-in [Domain Presets](presets.md) an
   - **Counterfactual experiments:** Fork a simulation at any tick with `branch()` to run "what-if" interventions and compare divergent outcomes with `diff_timelines()`.
 
 ### Creative Writing & Long-Form Narrative Co-Pilots
-- **Preset:** `InteractiveFictionPreset` (or custom `DomainPreset`)
+- **Adapter:** `InteractiveFictionAdapter` or `NarrativeToMAdapter` (or a custom `PromptAdapter`)
 - **Typical targets:** Novel drafting assistants, TV writers' room continuity trackers, and serialized fiction tools.
 - **Why `canonarc` fits:**
   - **Non-linear storytelling:** Supports `story_time`, `chapter_id`, `scene_id`, and flashback-safe ingestion (`StepDelta(is_flashback=True)`).
@@ -46,7 +46,7 @@ These domains are directly supported by built-in [Domain Presets](presets.md) an
 
 ## 2. Adjacent & Emerging Domains
 
-Because the 6-tier model is domain-agnostic and customizable via `SchemaPolicy` and custom `DomainPreset` implementations (see [Domain Presets](presets.md)), it also fits well in:
+Because the 6-tier model is domain-agnostic and customizable via `WorldPolicy` and custom `PromptAdapter` implementations (see [Prompt Adapters & World Policies](presets.md)), it also fits well in:
 
 ### Tabletop RPG (TTRPG) & AI Game Master Assistants
 - Tracks campaign lore, faction intrigue, NPC disguises (alias-piercing epistemic beliefs), hidden agendas (`private_state` and `facade` edges), and strict separation between player knowledge and GM ground truth.
@@ -64,16 +64,16 @@ Because the 6-tier model is domain-agnostic and customizable via `SchemaPolicy` 
 
 ## 3. Domain-to-Capability Matrix
 
-| Domain | Recommended Preset | Key `canonarc` Capabilities Used |
+| Domain | Recommended Adapter / Policy | Key `canonarc` Capabilities Used |
 | :--- | :--- | :--- |
-| Interactive Fiction / Visual Novels / RPGs | `InteractiveFictionPreset` | `branch()`, `rollback_to()`, `export_snapshot()`, `pov_entity_ids`, Tier 5 Voice Bank |
-| Literary & Game Localization | `TranslationPreset` | Tier 1 base grammar/exonyms, Tier 2 asymmetric register, Tier 5 gated Voice Bank |
-| Multi-Agent Simulations | `SimulationPreset` | Per-tick deltas, directed affinity edges, Tier 6 epistemics, `diff_timelines()` |
-| Creative Writing Co-Pilots | `InteractiveFictionPreset` | Flashbacks (`is_flashback`), alias coreference, `prior_state`, `caused_by_episode_id` |
-| TTRPG / AI Game Master | `InteractiveFictionPreset` | Disguise masking (alias beliefs), `private_state`, `facade` edges, POV projection |
-| Mystery & Social Deduction | Custom / `SimulationPreset` | `deceived` epistemics (`believed_payload`), dramatic irony tags, POV isolation |
-| Branching Training Simulators | Custom / `InteractiveFictionPreset` | `rollback_to()`, `branch()`, `diff_timelines()`, CLI `tree`/`inspect` |
-| Counterfactual Agent Search | Custom / `SimulationPreset` | Zero-copy SQLite lineage tree, atomic `step_transaction()` |
+| Interactive Fiction / Visual Novels / RPGs | `InteractiveFictionAdapter` | `branch()`, `rollback_to()`, `export_snapshot()`, `POVSpec`, Tier 5 Voice Bank |
+| Literary & Game Localization | `TranslationAdapter` | Tier 1 base grammar/exonyms, Tier 2 asymmetric register, Tier 5 gated Voice Bank |
+| Multi-Agent Simulations | `SimulationAdapter` | Per-tick deltas, directed affinity edges, Tier 6 epistemics, `diff_timelines()` |
+| Creative Writing Co-Pilots | `InteractiveFictionAdapter` / `NarrativeToMAdapter` | Flashbacks (`is_flashback`), alias coreference, `prior_state`, `caused_by_episode_id` |
+| TTRPG / AI Game Master | `InteractiveFictionAdapter` | Disguise masking (alias beliefs), `private_state`, `facade` edges, POV projection |
+| Mystery & Social Deduction | Custom / `SimulationAdapter` | `deceived` epistemics (`believed_payload`), dramatic irony tags, POV isolation |
+| Branching Training Simulators | Custom / `InteractiveFictionAdapter` | `rollback_to()`, `branch()`, `diff_timelines()`, CLI `tree`/`inspect` |
+| Counterfactual Agent Search | Custom / `SimulationAdapter` | Zero-copy SQLite lineage tree, atomic `Timeline.commit_step()` / `StepRunner` |
 
 ---
 
