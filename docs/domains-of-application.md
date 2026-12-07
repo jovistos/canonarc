@@ -15,7 +15,7 @@ These domains are directly supported by built-in [prompt adapters](presets.md) a
 - **Typical targets:** Ren'Py, Ink, Twine, text adventures, and LLM-driven RPGs.
 - **Why `canonarc` fits:**
   - **Zero-copy branching & `< 1ms` rollback:** `branch()` and `rollback_to()` support save-scumming, alternate story routes, and 60 FPS game loops (see [Causal Time Travel](time-travel.md)).
-  - **Portable save slots:** The entire multiverse of timelines, graph revisions, episodic events, and embeddings lives in a single `.sqlite` file, with standalone snapshots via `export_snapshot()`.
+  - **Portable save slots out of the box:** With the default `SQLiteStore`, the entire multiverse of timelines, graph revisions, episodic events, and embeddings lives in a single `.sqlite` file (with standalone snapshots via `export_snapshot()`), while custom server backends can plug in via `StorageBackend`.
   - **Anti-metagaming:** Per-character POV projection (`POVSpec.single(...)` / `POVSpec.nested(...)`) ensures NPCs only act on events they witnessed or were told about.
 
 ### Literary & Video Game Localization / Translation Pipelines
@@ -73,7 +73,7 @@ Because the 6-tier model is domain-agnostic and customizable via `WorldPolicy` a
 | TTRPG / AI Game Master | `InteractiveFictionAdapter` | Disguise masking (alias beliefs), `private_state`, `facade` edges, POV projection |
 | Mystery & Social Deduction | Custom / `SimulationAdapter` | `deceived` epistemics (`believed_payload`), dramatic irony tags, POV isolation |
 | Branching Training Simulators | Custom / `InteractiveFictionAdapter` | `rollback_to()`, `branch()`, `diff_timelines()`, CLI `tree`/`inspect` |
-| Counterfactual Agent Search | Custom / `SimulationAdapter` | Zero-copy SQLite lineage tree, atomic `Timeline.commit_step()` / `StepRunner` |
+| Counterfactual Agent Search | Custom / `SimulationAdapter` | Zero-copy lineage tree (`SQLiteStore` or custom `StorageBackend`), atomic `Timeline.commit_step()` / `StepRunner` |
 
 ---
 
@@ -83,3 +83,4 @@ Because the 6-tier model is domain-agnostic and customizable via `WorldPolicy` a
 
 - **Continuous wall-clock enterprise chatbots or CRM logs:** Systems built around continuous real-world timestamps (`t_valid` / `t_invalid`) and linear conversation logs (such as Graphiti or Zep) are a better match.
 - **Million-document static corpus RAG or deep multi-hop analytical QA:** `canonarc` uses in-memory NumPy scoring over storyworld-scale histories and 1-hop graph expansion; large static corpora or arbitrary multi-hop Cypher/PageRank queries are better served by dedicated vector databases or full graph databases (e.g., Neo4j / HippoRAG).
+- **Out-of-the-box multi-writer distributed storage:** The built-in `SQLiteStore` targets local saves, pipelines, and per-session sandboxes; horizontally scaled multi-writer deployments require plugging a server `StorageBackend` (`World(custom_backend)`, with additional backends planned).
