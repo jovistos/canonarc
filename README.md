@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Branchable, spoiler-free narrative memory &amp; world-state engine for LLM games, interactive fiction, multi-agent simulations, and localization — in a single SQLite file.</strong>
+  <strong>Branchable, spoiler-free narrative memory &amp; world-state engine for LLM games, interactive fiction, multi-agent simulations, and localization — zero-infra SQLite out of the box, with a pluggable storage layer.</strong>
 </p>
 
 <p align="center">
@@ -29,9 +29,9 @@
 Most LLM memory frameworks (`mem0`, `Zep`, `LangMem`) are built for continuous wall-clock chatbots. They break down in **interactive fiction, visual novels, multi-agent simulations, and sequential localization**, where time advances in discrete causal steps (turns, scenes, ticks, or chunks):
 
 - **No spoiler leaks:** Strict `step < current_step` queries ensure reruns never leak future state, and character POV projection redacts secrets, disguises, and unwitnessed events.
-- **Zero-copy branching & undo:** Fork alternate story routes or rewind failed generations in sub-millisecond time inside one `.sqlite` save file.
+- **Zero-copy branching & undo:** Fork alternate story routes or rewind failed generations in sub-millisecond time via a copy-on-write lineage tree.
 - **Anti-drift character voice:** Retrieve speaker- and register-matched dialogue anchors protected by a 2-stage ingestion gate.
-- **Zero external infrastructure:** Runs embedded on stdlib `sqlite3` with only `pydantic`, `numpy`, and `rapidfuzz`.
+- **Zero infra by default, pluggable storage:** Ships with an embedded single-file `SQLiteStore` (stdlib `sqlite3`, plus `pydantic`, `numpy`, and `rapidfuzz`) behind a clean `StorageBackend` protocol (`World(backend)`).
 
 ---
 
@@ -43,7 +43,7 @@ pip install canonarc
 
 Requires Python 3.11+. To install from source: `pip install git+https://github.com/jovistos/canonarc.git`.
 
-> **Stability:** `canonarc` is currently in `0.2.x` (Beta). Core SQLite storage, retrieval, and timeline APIs are well-tested; minor breaking refinements may occur before `1.0`.
+> **Stability:** `canonarc` is currently in `0.2.x` (Beta). Core engine, timeline, retrieval, and `SQLiteStore` APIs are well-tested; minor breaking refinements may occur before `1.0`.
 
 ---
 
@@ -183,7 +183,7 @@ trace = result.trace.model_dump(mode="json")
 
 ### The 6-Tier World-State Model
 
-`canonarc` unifies narrative state, dialogue voice, and episodic memory in a single append-only SQLite lineage database:
+`canonarc` unifies narrative state, dialogue voice, and episodic memory in an append-only copy-on-write lineage store (`SQLiteStore` by default, or any custom `StorageBackend`):
 
 | Tier | Layer | What It Tracks |
 | :---: | :--- | :--- |
@@ -211,7 +211,7 @@ trace = result.trace.model_dump(mode="json")
                              ▼
   ┌──────────────────────────────────────────────────────────┐
   │  Extract StepDelta + 2-Stage Anti-Drift Voice Gate       │
-  │  Atomic commit to single-file SQLite lineage tree        │
+  │  Atomic commit to copy-on-write lineage store            │
   └──────────────────────────────────────────────────────────┘
 ```
 
@@ -289,7 +289,7 @@ Beyond core state and retrieval, `canonarc` ships modular tooling for production
 
 - **Series Bible Bootstrapping & Sync (`canonarc.bible`)** — Sequentially bootstrap a Step 0 bible from chapters with conflict logging and disk caching, export to JSON / Excel CSV / Markdown, and idempotently sync human edits via `sync_if_changed()` ([Handbook](https://github.com/jovistos/canonarc/blob/main/docs/handbook.md)).
 - **Deterministic QA & Localization Audits (`canonarc.audit`)** — Pre-commit draft checks (with LLM repair instructions) and post-commit timeline audits for glossary leaks, register flips, script drift, placeholder preservation, omissions, and fuzzy duplicate detection/merging, plus `WorldPolicy.text` (`ignore_patterns`) for markup stripping ([Presets & Policies](https://github.com/jovistos/canonarc/blob/main/docs/presets.md)).
-- **Pluggable Embedders, Extractors & Consolidation** — Zero-SDK `OfflineNgramEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `OpenAICompatibleExtractor` (`.from_gemini()`, `.from_deepseek()`, `.from_lmstudio()`), `CachedDeltaExtractor`, flashback-safe commits (`is_flashback=True`), and heuristic or LLM-backed episode consolidation ([API Reference](https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md)).
+- **Pluggable Storage, Embedders, Extractors & Consolidation** — Backend-agnostic `StorageBackend` protocol (`SQLiteStore` included; custom relational/remote backends supported via `World(backend)`), zero-SDK `OfflineNgramEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `OpenAICompatibleExtractor` (`.from_gemini()`, `.from_deepseek()`, `.from_lmstudio()`), `CachedDeltaExtractor`, flashback-safe commits (`is_flashback=True`), and heuristic or LLM-backed episode consolidation ([Extending `canonarc`](https://github.com/jovistos/canonarc/blob/main/docs/extending-canonarc.md), [API Reference](https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md)).
 - **Concurrency-Safe Handles & Lifecycle Hooks** — Immutable `world.timeline(...)` handles safe across async tasks (no global active timeline), `with World(...) as world:`, and `BaseEngineHooks` for commits, rollbacks, branches, gate rejections, merges, and consolidations.
 
 ---
@@ -299,11 +299,11 @@ Beyond core state and retrieval, `canonarc` ships modular tooling for production
 | Capability | Chatbot Memory (`mem0`, `Zep`, `LangMem`) | Storyworld / GraphRAG (`Graphiti`, `ComoRAG`) | `canonarc` |
 | :--- | :--- | :--- | :--- |
 | **Time Model** | Continuous wall-clock timestamps | Wall-clock or linear chapter order | **Discrete causal steps (`step: int`)** + flashback-safe `story_time` |
-| **Branching & Rollback** | Linear history | Full subgraph copies or linear only | **Zero-copy SQLite lineage tree** (`0.09 ms` branch, `0.07 ms` undo) |
+| **Branching & Rollback** | Linear history | Full subgraph copies or linear only | **Zero-copy lineage tree** (`0.09 ms` branch, `0.07 ms` undo on `SQLiteStore`) |
 | **Character POV & Secrets** | Global memory queries | Global world graph | **Higher-order epistemic layer** (`chain` / `group` / `public`, deception & disguise masking) |
 | **Dialogue Voice Control** | Outside scope | Unfiltered chunk retrieval | **Tier 5 Voice Bank** (2-stage anti-drift gate + dyadic register filtering) |
 | **State + Event Provenance** | Flat facts or key-value dicts | Graph triples or text chunks | **Tiers 1–4 State Graph** linked to **Tier 6 Episodes** via `caused_by_episode_id` |
-| **Storage & Dependencies** | Cloud APIs / Vector DB + Graph DB | Neo4j / Kuzu / FalkorDB + Vector DB | **Single `.sqlite` file** (`pydantic`, `numpy`, `rapidfuzz`) |
+| **Storage & Dependencies** | Cloud APIs / Vector DB + Graph DB | Neo4j / Kuzu / FalkorDB + Vector DB | **Zero-infra `SQLiteStore` default** + pluggable `StorageBackend` (`pydantic`, `numpy`, `rapidfuzz`) |
 
 ### When to Choose Something Else
 
@@ -311,7 +311,7 @@ Beyond core state and retrieval, `canonarc` ships modular tooling for production
 
 - **Continuous wall-clock enterprise chatbots or CRM logs:** Systems built around real-world validity timestamps (`t_valid` / `t_invalid`) like `Zep` or `Graphiti` are a better fit.
 - **Million-document static corpus RAG or multi-hop analytical QA:** `canonarc` uses in-memory NumPy scoring over storyworld-scale histories and 1-hop graph expansion; dedicated vector or graph databases (e.g., Neo4j) suit massive static corpora.
-- **High-concurrency multi-writer distributed backends:** Single-file SQLite excels for local saves, game loops, and per-session sandboxes, not horizontally sharded multi-tenant writes.
+- **Out-of-the-box multi-writer distributed storage:** The built-in `SQLiteStore` targets local saves, game loops, pipelines, and per-session sandboxes; horizontally scaled multi-writer deployments require plugging a server `StorageBackend` (`World(custom_backend)`, with additional backends planned).
 
 ---
 
@@ -358,7 +358,7 @@ jupyter lab examples/
 ## Documentation
 
 - [**The `canonarc` Handbook**](https://github.com/jovistos/canonarc/blob/main/docs/handbook.md) — End-to-end tutorial covering ontology, recursive CTE lineage, anti-drift gates, POV projection, and live LLM extraction.
-- [**Architecture Guide**](https://github.com/jovistos/canonarc/blob/main/docs/architecture.md) — Deep dive into the 6-tier state superset, SQLite schema, and windowed recursive CTE.
+- [**Architecture Guide**](https://github.com/jovistos/canonarc/blob/main/docs/architecture.md) — Deep dive into the 6-tier state superset, `StorageBackend` boundary, default SQLite schema, and windowed recursive CTE.
 - [**Epistemics & POV Projection**](https://github.com/jovistos/canonarc/blob/main/docs/epistemics-and-pov.md) — Anti-metagaming, higher-order `pov_chain`, stale watermarks, deception isolation, and disguise piercing.
 - [**Causal Time Travel**](https://github.com/jovistos/canonarc/blob/main/docs/time-travel.md) — Lineage trees, copy-on-write branching, atomic rollback, flashbacks, and save-slot exports.
 - [**Voice Bank & Anti-Drift**](https://github.com/jovistos/canonarc/blob/main/docs/voice-bank.md) — 2-stage ingestion gate, dyadic register resolution, and embedder migration.
