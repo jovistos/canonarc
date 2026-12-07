@@ -1,6 +1,6 @@
 # `canonarc` Documentation Hub
 
-Welcome to the documentation for **`canonarc`** — a single-file, SQLite-backed temporal, branching, and epistemic world-state engine for narrative AI, localization pipelines, and multi-agent simulations.
+Welcome to the documentation for **`canonarc`** — a temporal, branching, and epistemic world-state engine for narrative AI, localization pipelines, and multi-agent simulations, shipping with zero-infra SQLite out of the box and a pluggable `StorageBackend` layer.
 
 ---
 
@@ -12,7 +12,7 @@ Welcome to the documentation for **`canonarc`** — a single-file, SQLite-backed
 flowchart TB
     L3["Layer 3 — Toolkits & Workflows<br/>PromptAdapters • StepRunner • BibleService • AuditService • ConversationalAnalysis"]
     L2["Layer 2 — Engine & Epistemics<br/>World (composition root) • Timeline handles • WritePipeline • EpistemicProjector"]
-    L1["Layer 1 — Storage<br/>StorageBackend • SQLiteStore (9 tables, recursive lineage CTE, FTS5)"]
+    L1["Layer 1 — Storage<br/>StorageBackend protocol • Built-in SQLiteStore (9 tables, recursive lineage CTE, FTS5)"]
     L0["Layer 0 — Pure Policy & Models<br/>WorldPolicy (frozen, JSON-serializable) • Input / Record / Projected Pydantic schemas"]
 
     L3 --> L2 --> L1 --> L0
@@ -20,7 +20,7 @@ flowchart TB
 
 At runtime, you interact with four core objects:
 
-1. **`World`** — Immutable composition root owning your `.sqlite` store, `WorldPolicy`, and runtime `WorldPlugins`.
+1. **`World`** — Immutable composition root owning your `StorageBackend` (`SQLiteStore` by default when given a path or `":memory:"`), `WorldPolicy`, and runtime `WorldPlugins`.
 2. **`Timeline`** — Lightweight, concurrency-safe handle bound to one timeline (`world.timeline("main")`) exposing domain services (`entities`, `epistemics`, `episodes`, `voice`, `checkpoints`).
 3. **`RetrievalQuery`** — Describes *what* you are reading at `step` (scene text, mentions, optional `POVSpec`, `top_k` budgets) to produce a `StepContext`.
 4. **`StepDelta`** — Describes *what changed* at `step` (entities, directed edges, episodes, epistemic updates), committed atomically via `timeline.commit_step()`, `with timeline.step(...) as tx:`, or `StepRunner.run_step()`.
@@ -47,7 +47,7 @@ At runtime, you interact with four core objects:
 - [**Domains of Application**](domains-of-application.md) — Primary domains, adjacent domains, capability matrix, and when *not* to use `canonarc`.
 
 ### Core Concepts & Deep Dives
-- [**Architecture & Storage Philosophy**](architecture.md) — The 6-tier superset, 9-table SQLite Schema v3, recursive lineage CTE, subsystem map, and two-phase `WritePipeline`.
+- [**Architecture & Storage Philosophy**](architecture.md) — The 6-tier superset, `StorageBackend` contract, 9-table default SQLite Schema v3, recursive lineage CTE, subsystem map, and two-phase `WritePipeline`.
 - [**Causal Time Travel**](time-travel.md) — Zero-copy branching, `< 1ms` rollback, branch-conflict safety, resumable `plan_resume` checkpoints, counterfactual diffs, save-slot snapshots, concurrency-safe handles, and flashbacks.
 - [**Tier 5 Voice Bank & Anti-Drift**](voice-bank.md) — Two-stage anti-drift gate (Root-TTR distinctiveness + quality scorer), text masking, `timeline.voice.harvest()`, multi-party dyadic voice resolution, and embedder migration.
 - [**Tier 6 Episodic Memory & Consolidation**](episodic-memory.md) — N-ary events, `seq` ordering, FTS5 pre-filtering, worked 4-signal hybrid ranker math, structured queries, and safe automated consolidation.
