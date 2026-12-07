@@ -28,7 +28,7 @@
 
 ## 2. Canonical Key Helpers (`canonarc.keys`)
 
-Whenever you write a custom `ObservabilityPolicy`, `StorageBackend`, or direct epistemic query, **never hand-concatenate key strings**. Use `canonarc.keys` so your plugin stays compatible with SQLite storage and POV masking:
+Whenever you write a custom `ObservabilityPolicy`, `StorageBackend`, or direct epistemic query, **never hand-concatenate key strings**. Use `canonarc.keys` so your plugin stays compatible across storage backends (`SQLiteStore` and custom implementations) and POV masking:
 
 ```python
 from canonarc.keys import (
