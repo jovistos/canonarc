@@ -19,6 +19,7 @@
   <a href="https://github.com/jovistos/canonarc/blob/main/docs/epistemics-and-pov.md">Epistemics &amp; POV</a> &bull;
   <a href="https://github.com/jovistos/canonarc/blob/main/examples/README.md">Examples</a> &bull;
   <a href="https://github.com/jovistos/canonarc/blob/main/docs/benchmarks.md">Benchmarks</a> &bull;
+  <a href="https://github.com/jovistos/fantom-canonarc/blob/main/canonarc/report/_output/canonarc_fantom_report.pdf">Technical Report (PDF)</a> &bull;
   <a href="https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md">API Reference</a>
 </p>
 
@@ -327,7 +328,7 @@ Engine scaling micro-benchmarks at **1,500 steps and 120 active characters**:
 | **SQLite Save File Size** | **`2.03 MB`** | **`436 KB`** (-78.5%) post-consolidation |
 | **Deceived-POV Vector Isolation** | **`0%` leakage** | `100%` Recall@1 on `believed_payload['summary']`; adversarial secret queries blocked |
 
-*Reproduce locally with `PYTHONPATH=src:tests python scripts/benchmark_engine_performance.py`. See [Benchmarks](https://github.com/jovistos/canonarc/blob/main/docs/benchmarks.md) for full scaling tables and multi-model LLM extraction evaluations.*
+*Reproduce locally with `PYTHONPATH=src:tests python scripts/benchmark_engine_performance.py`. See [Benchmarks](https://github.com/jovistos/canonarc/blob/main/docs/benchmarks.md) for full scaling tables and multi-model LLM extraction evaluations, and the [Technical Report (PDF)](https://github.com/jovistos/fantom-canonarc/blob/main/canonarc/report/_output/canonarc_fantom_report.pdf) for the full `canonarc` + FANToM Theory-of-Mind evaluation paper.*
 
 ---
 
@@ -365,6 +366,7 @@ jupyter lab examples/
 - [**Prompt Adapters & Policies**](https://github.com/jovistos/canonarc/blob/main/docs/presets.md) — `PromptAdapter` renderers and `WorldPolicy` factories per domain.
 - [**Domains of Application**](https://github.com/jovistos/canonarc/blob/main/docs/domains-of-application.md) — Use cases, capability matrix, and scope boundaries.
 - [**Benchmarks**](https://github.com/jovistos/canonarc/blob/main/docs/benchmarks.md) — Multi-model extraction accuracy, epistemic leak metrics, and engine scaling benchmarks.
+- [**Technical Report (PDF)**](https://github.com/jovistos/fantom-canonarc/blob/main/canonarc/report/_output/canonarc_fantom_report.pdf) — Paper and technical report evaluating `canonarc` on the FANToM Theory-of-Mind benchmark.
 - [**API Reference**](https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md) — Classes, methods, extractors, embedders, CLI commands, and Pydantic schemas.
 
 ---
