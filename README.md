@@ -44,7 +44,7 @@ pip install canonarc
 
 Requires Python 3.11+. To install from source: `pip install git+https://github.com/jovistos/canonarc.git`.
 
-> **Stability:** `canonarc` is currently in `0.2.x` (Beta). Core engine, timeline, retrieval, and `SQLiteStore` APIs are well-tested; minor breaking refinements may occur before `1.0`.
+> **Stability:** `canonarc` is currently in `0.3.x` (Beta). Core engine, timeline, retrieval, and `SQLiteStore` APIs are well-tested; minor breaking refinements may occur before `1.0`.
 
 ---
 
