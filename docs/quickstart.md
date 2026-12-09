@@ -121,5 +121,5 @@ with World(":memory:") as world:
 ## 5. Next Steps
 
 - **Want automated LLM extraction?** Wire `StepRunner` + `OpenAICompatibleExtractor` (see [Handbook Ch. 6](handbook.md#chapter-6-the-live-llm-loop--transactions-extractors-adapters--hooks)).
-- **Want the full Arthur & Merlin walkthrough with disguises, facades, deception, and CLI debugging?** See [Handbook Ch. 7](handbook.md#chapter-7-end-to-end-walkthrough--cli-debugging--the-arthur--merlin-case-study).
+- **Want the full Arthur & Merlin walkthrough with disguises, facades, deception, and CLI debugging?** See [Handbook Ch. 8](handbook.md#chapter-8-end-to-end-capstone--cli-debugging--the-arthur--merlin-case-study).
 - **Want to explore by domain or subsystem?** Open the [Documentation Hub](index.md).
