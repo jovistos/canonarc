@@ -16,18 +16,50 @@ DOCS_DIR = REPO_ROOT / "docs"
 
 EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "quickstart.md",
+    "handbook.md",
     "episodic-memory.md",
     "series-bible.md",
     "auditing-and-entity-hygiene.md",
     "extending-canonarc.md",
+    "textbook/ch01-stories-are-not-chat-logs.md",
+    "textbook/ch02-identity-archetypes-and-mentions.md",
+    "textbook/ch03-asymmetric-social-multigraph.md",
+    "textbook/ch04-change-events-and-causality.md",
+    "textbook/appendices.md",
 )
 
-_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)#]+)(#[^)]+)?\)")
+_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)#]*)(#[^)]+)?\)")
 _PY_BLOCK_RE = re.compile(r"```python\n(.*?)```", re.DOTALL)
+_FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 _TABLE_RE = re.compile(
     r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)",
     re.IGNORECASE,
 )
+
+
+def _github_slug(heading: str) -> str:
+    # Strip inline markdown formatting (`code`, **bold**, *italic*, [text](url))
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
+    text = text.replace("`", "").replace("*", "").strip().lower()
+    # Keep unicode word chars, spaces, and hyphens; drop punctuation
+    text = re.sub(r"[^\w\s-]", "", text)
+    return re.sub(r" ", "-", text)
+
+
+def _collect_heading_anchors(md_path: pathlib.Path) -> set[str]:
+    raw = md_path.read_text(encoding="utf-8")
+    stripped = _FENCED_BLOCK_RE.sub("", raw)
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for match in _HEADING_RE.finditer(stripped):
+        base = _github_slug(match.group(1))
+        if not base:
+            continue
+        idx = counts.get(base, 0)
+        anchors.add(base if idx == 0 else f"{base}-{idx}")
+        counts[base] = idx + 1
+    return anchors
 
 
 def _extract_runnable_snippets() -> list[tuple[str, int, str]]:
@@ -36,6 +68,9 @@ def _extract_runnable_snippets() -> list[tuple[str, int, str]]:
         md_path = DOCS_DIR / filename
         text = md_path.read_text(encoding="utf-8")
         for idx, code in enumerate(_PY_BLOCK_RE.findall(text), start=1):
+            # Allow explicit opt-out for pseudo-code snippets illustrating external SDKs.
+            if code.lstrip().startswith("# doctest: skip"):
+                continue
             # Skip short non-standalone API call fragments that assume an existing `tl`.
             if "import " not in code and "from " not in code:
                 continue
@@ -45,16 +80,24 @@ def _extract_runnable_snippets() -> list[tuple[str, int, str]]:
 
 def test_no_broken_relative_links_in_docs() -> None:
     broken: list[tuple[str, str]] = []
-    for md_path in sorted(DOCS_DIR.glob("*.md")):
-        text = md_path.read_text(encoding="utf-8")
+    anchor_cache: dict[pathlib.Path, set[str]] = {}
+    for md_path in sorted(DOCS_DIR.rglob("*.md")):
+        text = _FENCED_BLOCK_RE.sub("", md_path.read_text(encoding="utf-8"))
         for match in _LINK_RE.finditer(text):
             target = match.group(1).strip()
+            fragment = (match.group(2) or "").strip()
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            resolved = (md_path.parent / target).resolve()
+            resolved = md_path if not target else (md_path.parent / target).resolve()
             if not resolved.exists():
-                broken.append((md_path.name, target))
-    assert broken == [], f"Broken relative doc links: {broken}"
+                broken.append((str(md_path.relative_to(DOCS_DIR)), target + fragment))
+                continue
+            if fragment and resolved.suffix == ".md":
+                slug = fragment[1:]
+                anchors = anchor_cache.setdefault(resolved, _collect_heading_anchors(resolved))
+                if slug not in anchors:
+                    broken.append((str(md_path.relative_to(DOCS_DIR)), target + fragment))
+    assert broken == [], f"Broken relative doc links or anchors: {broken}"
 
 
 def test_architecture_docs_match_sqlite_schema() -> None:
@@ -65,9 +108,10 @@ def test_architecture_docs_match_sqlite_schema() -> None:
         content = (DOCS_DIR / doc_name).read_text(encoding="utf-8")
         missing = [table for table in expected_tables if table not in content]
         assert missing == [], f"{doc_name} is missing SQLite tables: {missing}"
+        assert f"Schema v{SCHEMA_VERSION}" in content
 
-    arch_content = (DOCS_DIR / "architecture.md").read_text(encoding="utf-8")
-    assert f"Schema v{SCHEMA_VERSION}" in arch_content
+    handbook_content = (DOCS_DIR / "handbook.md").read_text(encoding="utf-8")
+    assert "on_rejected" not in handbook_content, "handbook.md references non-existent hook on_rejected"
 
 
 def test_api_reference_documents_all_cli_subcommands() -> None:
@@ -89,7 +133,79 @@ def test_api_reference_documents_all_cli_subcommands() -> None:
     ids=lambda item: item if isinstance(item, str) else None,
 )
 def test_doc_python_snippets_execute_cleanly(
-    doc_name: str, block_index: int, code: str
+    doc_name: str,
+    block_index: int,
+    code: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     namespace: dict[str, object] = {}
     exec(compile(code, f"docs/{doc_name}#block-{block_index}", "exec"), namespace)  # noqa: S102
+
+
+def test_handbook_capstone_walkthrough_invariants(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    handbook = (DOCS_DIR / "handbook.md").read_text(encoding="utf-8")
+    capstone_blocks = [
+        code for code in _PY_BLOCK_RE.findall(handbook) if "arthur_study.sqlite" in code
+    ]
+    assert len(capstone_blocks) == 1, "Expected exactly one Arthur & Merlin capstone block in handbook.md"
+
+    monkeypatch.chdir(tmp_path)
+    namespace: dict[str, object] = {}
+    exec(compile(capstone_blocks[0], "docs/handbook.md#capstone", "exec"), namespace)  # noqa: S102
+
+    output = capsys.readouterr().out
+    assert "=== ARTHUR POV ===" in output
+    assert "=== MORDRED POV ===" in output
+    assert "=== TIMELINE DIFF" in output
+
+    arthur_part = output.split("=== ARTHUR POV ===")[1].split("=== MORDRED POV ===")[0]
+    mordred_part = output.split("=== MORDRED POV ===")[1].split("=== TIMELINE DIFF")[0]
+    diff_part = output.split("=== TIMELINE DIFF")[1]
+
+    # Arthur pierces disguise, sees private suspicion, and recalls the dragon prophecy.
+    assert "dragon prophecy" in arthur_part
+    assert "suspicion=merlin_hiding_prophecy" in arthur_part
+    assert "The Grey Pilgrim (pierced)" in arthur_part
+
+    # Mordred is fooled by the disguise, sees only the cover story, and receives zero prophecy leaks.
+    assert "dragon prophecy" not in mordred_part
+    assert "suspicion=merlin_hiding_prophecy" not in mordred_part
+    assert "missing grain ledger" in mordred_part
+    assert "masked:char_merlin" in mordred_part
+
+    # Counterfactual branch diff highlights Arthur's state and stance divergence.
+    assert "char_arthur:stance->char_merlin" in diff_part
+
+
+def test_textbook_part1_no_forward_api_leaks() -> None:
+    """Enforces the spiral pedagogy contract: Part I code blocks never use Parts II-IV APIs."""
+    forbidden_tokens = (
+        "POVSpec",
+        "VoiceExemplar",
+        "StepRunner",
+        "BibleService",
+        "AuditService",
+        "plan_resume",
+        ".branch(",
+        ".rollback_to(",
+    )
+    part1_files = (
+        "textbook/ch01-stories-are-not-chat-logs.md",
+        "textbook/ch02-identity-archetypes-and-mentions.md",
+        "textbook/ch03-asymmetric-social-multigraph.md",
+        "textbook/ch04-change-events-and-causality.md",
+    )
+    leaks: list[tuple[str, str]] = []
+    for rel_path in part1_files:
+        text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
+        for block in _PY_BLOCK_RE.findall(text):
+            for token in forbidden_tokens:
+                if token in block:
+                    leaks.append((rel_path, token))
+    assert leaks == [], f"Part I textbook code blocks leaked forward APIs: {leaks}"
