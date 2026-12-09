@@ -4,27 +4,29 @@
   "story_model": "deepseek-flash",
   "extraction_model": "qwen/qwen3.8-27b",
   "guidance_mode": "full_hints",
-  "run_cache_key": "64c5dbe20fe6ab1adb1269a02ff9fae3a214e5ef1675f0d0f7352daaf3b0526e",
-  "checks_passed": 50,
+  "run_cache_key": "9cc02812ac2d85cdd56d665f7a039410a8552ff5b95195e277af2af641e1619d",
+  "checks_passed": 49,
   "checks_total": 50,
-  "step_delta_checks_passed": 8,
+  "step_delta_checks_passed": 7,
   "step_delta_checks_total": 8,
-  "step_delta_pass_rate": 1.0,
+  "step_delta_pass_rate": 0.875,
   "cumulative_state_checks_passed": 42,
   "cumulative_state_checks_total": 42,
   "cumulative_state_pass_rate": 1.0,
-  "failures": [],
-  "strict_pass_rate": 1.0,
-  "overall_quality_score": 0.981,
+  "failures": [
+    "[obsidian_signet_3k Step 5] char_julian should pierce char_lyra's disguise after unmasking"
+  ],
+  "strict_pass_rate": 0.98,
+  "overall_quality_score": 0.9548,
   "benchmark_metrics": {
     "model_id": "qwen/qwen3.8-27b",
     "guidance_mode": "full_hints",
-    "overall_quality_score": 0.981,
+    "overall_quality_score": 0.9548,
     "category_scores": {
-      "epistemic_score": 0.9643,
+      "epistemic_score": 0.8714,
       "spatial_state_score": 1.0,
       "pov_retrieval_score": 1.0,
-      "edge_flashback_score": 0.9444,
+      "edge_flashback_score": 0.9556,
       "schema_hygiene_score": 1.0
     },
     "epistemic_and_witness_metrics": {
@@ -38,7 +40,7 @@
       "inform_delta_recall": 1.0,
       "inform_delta_f1": 0.8571,
       "deception_summary_accuracy": 1.0,
-      "disguise_accuracy": 1.0
+      "disguise_accuracy": 0.3333
     },
     "spatial_and_state_metrics": {
       "location_delta_precision": 1.0,
@@ -46,6 +48,7 @@
       "location_delta_f1": 1.0,
       "room_occupancy_jaccard": 1.0,
       "room_occupancy_exact_rate": 1.0,
+      "character_location_accuracy": 1.0,
       "mood_exact_accuracy": 1.0,
       "mood_soft_accuracy": 1.0,
       "mood_delta_f1": 1.0,
@@ -56,14 +59,15 @@
       "edge_delta_recall": 1.0,
       "edge_delta_f1": 0.8889,
       "edge_register_accuracy": 1.0,
+      "voice_register_accuracy": 1.0,
       "causal_link_accuracy": 1.0
     },
     "schema_and_id_hygiene": {
       "first_pass_valid_rate": 1.0,
       "total_retries": 0,
       "total_validation_errors": 0,
-      "raw_id_total": 64,
-      "canonical_id_count": 64,
+      "raw_id_total": 69,
+      "canonical_id_count": 69,
       "canonical_id_rate": 1.0,
       "normalized_surface_id_count": 0,
       "normalized_surface_id_rate": 0.0,
@@ -82,6 +86,7 @@
         "step": 1,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -98,6 +103,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 2,
+          "total": 2
         },
         "witness": {
           "tp": 4,
@@ -136,6 +145,7 @@
         "step": 2,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -152,6 +162,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -190,6 +204,7 @@
         "step": 3,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -207,6 +222,10 @@
           "fp": 0,
           "fn": 0
         },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
+        },
         "witness": {
           "tp": 3,
           "fp": 0,
@@ -217,13 +236,13 @@
         },
         "inform": {
           "tp": 0,
-          "fp": 1,
+          "fp": 0,
           "fn": 0
         },
         "flashback_flag_correct": true,
         "id_hygiene": {
-          "raw_id_total": 14,
-          "canonical_id_count": 14,
+          "raw_id_total": 13,
+          "canonical_id_count": 13,
           "normalized_surface_id_count": 0,
           "hallucinated_id_count": 0,
           "hallucinated_ids": []
@@ -244,6 +263,7 @@
         "step": 4,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -261,6 +281,10 @@
           "fp": 1,
           "fn": 0
         },
+        "voice_register": {
+          "matches": 0,
+          "total": 0
+        },
         "witness": {
           "tp": 2,
           "fp": 0,
@@ -271,13 +295,13 @@
         },
         "inform": {
           "tp": 0,
-          "fp": 0,
+          "fp": 1,
           "fn": 0
         },
         "flashback_flag_correct": true,
         "id_hygiene": {
-          "raw_id_total": 9,
-          "canonical_id_count": 9,
+          "raw_id_total": 10,
+          "canonical_id_count": 10,
           "normalized_surface_id_count": 0,
           "hallucinated_id_count": 0,
           "hallucinated_ids": []
@@ -298,6 +322,7 @@
         "step": 5,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -314,6 +339,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 2,
@@ -352,6 +381,7 @@
         "step": 6,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -369,6 +399,10 @@
           "fp": 0,
           "fn": 0
         },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
+        },
         "witness": {
           "tp": 0,
           "fp": 0,
@@ -384,8 +418,8 @@
         },
         "flashback_flag_correct": true,
         "id_hygiene": {
-          "raw_id_total": 7,
-          "canonical_id_count": 7,
+          "raw_id_total": 12,
+          "canonical_id_count": 12,
           "normalized_surface_id_count": 0,
           "hallucinated_id_count": 0,
           "hallucinated_ids": []
@@ -450,9 +484,9 @@
     }
   },
   "llm_extraction_historical_api_usage": {
-    "prompt_tokens": 27418,
-    "completion_tokens": 2680,
-    "total_tokens": 30098,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
     "api_calls": 6,
@@ -460,7 +494,7 @@
     "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 62865.292,
+    "latency_ms": 172952.62,
     "cost_estimate": {
       "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
@@ -474,9 +508,9 @@
     }
   },
   "llm_extraction_current_run_billable_usage": {
-    "prompt_tokens": 27418,
-    "completion_tokens": 2680,
-    "total_tokens": 30098,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
     "api_calls": 6,
@@ -484,7 +518,7 @@
     "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 62865.292,
+    "latency_ms": 172952.62,
     "cost_estimate": {
       "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
@@ -498,9 +532,9 @@
     }
   },
   "combined_total_story_plus_extraction_usage": {
-    "prompt_tokens": 29443,
-    "completion_tokens": 6675,
-    "total_tokens": 36118,
+    "prompt_tokens": 2025,
+    "completion_tokens": 3995,
+    "total_tokens": 6020,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 1070,
     "api_calls": 7,
@@ -508,7 +542,7 @@
     "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 62865.292,
+    "latency_ms": 172952.62,
     "cost_estimate": {
       "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
