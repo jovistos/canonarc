@@ -8,6 +8,7 @@ from typing import Any
 
 from ..models import StepDelta
 from ..policy import FuzzyEntityGuardConfig, GraphPolicy
+from ._vocabulary import VocabularyConfig
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class ExtractionConfig:
 
     schema: ExtractionSchemaOptions = field(default_factory=ExtractionSchemaOptions)
     fuzzy_guard: FuzzyEntityGuardConfig = field(default_factory=FuzzyEntityGuardConfig)
+    vocabulary: VocabularyConfig = field(default_factory=VocabularyConfig)
 
 
 DEFAULT_EXTRACTION_INSTRUCTIONS = (
@@ -62,6 +64,64 @@ def _prune_object_props(schema_obj: dict[str, Any] | None, keys: Sequence[str]) 
             schema_obj.pop("required", None)
 
 
+def _set_string_enum(schema_prop: Any, values: Sequence[str]) -> None:
+    """Places ``enum`` on the string branch of a (possibly nullable) property schema."""
+    if not isinstance(schema_prop, dict):
+        return
+    any_of = schema_prop.get("anyOf")
+    if isinstance(any_of, list):
+        for branch in any_of:
+            if isinstance(branch, dict) and branch.get("type") == "string":
+                branch["enum"] = list(values)
+                return
+        return
+    if schema_prop.get("type") in (None, "string"):
+        schema_prop["enum"] = list(values)
+
+
+def apply_vocabulary_schema_constraints(
+    raw_schema: dict[str, Any],
+    graph: GraphPolicy,
+    vocabulary: VocabularyConfig,
+) -> dict[str, Any]:
+    """Applies static ``mode="fixed"`` vocabulary enums to a StepDelta JSON schema.
+
+    This is a strict no-op outside ``mode="fixed"``. It mutates ``raw_schema`` in
+    place and returns it; callers that must not mutate an adapter-owned schema
+    should pass a copy. Nullable fields (notably ``EntityDelta.kind``) receive the
+    enum only on their string branch, so ``null`` remains valid JSON Schema.
+    """
+    if vocabulary.mode != "fixed":
+        return raw_schema
+
+    defs = raw_schema.get("$defs")
+    if not isinstance(defs, dict):
+        return raw_schema
+
+    if vocabulary.seed_entity_kinds:
+        entity_delta = defs.get("EntityDelta")
+        if isinstance(entity_delta, dict):
+            props = entity_delta.get("properties")
+            if isinstance(props, dict):
+                _set_string_enum(props.get("kind"), vocabulary.seed_entity_kinds)
+
+    if vocabulary.seed_relation_types and graph.has_tier(2):
+        edge_delta = defs.get("EdgeDelta")
+        if isinstance(edge_delta, dict):
+            props = edge_delta.get("properties")
+            if isinstance(props, dict):
+                _set_string_enum(props.get("relation_type"), vocabulary.seed_relation_types)
+
+    if vocabulary.seed_episode_predicates and graph.has_tier(6):
+        episode_input = defs.get("EpisodeInput")
+        if isinstance(episode_input, dict):
+            props = episode_input.get("properties")
+            if isinstance(props, dict):
+                _set_string_enum(props.get("predicate"), vocabulary.seed_episode_predicates)
+
+    return raw_schema
+
+
 def build_extraction_schema(
     graph: GraphPolicy | None = None,
     extraction: ExtractionConfig | None = None,
@@ -74,7 +134,8 @@ def build_extraction_schema(
     ``extraction``.
     """
     eff_graph = graph or GraphPolicy()
-    opts = (extraction or ExtractionConfig()).schema
+    eff_extraction = extraction or ExtractionConfig()
+    opts = eff_extraction.schema
 
     raw_schema = StepDelta.model_json_schema()
     defs = raw_schema.get("$defs", {})
@@ -114,4 +175,6 @@ def build_extraction_schema(
     if not opts.include_epistemic_advanced:
         _prune_object_props(defs.get("EpistemicUpdate"), ("representation", "as_of_step"))
 
-    return raw_schema
+    return apply_vocabulary_schema_constraints(
+        raw_schema, eff_graph, eff_extraction.vocabulary
+    )

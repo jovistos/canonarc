@@ -60,7 +60,17 @@ from ._schema import (  # noqa: F401
     ExtractionConfig,
     ExtractionSchemaOptions,
     _prune_object_props,
+    apply_vocabulary_schema_constraints,
     build_extraction_schema,
+)
+from ._vocabulary import (  # noqa: F401
+    VocabularyConfig,
+    VocabularyMode,
+    VocabularySnapshot,
+    canonicalize_vocabulary_token,
+    extract_vocabulary_from_snapshot,
+    format_fixed_state_keys_block,
+    format_vocabulary_block,
 )
 from .traces import KnownEntityScope
 

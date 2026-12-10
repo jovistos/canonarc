@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from typing import Any, Protocol, runtime_checkable
 
 from ..engine.snapshot import TimelineSnapshot
@@ -12,7 +13,14 @@ from ..policy import GraphPolicy, WorldPolicy
 from ._schema import (
     DEFAULT_EXTRACTION_INSTRUCTIONS,
     ExtractionConfig,
+    apply_vocabulary_schema_constraints,
     build_extraction_schema,
+)
+from ._vocabulary import (
+    VocabularyConfig,
+    extract_vocabulary_from_snapshot,
+    format_fixed_state_keys_block,
+    format_vocabulary_block,
 )
 from .traces import KnownEntityScope
 
@@ -112,7 +120,11 @@ def _build_extraction_system_prompt(
     compact_schema: bool | None,
 ) -> str:
     raw_schema = (
-        adapter.extraction_schema(policy)
+        apply_vocabulary_schema_constraints(
+            deepcopy(adapter.extraction_schema(policy)),
+            graph,
+            extraction.vocabulary,
+        )
         if adapter is not None
         else build_extraction_schema(graph, extraction)
     )
@@ -130,7 +142,14 @@ def _build_extraction_system_prompt(
         if adapter is not None
         else DEFAULT_EXTRACTION_INSTRUCTIONS
     )
-    return f"{instructions}\n\n### Target StepDelta JSON Schema:\n\n{schema_json}"
+    system_prompt = (
+        f"{instructions}\n\n### Target StepDelta JSON Schema:\n\n{schema_json}"
+    )
+    fixed_state_keys = format_fixed_state_keys_block(extraction.vocabulary)
+    if fixed_state_keys is not None:
+        state_header, state_body = fixed_state_keys
+        system_prompt = f"{system_prompt}\n\n{state_header}\n{state_body}"
+    return system_prompt
 
 
 def _collect_known_entity_lines(ctx: StepContext) -> tuple[list[str], set[str]]:
@@ -162,6 +181,7 @@ def _build_extraction_user_prompt(
     scene_text: str,
     *,
     graph: GraphPolicy,
+    vocabulary: VocabularyConfig | None = None,
     known_entity_scope: KnownEntityScope,
     max_roster_entities: int | None,
     prev_text: str,
@@ -169,6 +189,7 @@ def _build_extraction_user_prompt(
 ) -> str:
     entity_lines, seen_entity_ids = _collect_known_entity_lines(ctx)
     episode_lines = _collect_episode_lines(ctx, graph)
+    eff_vocabulary = vocabulary or VocabularyConfig()
 
     user_parts = [
         "### Known Entity IDs (use exact entity_id values, not display names):",
@@ -185,6 +206,17 @@ def _build_extraction_user_prompt(
         roster_header, roster_body = compact_roster
         user_parts.append(roster_header)
         user_parts.append(roster_body)
+    if eff_vocabulary.mode == "reuse_or_mint":
+        vocab_snapshot = extract_vocabulary_from_snapshot(
+            snapshot, eff_vocabulary, graph=graph
+        )
+        vocab_block = format_vocabulary_block(
+            vocab_snapshot, eff_vocabulary, graph=graph
+        )
+        if vocab_block is not None:
+            vocab_header, vocab_body = vocab_block
+            user_parts.append(vocab_header)
+            user_parts.append(vocab_body)
     if episode_lines:
         user_parts.append("### Recent Episode IDs (for caused_by_episode_id or EpistemicUpdate):")
         user_parts.append("\n".join(episode_lines))
@@ -240,6 +272,7 @@ def build_extraction_messages_impl(
         ctx,
         scene_text,
         graph=graph,
+        vocabulary=eff_extraction.vocabulary,
         known_entity_scope=known_entity_scope,
         max_roster_entities=max_roster_entities,
         prev_text=prev_text,
