@@ -4,22 +4,30 @@
   "story_model": "deepseek-flash",
   "extraction_model": "qwen/qwen3.5-9b",
   "guidance_mode": "full_hints",
-  "run_cache_key": "87c0663328906d878d2f8fa41e5ebf1601c912c497e09d19f7bfd9502893e89d",
-  "checks_passed": 50,
+  "run_cache_key": "b224693c3b4d0fcce67812e226d1999418b3017d9364eadabda5b710c1c927a4",
+  "checks_passed": 49,
   "checks_total": 50,
-  "failures": [],
-  "strict_pass_rate": 1.0,
-  "overall_quality_score": 0.9917,
+  "step_delta_checks_passed": 7,
+  "step_delta_checks_total": 8,
+  "step_delta_pass_rate": 0.875,
+  "cumulative_state_checks_passed": 42,
+  "cumulative_state_checks_total": 42,
+  "cumulative_state_pass_rate": 1.0,
+  "failures": [
+    "[obsidian_signet_3k Step 5] char_julian should pierce char_lyra's disguise after unmasking"
+  ],
+  "strict_pass_rate": 0.98,
+  "overall_quality_score": 0.9633,
   "benchmark_metrics": {
     "model_id": "qwen/qwen3.5-9b",
     "guidance_mode": "full_hints",
-    "overall_quality_score": 0.9917,
+    "overall_quality_score": 0.9633,
     "category_scores": {
-      "epistemic_score": 1.0,
+      "epistemic_score": 0.9,
       "spatial_state_score": 1.0,
       "pov_retrieval_score": 1.0,
-      "edge_flashback_score": 1.0,
-      "schema_hygiene_score": 0.9167
+      "edge_flashback_score": 0.9556,
+      "schema_hygiene_score": 1.0
     },
     "epistemic_and_witness_metrics": {
       "witness_precision": 1.0,
@@ -32,7 +40,7 @@
       "inform_delta_recall": 1.0,
       "inform_delta_f1": 1.0,
       "deception_summary_accuracy": 1.0,
-      "disguise_accuracy": 1.0
+      "disguise_accuracy": 0.3333
     },
     "spatial_and_state_metrics": {
       "location_delta_precision": 1.0,
@@ -40,24 +48,26 @@
       "location_delta_f1": 1.0,
       "room_occupancy_jaccard": 1.0,
       "room_occupancy_exact_rate": 1.0,
+      "character_location_accuracy": 1.0,
       "mood_exact_accuracy": 1.0,
       "mood_soft_accuracy": 1.0,
       "mood_delta_f1": 1.0,
       "flashback_guard_passed": true
     },
     "edge_and_causal_metrics": {
-      "edge_delta_precision": 1.0,
+      "edge_delta_precision": 0.8,
       "edge_delta_recall": 1.0,
-      "edge_delta_f1": 1.0,
+      "edge_delta_f1": 0.8889,
       "edge_register_accuracy": 1.0,
+      "voice_register_accuracy": 1.0,
       "causal_link_accuracy": 1.0
     },
     "schema_and_id_hygiene": {
-      "first_pass_valid_rate": 0.8333,
-      "total_retries": 1,
-      "total_validation_errors": 1,
-      "raw_id_total": 59,
-      "canonical_id_count": 59,
+      "first_pass_valid_rate": 1.0,
+      "total_retries": 0,
+      "total_validation_errors": 0,
+      "raw_id_total": 63,
+      "canonical_id_count": 63,
       "canonical_id_rate": 1.0,
       "normalized_surface_id_count": 0,
       "normalized_surface_id_rate": 0.0,
@@ -67,7 +77,7 @@
     },
     "downstream_pov_retrieval": {
       "pov_entity_jaccard": 1.0,
-      "pov_edge_jaccard": 1.0,
+      "pov_edge_jaccard": 0.9339,
       "pov_episode_recall": 1.0,
       "pov_secret_leak_count": 0
     },
@@ -76,6 +86,7 @@
         "step": 1,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -90,8 +101,12 @@
         },
         "edge_delta": {
           "tp": 0,
-          "fp": 0,
+          "fp": 1,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 2,
+          "total": 2
         },
         "witness": {
           "tp": 4,
@@ -108,23 +123,29 @@
         },
         "flashback_flag_correct": true,
         "id_hygiene": {
-          "raw_id_total": 8,
-          "canonical_id_count": 8,
+          "raw_id_total": 12,
+          "canonical_id_count": 12,
           "normalized_surface_id_count": 0,
           "hallucinated_id_count": 0,
           "hallucinated_ids": []
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.9688,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       },
       {
         "step": 2,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -141,6 +162,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -165,15 +190,21 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.9688,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       },
       {
         "step": 3,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -190,6 +221,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -214,15 +249,21 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.9583,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       },
       {
         "step": 4,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -239,6 +280,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 0,
+          "total": 0
         },
         "witness": {
           "tp": 2,
@@ -263,15 +308,21 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.8785,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       },
       {
         "step": 5,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -288,6 +339,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 2,
@@ -312,15 +367,21 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.911,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       },
       {
         "step": 6,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -337,6 +398,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 0,
@@ -361,9 +426,14 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 1.0,
+          "pov_edge_jaccard": 0.9183,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
+        },
+        "mood_counts": {
+          "exact_matches": 4,
+          "soft_matches": 4,
+          "total_characters": 4
         }
       }
     ]
@@ -414,74 +484,74 @@
     }
   },
   "llm_extraction_historical_api_usage": {
-    "prompt_tokens": 31948,
-    "completion_tokens": 2330,
-    "total_tokens": 34278,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
-    "api_calls": 7,
+    "api_calls": 6,
     "cache_hits": 0,
     "cache_misses": 6,
-    "retry_count": 1,
-    "validation_errors": 1,
-    "latency_ms": 38309.199,
+    "retry_count": 0,
+    "validation_errors": 0,
+    "latency_ms": 35066.773,
     "cost_estimate": {
-      "input_cost_usd": 0.004473,
+      "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
-      "output_cost_usd": 0.000652,
-      "total_cost_usd": 0.005125,
+      "output_cost_usd": 0.0,
+      "total_cost_usd": 0.0,
       "rates_per_1m_usd": {
-        "input_uncached": 0.14,
-        "input_cached": 0.014,
-        "output": 0.28
+        "input_uncached": 0.0,
+        "input_cached": 0.0,
+        "output": 0.0
       }
     }
   },
   "llm_extraction_current_run_billable_usage": {
-    "prompt_tokens": 31948,
-    "completion_tokens": 2330,
-    "total_tokens": 34278,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
-    "api_calls": 7,
+    "api_calls": 6,
     "cache_hits": 0,
     "cache_misses": 6,
-    "retry_count": 1,
-    "validation_errors": 1,
-    "latency_ms": 38309.199,
+    "retry_count": 0,
+    "validation_errors": 0,
+    "latency_ms": 35066.773,
     "cost_estimate": {
-      "input_cost_usd": 0.004473,
+      "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
-      "output_cost_usd": 0.000652,
-      "total_cost_usd": 0.005125,
+      "output_cost_usd": 0.0,
+      "total_cost_usd": 0.0,
       "rates_per_1m_usd": {
-        "input_uncached": 0.14,
-        "input_cached": 0.014,
-        "output": 0.28
+        "input_uncached": 0.0,
+        "input_cached": 0.0,
+        "output": 0.0
       }
     }
   },
   "combined_total_story_plus_extraction_usage": {
-    "prompt_tokens": 33973,
-    "completion_tokens": 6325,
-    "total_tokens": 40298,
+    "prompt_tokens": 2025,
+    "completion_tokens": 3995,
+    "total_tokens": 6020,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 1070,
-    "api_calls": 8,
+    "api_calls": 7,
     "cache_hits": 0,
     "cache_misses": 6,
-    "retry_count": 1,
-    "validation_errors": 1,
-    "latency_ms": 38309.199,
+    "retry_count": 0,
+    "validation_errors": 0,
+    "latency_ms": 35066.773,
     "cost_estimate": {
-      "input_cost_usd": 0.004756,
+      "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
-      "output_cost_usd": 0.001771,
-      "total_cost_usd": 0.006527,
+      "output_cost_usd": 0.0,
+      "total_cost_usd": 0.0,
       "rates_per_1m_usd": {
-        "input_uncached": 0.14,
-        "input_cached": 0.014,
-        "output": 0.28
+        "input_uncached": 0.0,
+        "input_cached": 0.0,
+        "output": 0.0
       }
     }
   }
