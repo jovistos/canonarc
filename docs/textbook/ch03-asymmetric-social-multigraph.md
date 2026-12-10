@@ -71,9 +71,9 @@ flowchart LR
 
 > [!NOTE]
 > **Foundations — Sociolinguistics & Dramaturgy**
-> Two classic ideas from social science sit right underneath Tier 2 edges:
-> - **Pronouns of Power and Solidarity (Brown & Gilman, 1960):** Across French (*tu/vous*), German (*du/Sie*), Serbian/Russian (*ti/Vi*), and Japanese honorifics, the pronoun a speaker chooses encodes intimacy, hierarchy, and respect. A sudden drop from formal `Vi` to informal `ti` in dialogue is a major dramatic signal—and one of the most common mistakes LLMs make in literary translation.
-> - **Front-Stage vs. Back-Stage (Erving Goffman, 1956):** In *The Presentation of Self in Everyday Life*, sociologist Erving Goffman observed that people constantly maintain a *back-stage* private attitude (`stance`) alongside a *front-stage* social performance (`facade`). Separating them lets a storyteller write realistic court intrigue, espionage, and white lies.
+> Two classic ideas from social science inform `canonarc`'s directed social edges (Tier 2):
+> - **Pronouns of Power and Solidarity (Brown & Gilman, 1960):** In their classic study of European T–V pronouns—such as French (*tu/vous*), German (*du/Sie*), Serbian (*ti/Vi*), and Russian (*ty/Vy*)—Brown and Gilman showed that address forms encode two axes: **power** (non-reciprocal, asymmetric: a superior uses *T* while a subordinate replies with *V*) and **solidarity** (reciprocal, symmetric: mutual *T* for intimacy, mutual *V* for distance). Many non-European languages encode similar social hierarchies through broader grammatical and lexical honorific systems, such as Japanese *keigo*. A sudden shift from formal `Vi` to informal `ti` in dialogue is a major dramatic signal—and a notorious failure mode when LLMs translate from English, which lacks a T–V distinction.
+> - **Dramaturgy & Impression Management (Erving Goffman, 1956/1959):** In *The Presentation of Self in Everyday Life*, sociologist Erving Goffman distinguished **front-stage** settings (where actors manage impressions for an audience) from **back-stage** regions (where the performance is dropped), and noted that performers can give *cynical* performances they do not privately believe. Adapting this dramaturgical lens to narrative modeling, `canonarc` separates a character's private orientation (`stance`) from their performed public mask (`facade`)—enabling realistic court intrigue, espionage, and white lies.
 
 ### On-Stage vs. Off-Stage: 1-Hop Scene Partitioning
 
