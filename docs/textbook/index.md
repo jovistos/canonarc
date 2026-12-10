@@ -49,7 +49,7 @@ Every chapter follows the same predictable rhythm designed for active learning:
    - **Tier A (Conceptual):** Pencil-and-paper questions you can solve without a computer.
    - **Tier B (Guided Coding Labs):** Hands-on Python exercises with clear pass criteria.
    - **Tier C (Design Challenge):** Open-ended architectural thought experiments.
-   - *Full collapsible solutions for all Tier A and Tier B problems live in [Appendix D](appendices.md#appendix-d-full-solutions-to-part-i-exercises).*
+   - *Full collapsible solutions for all Tier A and Tier B problems live in [Appendix D](appendices.md#appendix-d-full-solutions-to-parts-iiii-exercises).*
 
 ---
 
@@ -81,26 +81,26 @@ Rather than jumping between unrelated toy examples, we will build one living sto
 
 ---
 
-### Part II — Multiverses and Computational Theory of Mind *(Planned — Milestone 2)*
+### Part II — Multiverses and Computational Theory of Mind *(Available Now)*
 *Fork alternate realities in under a millisecond, stop NPCs from metagaming off-screen secrets, and model stale beliefs, disguises, deception, and nested minds.*
 
-5. **Chapter 5: Branching Realities and Counterfactual Time** *(Planned)*
+5. [**Chapter 5: Branching Realities and Counterfactual Time**](ch05-branching-realities-and-counterfactual-time.md)
    *Copy-on-Write timeline trees, instant rollback, branch-conflict safety, counterfactual diffs, and portable save-slot snapshots.*
-6. **Chapter 6: Epistemic Logic I — Knowledge, Ignorance, and Stale Worlds** *(Planned)*
+6. [**Chapter 6: Epistemic Logic I — Knowledge, Ignorance, and Stale Worlds**](ch06-epistemic-logic-1-knowledge-and-stale-worlds.md)
    *Open vs. closed epistemic worlds, first-order point-of-view projection (`POVSpec.single`), stale beliefs via temporal watermarks, and spatial co-location witnesses.*
-7. **Chapter 7: Epistemic Logic II — Deception, Disguises, and Higher-Order Minds** *(Planned)*
+7. [**Chapter 7: Epistemic Logic II — Deception, Disguises, and Higher-Order Minds**](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md)
    *Piercing vs. masked disguises, deceptive cover stories with zero-leak vector isolation, shared common knowledge, nested beliefs ("what Mordred thinks Arthur knows"), and secondhand recaps.*
 
 ---
 
-### Part III — Cognitive Retrieval, Character Voice, and the Neuro-Symbolic Loop *(Planned — Milestone 3)*
+### Part III — Cognitive Retrieval, Character Voice, and the Neuro-Symbolic Loop *(Available Now)*
 *Rank memories like a human mind, prevent dialogue style from collapsing into generic prose, and connect symbolic world state cleanly to live LLMs.*
 
-8. **Chapter 8: Remembering What Matters — Salience, Forgetting Curves, and Consolidation** *(Planned)*
+8. [**Chapter 8: Remembering What Matters — Salience, Forgetting Curves, and Consolidation**](ch08-remembering-what-matters-salience-and-consolidation.md)
    *How emotional salience slows forgetting, the 4-signal episodic ranker, offline feature hashing vs. dense embeddings, and safe memory compaction.*
-9. **Chapter 9: Character Voice and the Self-Conditioning Drift Loop** *(Planned)*
+9. [**Chapter 9: Character Voice and the Self-Conditioning Drift Loop**](ch09-character-voice-and-anti-drift-gates.md)
    *Why recycling past AI dialogue causes voice collapse, lexical diversity & quality gates, multi-party dyadic voice selection, and stylistic vs. epistemic boundaries.*
-10. **Chapter 10: Closing the Neuro-Symbolic Loop — Prompts, Transactions, and Schemas** *(Planned)*
+10. [**Chapter 10: Closing the Neuro-Symbolic Loop — Prompts, Transactions, and Schemas**](ch10-closing-the-neuro-symbolic-loop.md)
     *Domain prompt views across interactive fiction, translation, simulation, and Theory of Mind; single-pass live transactions vs. ingestion pipelines; and `TierProfile` schema pruning.*
 
 ---
@@ -115,11 +115,11 @@ Rather than jumping between unrelated toy examples, we will build one living sto
 
 ---
 
-### Appendices *(Living Back-Matter — Populated for Part I)*
+### Appendices *(Living Back-Matter — Populated for Parts I–III)*
 - [**Appendix A: Summary of Conceptual Laws & Visual Legend**](appendices.md#appendix-a-summary-of-conceptual-laws--visual-legend)
 - [**Appendix B: Progressive API Unlock Map**](appendices.md#appendix-b-progressive-api-unlock-map)
 - [**Appendix C: Interdisciplinary Glossary & Further Reading**](appendices.md#appendix-c-interdisciplinary-glossary--further-reading)
-- [**Appendix D: Full Solutions to Part I Exercises (Tier A & Tier B)**](appendices.md#appendix-d-full-solutions-to-part-i-exercises)
+- [**Appendix D: Full Solutions to Parts I–III Exercises (Tier A & Tier B)**](appendices.md#appendix-d-full-solutions-to-parts-iiii-exercises)
 
 ---
 
