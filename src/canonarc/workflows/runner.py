@@ -12,9 +12,12 @@ from ..extractors import DeltaExtractor, UsageCollector
 from ..models import (
     CommitResult,
     FuzzyEntityMatch,
+    SituatedDigest,
+    SituatedIntent,
     StepContext,
     StepDelta,
 )
+from ..presets.intent_adapter import SituatedPromptAdapter, format_situated_block
 from .extraction import (
     ExtractionConfig,
     PromptAdapter,
@@ -22,6 +25,12 @@ from .extraction import (
     _needs_snapshot_episodes,
     build_extraction_messages_impl,
     normalize_delta_impl,
+)
+from .intent import (
+    IntentSynthesisMode,
+    IntentSynthesizer,
+    apply_intent_to_context,
+    build_situated_digest,
 )
 from .traces import (
     DraftAuditTrace,
@@ -50,6 +59,19 @@ class StepRunResult:
     trace: StepTrace
 
 
+@dataclass(frozen=True)
+class PreparedTurn:
+    """Retrieved/synthesized context prepared for one turn before generation."""
+
+    raw_context: StepContext
+    context: StepContext
+    digest: SituatedDigest
+    intent: SituatedIntent | None
+    rendered_prompt: str
+    synthesizer_invoked: bool
+    usage: UsageCollector
+
+
 @dataclass(slots=True)
 class _VoiceStats:
     candidates_extracted: int = 0
@@ -72,12 +94,14 @@ class StepRunner:
         extractor: DeltaExtractor | None = None,
         auditor: AuditService | None = None,
         extraction: ExtractionConfig | None = None,
+        intent_synthesizer: IntentSynthesizer | None = None,
     ) -> None:
         self.timeline = timeline
         self.adapter = adapter
         self.extractor = extractor
         self.auditor = auditor
         self.extraction = extraction or ExtractionConfig()
+        self.intent_synthesizer = intent_synthesizer
 
     # --- Extraction ---
 
@@ -150,6 +174,105 @@ class StepRunner:
             fuzzy_matches=tuple(fuzzy),
         )
 
+    # --- Situated intent preparation ---
+
+    def prepare_turn(
+        self,
+        step: int,
+        stimulus: str = "",
+        *,
+        query: RetrievalQuery,
+        coordinates: StepCoordinates | None = None,
+        focal_entity_id: str | None = None,
+        mode: IntentSynthesisMode = "auto",
+        prune_episodes: bool = True,
+        keep_causal_pins: bool = True,
+        rerank_voice: bool = True,
+        include_bystander_diffs: bool = True,
+        allow_omniscient: bool = False,
+    ) -> PreparedTurn:
+        """Retrieves a context, builds a digest, optionally synthesizes intent, and renders.
+
+        This method never writes to the timeline: it is safe for retries, rejected
+        drafts, and counterfactual branching.
+        """
+        raw_ctx = self.timeline.retrieve_context(
+            step, query, coordinates=coordinates
+        )
+        # Retrieval uses an exclusive cutoff unless query.inclusive=True; every
+        # downstream read (epistemic diffs and voice re-ranking) must agree with it.
+        cutoff_step = step if query.inclusive else max(0, step - 1)
+        digest = build_situated_digest(
+            self.timeline,
+            raw_ctx,
+            focal_entity_id=focal_entity_id,
+            cutoff_step=cutoff_step,
+            include_bystander_diffs=include_bystander_diffs,
+            allow_omniscient=allow_omniscient,
+        )
+
+        usage = UsageCollector()
+        intent: SituatedIntent | None = None
+        synthesizer_invoked = False
+
+        if mode == "deterministic":
+            pass
+        elif mode == "always":
+            if self.intent_synthesizer is None:
+                raise ValueError(
+                    "mode='always' requires an intent_synthesizer on StepRunner."
+                )
+            synthesizer_invoked = True
+            with usage.stage("intent_synthesis"):
+                intent = self.intent_synthesizer.synthesize(
+                    raw_ctx, digest, stimulus=stimulus
+                )
+        elif mode == "auto":
+            if self.intent_synthesizer is not None and digest.requires_synthesis:
+                synthesizer_invoked = True
+                with usage.stage("intent_synthesis"):
+                    intent = self.intent_synthesizer.synthesize(
+                        raw_ctx, digest, stimulus=stimulus
+                    )
+        else:
+            raise ValueError(f"Unknown IntentSynthesisMode: {mode!r}")
+
+        if intent is not None:
+            effective_ctx = apply_intent_to_context(
+                self.timeline,
+                raw_ctx,
+                intent,
+                query_text=stimulus or query.text,
+                prune_episodes=prune_episodes,
+                keep_causal_pins=keep_causal_pins,
+                rerank_voice=rerank_voice,
+                top_k_voice=query.top_k_voice,
+                cutoff_step=cutoff_step,
+            )
+        else:
+            effective_ctx = raw_ctx
+
+        if self.adapter is None:
+            rendered_prompt = format_situated_block(digest=digest, intent=intent)
+        elif isinstance(self.adapter, SituatedPromptAdapter):
+            rendered_prompt = self.adapter.render_turn(
+                effective_ctx, digest=digest, intent=intent
+            )
+        else:
+            rendered_prompt = SituatedPromptAdapter(self.adapter).render_turn(
+                effective_ctx, digest=digest, intent=intent
+            )
+
+        return PreparedTurn(
+            raw_context=raw_ctx,
+            context=effective_ctx,
+            digest=digest,
+            intent=intent,
+            rendered_prompt=rendered_prompt,
+            synthesizer_invoked=synthesizer_invoked,
+            usage=usage,
+        )
+
     # --- Full step orchestration ---
 
     def run_step(
@@ -169,10 +292,23 @@ class StepRunner:
         next_text: str = "",
         known_entity_scope: KnownEntityScope = "scene",
         max_roster_entities: int | None = None,
+        prepared_turn: PreparedTurn | None = None,
+        digest: SituatedDigest | None = None,
+        intent: SituatedIntent | None = None,
     ) -> StepRunResult:
         """Executes retrieve -> optional audit -> extract -> optional harvest -> atomic commit."""
         started = time.perf_counter()
         usage = UsageCollector()
+        trace_digest: SituatedDigest | None
+        trace_intent: SituatedIntent | None
+        if prepared_turn is not None:
+            usage.extend(prepared_turn.usage.events)
+            # Explicit overrides win, enabling counterfactual intent tweaks.
+            trace_digest = digest if digest is not None else prepared_turn.digest
+            trace_intent = intent if intent is not None else prepared_turn.intent
+        else:
+            trace_digest = digest
+            trace_intent = intent
         audit_traces: list[DraftAuditTrace] = []
         outcome: ExtractionOutcome | None = None
         voice = _VoiceStats()
@@ -230,6 +366,8 @@ class StepRunner:
             audit_traces=audit_traces,
             outcome=outcome,
             voice=voice,
+            situated_digest=trace_digest,
+            situated_intent=trace_intent,
         )
         return StepRunResult(commit=tx.result, trace=trace)
 
@@ -314,6 +452,8 @@ class StepRunner:
         audit_traces: list[DraftAuditTrace],
         outcome: ExtractionOutcome | None,
         voice: _VoiceStats,
+        situated_digest: SituatedDigest | None = None,
+        situated_intent: SituatedIntent | None = None,
     ) -> StepTrace:
         """Assembles the post-commit workflow trace."""
         commit = tx.result
@@ -360,11 +500,14 @@ class StepRunner:
             ),
             error=tx.error,
             usage=_build_transaction_usage_summary(usage.events),
+            situated_digest=situated_digest,
+            situated_intent=situated_intent,
         )
 
 
 __all__ = [
     "ExtractionOutcome",
+    "PreparedTurn",
     "StepRunResult",
     "StepRunner",
     "StepTrace",

@@ -12,7 +12,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ..extractors import UsageEvent
-from ..models import FuzzyEntityMatch, StepContextSummary, StepDelta
+from ..models import (
+    FuzzyEntityMatch,
+    SituatedDigest,
+    SituatedIntent,
+    StepContextSummary,
+    StepDelta,
+)
 
 KnownEntityScope = Literal["scene", "characters_compact", "all_compact"]
 
@@ -107,6 +113,9 @@ class StepTrace(BaseModel):
     indexed_exemplar_ids: list[str] = Field(default_factory=list)
     error: str | None = None
     usage: TransactionUsageSummary = Field(default_factory=TransactionUsageSummary)
+    # Situated-intent provenance (None for classic / deterministic turns).
+    situated_digest: SituatedDigest | None = None
+    situated_intent: SituatedIntent | None = None
 
 
 def _stage_usage_from_event(event: UsageEvent) -> StageUsageSummary:

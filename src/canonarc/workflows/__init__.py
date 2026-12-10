@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..models import SituatedDigest, SituatedIntent
 from .consolidation import LLMEpisodeConsolidator
 from .extraction import (
     DEFAULT_EXTRACTION_INSTRUCTIONS,
@@ -19,7 +20,15 @@ from .extraction import (
     normalize_delta_impl,
 )
 from .inflection import LLMInflectionGenerator
-from .runner import ExtractionOutcome, StepRunner, StepRunResult
+from .intent import (
+    IntentSynthesisMode,
+    IntentSynthesizer,
+    LLMIntentSynthesizer,
+    apply_intent_to_context,
+    build_intent_synthesis_prompt,
+    build_situated_digest,
+)
+from .runner import ExtractionOutcome, PreparedTurn, StepRunner, StepRunResult
 from .traces import (
     DraftAuditTrace,
     KnownEntityScope,
@@ -37,11 +46,17 @@ __all__ = [
     "ExtractionConfig",
     "ExtractionOutcome",
     "ExtractionSchemaOptions",
+    "IntentSynthesisMode",
+    "IntentSynthesizer",
     "KnownEntityScope",
     "LLMEpisodeConsolidator",
     "LLMInflectionGenerator",
+    "LLMIntentSynthesizer",
     "LLMVoiceQualityScorer",
+    "PreparedTurn",
     "PromptAdapter",
+    "SituatedDigest",
+    "SituatedIntent",
     "StageUsageSummary",
     "StepRunResult",
     "StepRunner",
@@ -51,8 +66,11 @@ __all__ = [
     "VocabularyMode",
     "VocabularySnapshot",
     "VoiceHarvestTrace",
+    "apply_intent_to_context",
     "build_extraction_messages_impl",
     "build_extraction_schema",
+    "build_intent_synthesis_prompt",
+    "build_situated_digest",
     "canonicalize_vocabulary_token",
     "extract_vocabulary_from_snapshot",
     "format_compact_entity_roster",
