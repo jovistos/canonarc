@@ -75,6 +75,51 @@ from ._vocabulary import (  # noqa: F401
 from .traces import KnownEntityScope
 
 
+def _needs_vocabulary_snapshot_edges(
+    policy: WorldPolicy,
+    vocabulary: VocabularyConfig | None,
+) -> bool:
+    """True only when causal vocabulary harvesting needs Tier 2 snapshot edges."""
+    return bool(
+        vocabulary is not None
+        and vocabulary.mode == "reuse_or_mint"
+        and policy.graph.has_tier(2)
+    )
+
+
+def _needs_snapshot_edges(
+    policy: WorldPolicy,
+    extraction: ExtractionConfig | None,
+) -> bool:
+    """Extraction-config-aware wrapper around :func:`_needs_vocabulary_snapshot_edges`."""
+    return _needs_vocabulary_snapshot_edges(
+        policy, extraction.vocabulary if extraction is not None else None
+    )
+
+
+def _needs_vocabulary_snapshot_episodes(
+    policy: WorldPolicy,
+    vocabulary: VocabularyConfig | None,
+) -> bool:
+    """True only when causal vocabulary harvesting needs Tier 6 snapshot episodes."""
+    return bool(
+        vocabulary is not None
+        and vocabulary.mode == "reuse_or_mint"
+        and vocabulary.include_episode_predicates
+        and policy.graph.has_tier(6)
+    )
+
+
+def _needs_snapshot_episodes(
+    policy: WorldPolicy,
+    extraction: ExtractionConfig | None,
+) -> bool:
+    """Extraction-config-aware wrapper around :func:`_needs_vocabulary_snapshot_episodes`."""
+    return _needs_vocabulary_snapshot_episodes(
+        policy, extraction.vocabulary if extraction is not None else None
+    )
+
+
 def normalize_delta_for_timeline(
     timeline: Any,
     delta: StepDelta,
@@ -84,16 +129,26 @@ def normalize_delta_for_timeline(
     fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
     fuzzy_match_record_alias: bool | None = None,
     matches_out: list[FuzzyEntityMatch] | None = None,
+    vocabulary: VocabularyConfig | None = None,
 ) -> StepDelta:
     """Convenience Layer 3 wrapper applying :func:`normalize_delta_impl` to a Timeline handle."""
+    include_edges = _needs_vocabulary_snapshot_edges(timeline.policy, vocabulary)
+    include_episodes = _needs_vocabulary_snapshot_episodes(
+        timeline.policy, vocabulary
+    )
     return normalize_delta_impl(
-        timeline.snapshot(step, include_edges=False),
+        timeline.snapshot(
+            step,
+            include_edges=include_edges,
+            include_episodes=include_episodes,
+        ),
         delta,
         step=step,
         fuzzy_match_max_edit_distance=fuzzy_match_max_edit_distance,
         fuzzy_match_mode=fuzzy_match_mode,
         fuzzy_match_record_alias=fuzzy_match_record_alias,
         matches_out=matches_out,
+        vocabulary=vocabulary,
     )
 
 
@@ -112,7 +167,11 @@ def build_extraction_messages_for_timeline(
 ) -> tuple[str, str]:
     """Convenience Layer 3 wrapper building extraction messages from a Timeline handle."""
     return build_extraction_messages_impl(
-        timeline.snapshot(max(0, ctx.step - 1), include_edges=False),
+        timeline.snapshot(
+            max(0, ctx.step - 1),
+            include_edges=_needs_snapshot_edges(timeline.policy, extraction),
+            include_episodes=_needs_snapshot_episodes(timeline.policy, extraction),
+        ),
         timeline.policy,
         ctx,
         scene_text,

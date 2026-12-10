@@ -11,6 +11,7 @@ from ..engine.snapshot import TimelineSnapshot
 from ..keys import (
     alias_subject_key,
     edge_subject_key,
+    is_masked_entity_id,
     parse_alias_subject_key,
     parse_edge_subject_key,
 )
@@ -27,6 +28,12 @@ from ..resolver import (
     emit_continuity_warning,
     find_fuzzy_entity_match,
     infer_entity_kind_from_id,
+)
+from ._vocabulary import (
+    VocabularyConfig,
+    VocabularySnapshot,
+    canonicalize_vocabulary_token,
+    extract_vocabulary_from_snapshot,
 )
 
 
@@ -346,6 +353,111 @@ def _normalize_and_merge_entity_deltas(
     return list(merged_by_id.values())
 
 
+def _normalize_state_keys(
+    state_dict: dict[str, Any],
+    known_keys: Sequence[str],
+) -> dict[str, Any]:
+    """Canonicalizes state keys; later duplicate canonical keys win deterministically."""
+    normalized: dict[str, Any] = {}
+    for key, value in state_dict.items():
+        if isinstance(key, str) and key.strip() and not key.startswith("_"):
+            normalized[canonicalize_vocabulary_token(key, known_keys)] = value
+        else:
+            normalized[key] = value
+    return normalized
+
+
+def _normalize_entity_vocabulary(
+    entity_deltas: Sequence[Any],
+    snapshot: TimelineSnapshot,
+    vocab: VocabularySnapshot,
+    config: VocabularyConfig,
+    policy: WorldPolicy,
+) -> list[Any]:
+    known_kinds = vocab.entity_kinds
+    state_keys_by_kind = dict(vocab.state_keys_by_kind)
+    global_state_keys = list(state_keys_by_kind.get("*", ()))
+    engine_state_keys = ["location_id", policy.graph.entity_disguise_key]
+    snapshot_kinds = {
+        entity.entity_id: entity.kind
+        for entity in snapshot.entities
+        if not is_masked_entity_id(entity.entity_id)
+    }
+
+    normalized_deltas: list[Any] = []
+    for entity_delta in entity_deltas:
+        updates: dict[str, Any] = {}
+        kind_for_keys: str | None
+        if isinstance(entity_delta.kind, str) and entity_delta.kind.strip():
+            canonical_kind = canonicalize_vocabulary_token(
+                entity_delta.kind, known_kinds
+            )
+            if canonical_kind != entity_delta.kind:
+                updates["kind"] = canonical_kind
+            kind_for_keys = canonical_kind
+        else:
+            kind_for_keys = snapshot_kinds.get(entity_delta.entity_id)
+
+        if config.include_state_keys and entity_delta.state:
+            known_keys = [
+                *(state_keys_by_kind.get(kind_for_keys, ()) if kind_for_keys else ()),
+                *global_state_keys,
+                *engine_state_keys,
+            ]
+            canonical_state = _normalize_state_keys(entity_delta.state, known_keys)
+            if canonical_state != entity_delta.state:
+                updates["state"] = canonical_state
+
+        normalized_deltas.append(
+            entity_delta.model_copy(update=updates) if updates else entity_delta
+        )
+    return normalized_deltas
+
+
+def _build_known_relation_types(
+    vocab: VocabularySnapshot,
+    policy: WorldPolicy,
+) -> tuple[str, ...]:
+    """Includes engine-configured layer names so they are never token-mangled."""
+    known = list(vocab.relation_types)
+    for layer_name in (policy.graph.facade_relation, *policy.graph.edge_layer_order):
+        if isinstance(layer_name, str) and layer_name and layer_name not in known:
+            known.append(layer_name)
+    return tuple(known)
+
+
+def _normalize_edge_vocabulary(
+    edges: Sequence[Any],
+    norm_relation_type: Callable[[str], str],
+) -> list[Any]:
+    normalized_edges: list[Any] = []
+    for edge in edges:
+        relation_type = edge.relation_type
+        if isinstance(relation_type, str) and relation_type.strip():
+            canonical_relation = norm_relation_type(relation_type)
+            if canonical_relation != relation_type:
+                edge = edge.model_copy(update={"relation_type": canonical_relation})
+        normalized_edges.append(edge)
+    return normalized_edges
+
+
+def _normalize_episode_vocabulary(
+    episodes: Sequence[EpisodeInput],
+    vocab: VocabularySnapshot,
+) -> list[EpisodeInput]:
+    normalized_episodes: list[EpisodeInput] = []
+    for episode in episodes:
+        predicate = episode.predicate
+        if isinstance(predicate, str) and predicate.strip():
+            canonical_predicate = canonicalize_vocabulary_token(
+                predicate, vocab.episode_predicates
+            )
+            if canonical_predicate != predicate:
+                episode = episode.model_copy(update={"predicate": canonical_predicate})
+        normalized_episodes.append(episode)
+    return normalized_episodes
+
+
 def _resolve_guard_config(
     policy: WorldPolicy,
     *,
@@ -469,6 +581,8 @@ def _make_target_key_normalizer(
     norm_id: Callable[[str], str],
     ep_id_map: dict[str, str],
     alias_owner_by_surface: dict[str, str],
+    *,
+    norm_relation_type: Callable[[str], str] | None = None,
 ) -> Callable[[str, str], str]:
     def _norm_target_key(target_type: str, target_key: str) -> str:
         if target_type == "episode":
@@ -489,10 +603,13 @@ def _make_target_key_normalizer(
         if target_type == "edge":
             parsed_edge = parse_edge_subject_key(target_key)
             if parsed_edge is not None:
+                relation_type = parsed_edge.relation_type
+                if norm_relation_type is not None and relation_type.strip():
+                    relation_type = norm_relation_type(relation_type)
                 return edge_subject_key(
                     norm_id(parsed_edge.source_id),
                     norm_id(parsed_edge.target_id),
-                    parsed_edge.relation_type,
+                    relation_type,
                 )
         return target_key
 
@@ -525,6 +642,7 @@ def normalize_delta_impl(
     fuzzy_match_mode: Literal["canonicalize", "warn"] | None = None,
     fuzzy_match_record_alias: bool | None = None,
     matches_out: list[FuzzyEntityMatch] | None = None,
+    vocabulary: VocabularyConfig | None = None,
 ) -> StepDelta:
     """Normalizes canonical names/aliases into entity_ids and resolves intra-step episode IDs."""
     policy = snapshot.policy
@@ -533,6 +651,19 @@ def normalize_delta_impl(
     tl = snapshot.timeline_id
     entities = list(snapshot.entities)
     aliases = list(snapshot.aliases)
+
+    vocab_snapshot: VocabularySnapshot | None = None
+    norm_relation_type: Callable[[str], str] | None = None
+    if vocabulary is not None and vocabulary.enabled and vocabulary.normalize_tokens:
+        vocab_snapshot = extract_vocabulary_from_snapshot(
+            snapshot, vocabulary, graph=policy.graph
+        )
+        known_relation_types = _build_known_relation_types(vocab_snapshot, policy)
+
+        def _canonicalize_relation(raw: str) -> str:
+            return canonicalize_vocabulary_token(raw, known_relation_types)
+
+        norm_relation_type = _canonicalize_relation
 
     eff_cfg = _resolve_guard_config(
         policy,
@@ -559,9 +690,20 @@ def normalize_delta_impl(
         source_entities, _norm_id, lookup, location_ids, ep_id_map
     )
     norm_edges = _normalize_edges(delta.edges, _norm_id, ep_id_map)
+    if vocab_snapshot is not None and vocabulary is not None:
+        norm_entities = _normalize_entity_vocabulary(
+            norm_entities, snapshot, vocab_snapshot, vocabulary, policy
+        )
+        if norm_relation_type is not None:
+            norm_edges = _normalize_edge_vocabulary(norm_edges, norm_relation_type)
+        if vocabulary.include_episode_predicates or vocabulary.seed_episode_predicates:
+            norm_episodes = _normalize_episode_vocabulary(norm_episodes, vocab_snapshot)
     alias_owner_by_surface = _build_alias_owner_by_surface(alias_pool, source_entities)
     _norm_target_key = _make_target_key_normalizer(
-        _norm_id, ep_id_map, alias_owner_by_surface
+        _norm_id,
+        ep_id_map,
+        alias_owner_by_surface,
+        norm_relation_type=norm_relation_type,
     )
     norm_epistemics = _normalize_epistemics(
         delta.epistemic_updates, _norm_id, _norm_target_key

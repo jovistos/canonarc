@@ -18,6 +18,8 @@ from ..models import (
 from .extraction import (
     ExtractionConfig,
     PromptAdapter,
+    _needs_snapshot_edges,
+    _needs_snapshot_episodes,
     build_extraction_messages_impl,
     normalize_delta_impl,
 )
@@ -101,7 +103,15 @@ class StepRunner:
         if self.extractor is None:
             raise ValueError("No DeltaExtractor configured on StepRunner.")
         system_prompt, user_prompt = build_extraction_messages_impl(
-            self.timeline.snapshot(max(0, ctx.step - 1), include_edges=False),
+            self.timeline.snapshot(
+                max(0, ctx.step - 1),
+                include_edges=_needs_snapshot_edges(
+                    self.timeline.policy, self.extraction
+                ),
+                include_episodes=_needs_snapshot_episodes(
+                    self.timeline.policy, self.extraction
+                ),
+            ),
             self.timeline.policy,
             ctx,
             scene_text,
@@ -120,10 +130,19 @@ class StepRunner:
             raw = self.extractor.extract_delta(system_prompt, user_prompt, scene_text)
         fuzzy: list[FuzzyEntityMatch] = []
         normalized = normalize_delta_impl(
-            self.timeline.snapshot(ctx.step, include_edges=False),
+            self.timeline.snapshot(
+                ctx.step,
+                include_edges=_needs_snapshot_edges(
+                    self.timeline.policy, self.extraction
+                ),
+                include_episodes=_needs_snapshot_episodes(
+                    self.timeline.policy, self.extraction
+                ),
+            ),
             raw,
             step=ctx.step,
             matches_out=fuzzy,
+            vocabulary=self.extraction.vocabulary,
         )
         return ExtractionOutcome(
             raw_delta=raw,
