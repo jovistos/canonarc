@@ -20,6 +20,7 @@ EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "episodic-memory.md",
     "series-bible.md",
     "auditing-and-entity-hygiene.md",
+    "situated-intent.md",
     "extending-canonarc.md",
     "textbook/ch01-stories-are-not-chat-logs.md",
     "textbook/ch02-identity-archetypes-and-mentions.md",

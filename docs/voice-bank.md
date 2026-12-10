@@ -263,6 +263,7 @@ Related service methods:
 
 - `timeline.voice.extract_candidates(text, *, source_text="", step=None, prev_text="", next_text="", lang=None, staged_delta=None) -> list[DialogueCandidate]` runs Gate 1 only.
 - `timeline.voice.resolve_harvest_metadata(*, speaker_id, addressee_id, context, staged_delta, cutoff_step, infer_addressee=True) -> tuple[str | None, dict[str, str]]` resolves the addressee and dyadic metadata in isolation.
+- `timeline.voice.rank_for_targets(speaker_id, targets, *, at_step, query_text="", persona=None, top_k=3) -> list[VoiceExemplar]` performs read-only dyadic exemplar re-ranking for one speaker at `at_step` (zero DB writes, zero LLM calls)—used by `apply_intent_to_context()` to synchronize Tier 5 exemplars when [Situated Intent Synthesis](situated-intent.md) shifts register or tone.
 - `timeline.voice.index(step, exemplars, *, bypass_gate=False) -> list[VoiceExemplar]` indexes exemplars directly through the write pipeline (Gate 2 is enforced unless `bypass_gate=True`).
 
 ### Recommended full loop (`StepRunner`)
