@@ -283,6 +283,51 @@ class VoiceService:
             infer_addressee=infer_addressee,
         )
 
+    def rank_for_targets(
+        self,
+        speaker_id: str,
+        targets: Sequence[tuple[str | None, Mapping[str, str]]],
+        *,
+        at_step: int,
+        query_text: str = "",
+        persona: str | None = None,
+        top_k: int = 3,
+    ) -> list[VoiceExemplar]:
+        """Read-only dyadic exemplar re-ranking for one speaker at ``at_step``.
+
+        Performs zero database writes and zero LLM calls. This is the only Tier 5
+        ranking entry point Layer 3 needs to re-synchronize a speaker's register
+        toward specific addressees after intent synthesis.
+        """
+        graph = self._runtime.policy.graph
+        if not graph.has_tier(5) or top_k <= 0 or not targets:
+            return []
+
+        candidates = self._runtime.store.voice.get_lineage(
+            self._timeline_id, at_step, speaker_id
+        )
+        if persona:
+            persona_candidates = [
+                (ex, emb)
+                for ex, emb in candidates
+                if str(ex.metadata.get(graph.exemplar_persona_key, "")).lower()
+                == persona.lower()
+            ]
+            if persona_candidates:
+                candidates = persona_candidates
+
+        norm_targets = [
+            (addressee_id, dict(constraints))
+            for addressee_id, constraints in targets
+        ]
+        return self._runtime.voice_bank.rank_exemplars_for_targets(
+            query_text=self._runtime.text.strip(query_text),
+            candidates=candidates,
+            targets=norm_targets,
+            policy=self._runtime.policy.voice,
+            top_k=top_k,
+        )
+
     def _filter_eligible_candidates(
         self, candidates: Sequence[DialogueCandidate], require_speaker: bool
     ) -> tuple[list[DialogueCandidate], int]:
