@@ -43,7 +43,7 @@ At runtime, you interact with four core objects:
 
 ### Foundations & Overview
 - [**Quickstart (5 Minutes)**](quickstart.md) — Install, retrieval pipeline diagram, and a 50-line offline runnable example exercising entities, stances, episodes, POV anti-metagaming, and branching.
-- [**Textbook: *Stateful Narrative Intelligence***](textbook/index.md) — Bottom-up, intuition-first conceptual textbook teaching narrative time, identity, asymmetric social graphs, causality, Theory of Mind, and character voice from first principles with worked traces and full exercise solutions *(Parts I–III: Chapters 1–10 available now)*.
+- [**Textbook: *Stateful Narrative Intelligence***](textbook/index.md) — Bottom-up, intuition-first conceptual textbook teaching narrative time, identity, asymmetric social graphs, causality, Theory of Mind, character voice, storage internals, and production QA from first principles *(Complete 12-chapter edition with 60 solved exercises)*.
 - [**Handbook (Comprehensive Study Book)**](handbook.md) — Ground-up practitioner's manual covering all 6 tiers, SQLite Schema v3 CTE trace, voice math, episodic ranker, live LLM loop, production guardrails, and the runnable Arthur & Merlin capstone.
 - [**Domains of Application**](domains-of-application.md) — Primary domains, adjacent domains, capability matrix, and when *not* to use `canonarc`.
 
@@ -55,7 +55,8 @@ At runtime, you interact with four core objects:
 - [**Epistemic State, Common Knowledge & POV Projection**](epistemics-and-pov.md) — Unified `epistemic_states`, $O(N)$ common knowledge, higher-order beliefs, stale watermarks, disguise piercing, deceived-POV vector isolation, `epistemic_diff`, `ObservabilityPolicy`, and recap/cohort helpers.
 
 ### Production Guides & Workflows
-- [**Prompt Adapters & World Policies**](presets.md) — Built-in adapters (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`), `WorldPolicy` tree, domain policy factories, custom adapters, and tier profiles.
+- [**Prompt Adapters & World Policies**](presets.md) — Built-in adapters (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SituatedPromptAdapter`), `WorldPolicy` tree, domain policy factories, custom adapters, and tier profiles.
+- [**Situated Intent Synthesis**](situated-intent.md) — Optional pre-generation Mind layer (`build_situated_digest`, `LLMIntentSynthesizer`, `apply_intent_to_context`, `SituatedPromptAdapter`, `StepRunner.prepare_turn`) converting POV state, causal trajectories, facade splits, and subjective bystander secrecy into behavioral intentions and dyadic Voice Bank overrides.
 - [**Series Bible: Bootstrapping, Export & Sync**](series-bible.md) — Sequential LLM bootstrapping, conflict review, CSV/JSON/Markdown export with provenance & Excel BOM, and idempotent `sync_if_changed()`.
 - [**Auditing, Repair Loops & Entity Hygiene**](auditing-and-entity-hygiene.md) — Deterministic 9-rule QA engine (`AuditService`), pre-commit draft repair loops, morphological inflections, `FuzzyEntityGuardConfig`, duplicate scanning, and atomic `entities.merge()`.
 - [**Extending `canonarc`**](extending-canonarc.md) — `WorldPlugins`, canonical `canonarc.keys`, `TextProcessor` masking vs. stripping, sliding-window `prev_text` halo, and custom plugin recipes (`EpisodeRanker`, `ObservabilityPolicy`, `EngineHooks`, `StorageBackend`).

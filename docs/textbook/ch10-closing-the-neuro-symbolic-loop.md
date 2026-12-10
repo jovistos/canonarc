@@ -1,4 +1,4 @@
-[← Previous: Chapter 9](ch09-character-voice-and-anti-drift-gates.md) | [Book Home](index.md) | [Appendices →](appendices.md)
+[← Previous: Chapter 9](ch09-character-voice-and-anti-drift-gates.md) | [Book Home](index.md) | [Next: Chapter 11 →](ch11-under-the-hood-storage-and-recursive-sql.md)
 
 ---
 
@@ -373,4 +373,4 @@ Only two big engineering questions remain for **Part IV — Systems Internals, P
 
 ---
 
-[← Previous: Chapter 9](ch09-character-voice-and-anti-drift-gates.md) | [Book Home](index.md) | [Appendices →](appendices.md)
+[← Previous: Chapter 9](ch09-character-voice-and-anti-drift-gates.md) | [Book Home](index.md) | [Next: Chapter 11 →](ch11-under-the-hood-storage-and-recursive-sql.md)

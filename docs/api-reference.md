@@ -662,6 +662,57 @@ class VoiceExemplar(BaseModel):
     match_score: float = 0.0             # retrieval-only annotation
 ```
 
+### Situated intent models
+
+```python
+MAX_BEHAVIORAL_GOALS = 4
+StanceMode = Literal["direct", "guarded", "deflecting", "concealing", "confrontational"]
+
+class BystanderEpistemicCue(BaseModel):
+    bystander_id: str
+    unshared_episode_ids: list[str] = []
+    divergent_targets: list[str] = []
+
+class StateTrajectoryCue(BaseModel):
+    subject_key: str
+    shifts: dict[str, tuple[Any, Any]] = {}
+    prior_step: int | None = None
+    caused_by_episode_id: str | None = None
+    caused_by_summary: str | None = None
+    reason: str | None = None
+
+class FacadeDivergenceCue(BaseModel):
+    target_id: str
+    inner_stance: dict[str, Any] = {}
+    outer_facade: dict[str, Any] = {}
+
+class SituatedDigest(BaseModel):
+    focal_entity_id: str
+    step: int
+    co_present_ids: list[str] = []
+    private_state: dict[str, Any] = {}
+    trajectories: list[StateTrajectoryCue] = []
+    facade_divergences: list[FacadeDivergenceCue] = []
+    bystander_cues: list[BystanderEpistemicCue] = []
+    unobserved_gap_count: int = 0
+    @property
+    def requires_synthesis(self) -> bool: ...
+
+class DyadicVoiceOverride(BaseModel):
+    addressee_id: str | None = None
+    constraints: dict[str, str] = {}
+
+class SituatedIntent(BaseModel):
+    focal_entity_id: str
+    stance_mode: StanceMode = "direct"
+    appraisal: str = ""
+    active_tensions: list[str] = []
+    relevant_episode_ids: list[str] = []
+    behavioral_goals: list[str] = []        # capped to MAX_BEHAVIORAL_GOALS
+    must_conceal_or_avoid: list[str] = []
+    voice_overrides: list[DyadicVoiceOverride] = []
+```
+
 ---
 
 ## Layer 1 — Storage (`canonarc.store`)
@@ -1224,6 +1275,12 @@ def harvest(self, text: str, *, step: int, context: StepContext,
 
 def index(self, step: int, exemplars: Sequence[VoiceExemplar], *,
           bypass_gate: bool = False) -> list[VoiceExemplar]: ...
+
+def rank_for_targets(self, speaker_id: str,
+                     targets: Sequence[tuple[str | None, Mapping[str, str]]], *,
+                     at_step: int, query_text: str = "",
+                     persona: str | None = None,
+                     top_k: int = 3) -> list[VoiceExemplar]: ...
 ```
 
 `VoiceHarvestResult` carries `exemplars`, `candidates_extracted`,
@@ -1363,13 +1420,25 @@ class StepRunner:
     def __init__(self, timeline: Timeline, *, adapter: PromptAdapter | None = None,
                  extractor: DeltaExtractor | None = None,
                  auditor: AuditService | None = None,
-                 extraction: ExtractionConfig | None = None) -> None: ...
+                 extraction: ExtractionConfig | None = None,
+                 intent_synthesizer: IntentSynthesizer | None = None) -> None: ...
 
     def extract_delta(self, ctx: StepContext, scene_text: str, *,
                       prev_text: str = "", next_text: str = "",
                       known_entity_scope: KnownEntityScope = "scene",
                       max_roster_entities: int | None = None,
                       usage: UsageCollector | None = None) -> ExtractionOutcome: ...
+
+    def prepare_turn(self, step: int, stimulus: str = "", *,
+                     query: RetrievalQuery,
+                     coordinates: StepCoordinates | None = None,
+                     focal_entity_id: str | None = None,
+                     mode: IntentSynthesisMode = "auto",
+                     prune_episodes: bool = True,
+                     keep_causal_pins: bool = True,
+                     rerank_voice: bool = True,
+                     include_bystander_diffs: bool = True,
+                     allow_omniscient: bool = False) -> PreparedTurn: ...
 
     def run_step(self, step: int, scene_text: str, *,
                  query: RetrievalQuery | None = None,
@@ -1380,11 +1449,19 @@ class StepRunner:
                  checkpoint_metadata: dict[str, Any] | None = None,
                  prev_text: str = "", next_text: str = "",
                  known_entity_scope: KnownEntityScope = "scene",
-                 max_roster_entities: int | None = None) -> StepRunResult: ...
+                 max_roster_entities: int | None = None,
+                 prepared_turn: PreparedTurn | None = None,
+                 digest: SituatedDigest | None = None,
+                 intent: SituatedIntent | None = None) -> StepRunResult: ...
 ```
 
-`run_step()` executes retrieve → optional draft audit → extract → optional voice
-harvest → one atomic commit, and returns the commit plus a `StepTrace`.
+`prepare_turn()` retrieves a context, builds a deterministic `SituatedDigest`,
+optionally runs `intent_synthesizer` under the `"intent_synthesis"` usage stage,
+projects the intent onto a copy of the context, and renders the prompt—without
+writing to the timeline. `run_step()` executes retrieve → optional draft audit →
+extract → optional voice harvest → one atomic commit, merges `prepared_turn.usage`
+when provided, and returns the commit plus a `StepTrace` (explicit `digest=` /
+`intent=` overrides win over `prepared_turn` for counterfactual tweaks).
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -1393,6 +1470,16 @@ class ExtractionOutcome:
     normalized_delta: StepDelta
     fuzzy_matches: tuple[FuzzyEntityMatch, ...] = ()
     skipped_by_policy: bool = False
+
+@dataclass(frozen=True)
+class PreparedTurn:
+    raw_context: StepContext
+    context: StepContext
+    digest: SituatedDigest
+    intent: SituatedIntent | None
+    rendered_prompt: str
+    synthesizer_invoked: bool
+    usage: UsageCollector
 
 @dataclass(frozen=True, slots=True)
 class StepRunResult:
@@ -1449,6 +1536,8 @@ class StepTrace(BaseModel):
     indexed_exemplar_ids: list[str] = []
     error: str | None = None
     usage: TransactionUsageSummary
+    situated_digest: SituatedDigest | None = None
+    situated_intent: SituatedIntent | None = None
 ```
 
 `TransactionUsageSummary` / `StageUsageSummary` aggregate token, cache, retry,
@@ -1509,12 +1598,40 @@ bounds the roster on large corpora.
 ### LLM workflow adapters
 
 - `LLMEpisodeConsolidator(client: JsonCompletionClient, *, max_retries=1, max_tokens=512, temperature=0.0, min_salience=4.5, max_salience=7.5)` — Tier 6 batch summarizer.
+- `LLMIntentSynthesizer(client: JsonCompletionClient, *, max_retries=1, max_tokens=512, temperature=0.0)` — pre-generation situated intent synthesizer.
 - `LLMVoiceQualityScorer(extractor: JsonCompletionClient, *, batch_size=15, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=..., fallback_scorer=None)` — batched Gate-2 judge.
 - `LLMInflectionGenerator(extractor: JsonCompletionClient, *, cache_dir=None, max_tokens=None, temperature=0.0, max_retries=1, system_prompt=...)` — batched morphological inflections.
-- `DEFAULT_EXTRACTION_INSTRUCTIONS`, `build_consolidation_prompt(...)`.
+- `DEFAULT_EXTRACTION_INSTRUCTIONS`, `build_consolidation_prompt(...)`, `build_intent_synthesis_prompt(...)`.
 
-All three share the `JsonCompletionClient` protocol and unified `UsageCollector` /
+All four share the `JsonCompletionClient` protocol and unified `UsageCollector` /
 `record_usage` telemetry.
+
+### Situated intent synthesis
+
+Exported from `canonarc.workflows` (see [Situated Intent Synthesis](situated-intent.md)):
+
+```text
+IntentSynthesisMode = Literal["auto", "always", "deterministic"]
+
+class IntentSynthesizer(Protocol):
+    def synthesize(self, ctx: StepContext, digest: SituatedDigest, *,
+                   stimulus: str = "") -> SituatedIntent: ...
+
+build_situated_digest(timeline: Timeline, ctx: StepContext, *,
+                      focal_entity_id: str | None = None,
+                      cutoff_step: int | None = None,
+                      include_bystander_diffs: bool = True,
+                      allow_omniscient: bool = False) -> SituatedDigest
+
+build_intent_synthesis_prompt(ctx: StepContext, digest: SituatedDigest, *,
+                              stimulus: str = "") -> tuple[str, str]
+
+apply_intent_to_context(timeline: Timeline, ctx: StepContext, intent: SituatedIntent, *,
+                        query_text: str = "", prune_episodes: bool = True,
+                        keep_causal_pins: bool = True, rerank_voice: bool = True,
+                        top_k_voice: int | None = None,
+                        cutoff_step: int | None = None) -> StepContext
+```
 
 ---
 
@@ -1543,6 +1660,7 @@ Every adapter implements:
 | `SimulationAdapter` | Multi-agent simulations | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
 | `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, epistemic-safe defaults |
 | `NarrativeToMAdapter` | Prose Theory-of-Mind | slim extraction schema (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS`) |
+| `SituatedPromptAdapter` | Composable wrapper for any `PromptAdapter` | `include_digest_when_no_intent`, `section_header`, `render_turn(ctx, *, digest=None, intent=None)` (+ `format_situated_block`, `DEFAULT_SITUATED_SECTION_HEADER`) |
 
 Pure policy factories (`canonarc.presets`):
 

@@ -264,6 +264,26 @@ Perspective: What Anne knows about Sally's knowledge
 - [Step 3 | item_transfer @ Kitchen] Anne hid the marble in the basket while Sally was outside.
 ```
 
+### 1.6 `SituatedPromptAdapter` (Composable Subtext & Intent Decorator)
+
+`SituatedPromptAdapter` wraps **any** `PromptAdapter` (`InteractiveFictionAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SimulationAdapter`, or a custom adapter) without changing the `ContextRenderer.render(ctx) -> str` protocol:
+
+```python
+from canonarc.presets import InteractiveFictionAdapter, SituatedPromptAdapter
+
+adapter = SituatedPromptAdapter(
+    InteractiveFictionAdapter(),
+    include_digest_when_no_intent=True,
+    section_header="#### Situated Subtext & Response Directives:",
+)
+```
+
+- `render(ctx)` delegates cleanly to `base.render(ctx)` for full `ContextRenderer` compatibility.
+- `extraction_instructions()` and `extraction_schema(config)` delegate to `base`.
+- `render_turn(ctx, *, digest=None, intent=None)` renders `base.render(ctx)` and appends a compact behavioral directive section via `format_situated_block(...)` when `intent` is present or when `digest` contains actionable cues (`digest.requires_synthesis` or `digest.unobserved_gap_count`). On routine turns with no actionable cues, it returns `base.render(ctx)` unchanged.
+
+See [Situated Intent Synthesis](situated-intent.md) for the full `StepRunner.prepare_turn()` + `LLMIntentSynthesizer` workflow.
+
 ---
 
 ## 2. `WorldPolicy` and Its Tree

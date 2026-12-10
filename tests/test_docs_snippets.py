@@ -20,6 +20,7 @@ EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "episodic-memory.md",
     "series-bible.md",
     "auditing-and-entity-hygiene.md",
+    "situated-intent.md",
     "extending-canonarc.md",
     "textbook/ch01-stories-are-not-chat-logs.md",
     "textbook/ch02-identity-archetypes-and-mentions.md",
@@ -31,6 +32,8 @@ EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "textbook/ch08-remembering-what-matters-salience-and-consolidation.md",
     "textbook/ch09-character-voice-and-anti-drift-gates.md",
     "textbook/ch10-closing-the-neuro-symbolic-loop.md",
+    "textbook/ch11-under-the-hood-storage-and-recursive-sql.md",
+    "textbook/ch12-engineering-and-evaluating-at-scale.md",
     "textbook/appendices.md",
 )
 
@@ -286,3 +289,40 @@ def test_textbook_part3_no_forward_api_leaks() -> None:
                     if token in block:
                         leaks.append((rel_path, token))
     assert leaks == [], f"Part III textbook code blocks leaked forward APIs: {leaks}"
+
+
+def test_textbook_part4_and_completeness() -> None:
+    """Verifies Part IV forward-leak discipline and full 12-chapter textbook completeness."""
+    textbook_dir = DOCS_DIR / "textbook"
+    expected_chapters = [
+        "ch01-stories-are-not-chat-logs.md",
+        "ch02-identity-archetypes-and-mentions.md",
+        "ch03-asymmetric-social-multigraph.md",
+        "ch04-change-events-and-causality.md",
+        "ch05-branching-realities-and-counterfactual-time.md",
+        "ch06-epistemic-logic-1-knowledge-and-stale-worlds.md",
+        "ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md",
+        "ch08-remembering-what-matters-salience-and-consolidation.md",
+        "ch09-character-voice-and-anti-drift-gates.md",
+        "ch10-closing-the-neuro-symbolic-loop.md",
+        "ch11-under-the-hood-storage-and-recursive-sql.md",
+        "ch12-engineering-and-evaluating-at-scale.md",
+    ]
+    for filename in ("index.md", "appendices.md", *expected_chapters):
+        assert (textbook_dir / filename).exists(), f"Missing textbook file: {filename}"
+
+    # Chapter 11 must not forward-leak Chapter 12 Layer 3 hygiene toolkits
+    ch11_text = (textbook_dir / expected_chapters[10]).read_text(encoding="utf-8")
+    for block in _PY_BLOCK_RE.findall(ch11_text):
+        for token in ("BibleService", "AuditService", "FuzzyEntityGuardConfig", "entities.merge("):
+            assert token not in block, f"Chapter 11 leaked Chapter 12 API: {token}"
+
+    # Zero remaining "(Planned" placeholders anywhere in the completed textbook
+    for md_path in sorted(textbook_dir.glob("*.md")):
+        assert "*(Planned" not in md_path.read_text(encoding="utf-8"), f"Stale Planned marker in {md_path.name}"
+
+    # Sequential Next-chapter chain from Ch. 1 -> Ch. 12 -> appendices.md
+    for idx, ch_file in enumerate(expected_chapters):
+        content = (textbook_dir / ch_file).read_text(encoding="utf-8")
+        next_target = expected_chapters[idx + 1] if idx + 1 < len(expected_chapters) else "appendices.md"
+        assert f"]({next_target})" in content, f"{ch_file} does not link forward to {next_target}"

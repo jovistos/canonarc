@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -351,6 +351,13 @@ class UsageCollector:
         """Returns a snapshot copy of all captured events, in completion order."""
         with self._lock:
             return list(self._events)
+
+    def extend(self, events: Sequence[UsageEvent]) -> None:
+        """Merges previously collected events (e.g. from ``StepRunner.prepare_turn``)."""
+        if not events:
+            return
+        with self._lock:
+            self._events.extend(events)
 
     def __bool__(self) -> bool:
         return bool(self.events)

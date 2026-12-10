@@ -49,7 +49,7 @@ Every chapter follows the same predictable rhythm designed for active learning:
    - **Tier A (Conceptual):** Pencil-and-paper questions you can solve without a computer.
    - **Tier B (Guided Coding Labs):** Hands-on Python exercises with clear pass criteria.
    - **Tier C (Design Challenge):** Open-ended architectural thought experiments.
-   - *Full collapsible solutions for all Tier A and Tier B problems live in [Appendix D](appendices.md#appendix-d-full-solutions-to-parts-iiii-exercises).*
+   - *Full collapsible solutions for all Tier A and Tier B problems live in [Appendix D](appendices.md#appendix-d-full-solutions-to-exercises-chapters-112).*
 
 ---
 
@@ -105,21 +105,21 @@ Rather than jumping between unrelated toy examples, we will build one living sto
 
 ---
 
-### Part IV — Systems Internals, Production Engineering, and Research Evaluation *(Planned — Milestone 4)*
+### Part IV — Systems Internals, Production Engineering, and Research Evaluation *(Available Now)*
 *Open the storage black box to see how everything resolves in one recursive SQL query, and harden long-running pipelines for production.*
 
-11. **Chapter 11: Under the Hood — Pluggable Storage and Recursive Lineage SQL** *(Planned)*
-    *`StorageBackend` repositories, SQLite Schema v3, deriving the 3-stage recursive lineage + window-function CTE, FTS5 pre-filtering, and resumable `plan_resume()` checkpoints.*
-12. **Chapter 12: Engineering & Evaluating at Scale — Bibles, QA Loops, Hygiene, and Benchmarks** *(Planned)*
-    *Series Bible bootstrapping and Excel sync, deterministic 9-rule draft repair loops, fuzzy entity guards and atomic merges, and long-horizon evaluation.*
+11. [**Chapter 11: Under the Hood — Pluggable Storage, Recursive Lineage SQL, and Resumable Checkpoints**](ch11-under-the-hood-storage-and-recursive-sql.md)
+    *`StorageBackend` repositories, SQLite Schema v3, deriving the 3-stage recursive lineage + window-function CTE, FTS5 pre-filtering, `BaseEngineHooks`, and resumable `plan_resume()` checkpoints.*
+12. [**Chapter 12: Engineering & Evaluating at Scale — Series Bibles, Deterministic QA, Entity Hygiene, and Benchmarks**](ch12-engineering-and-evaluating-at-scale.md)
+    *Series Bible bootstrapping and Excel sync, deterministic 9-rule draft repair loops, morphological inflections, fuzzy entity guards, atomic merges, CLI debugging, and long-horizon evaluation.*
 
 ---
 
-### Appendices *(Living Back-Matter — Populated for Parts I–III)*
+### Appendices *(Complete Reference & Solutions — Chapters 1–12)*
 - [**Appendix A: Summary of Conceptual Laws & Visual Legend**](appendices.md#appendix-a-summary-of-conceptual-laws--visual-legend)
 - [**Appendix B: Progressive API Unlock Map**](appendices.md#appendix-b-progressive-api-unlock-map)
 - [**Appendix C: Interdisciplinary Glossary & Further Reading**](appendices.md#appendix-c-interdisciplinary-glossary--further-reading)
-- [**Appendix D: Full Solutions to Parts I–III Exercises (Tier A & Tier B)**](appendices.md#appendix-d-full-solutions-to-parts-iiii-exercises)
+- [**Appendix D: Full Solutions to Exercises — Chapters 1–12 (60 Solved Tier A & Tier B Problems)**](appendices.md#appendix-d-full-solutions-to-exercises-chapters-112)
 
 ---
 
