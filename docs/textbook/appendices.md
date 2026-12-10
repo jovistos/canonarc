@@ -1,16 +1,16 @@
-[← Previous: Chapter 4](ch04-change-events-and-causality.md) | [Book Home](index.md)
+[← Previous: Chapter 10](ch10-closing-the-neuro-symbolic-loop.md) | [Book Home](index.md)
 
 ---
 
-# Appendices (Part I Living Back-Matter)
+# Appendices (Parts I–III Living Back-Matter)
 
-These appendices grow alongside the textbook as Parts II–IV are added.
+These appendices grow alongside the textbook as Part IV is added.
 
 ---
 
 ## Appendix A: Summary of Conceptual Laws & Visual Legend
 
-### Conceptual Laws (Part I)
+### Conceptual Laws (Parts I–III)
 
 | Law | Chapter | Plain-English Invariant |
 | :--- | :-: | :--- |
@@ -18,6 +18,18 @@ These appendices grow alongside the textbook as Parts II–IV are added.
 | **Law 2.1 — Longest-Span Word-Boundary Priority** | [Ch. 2](ch02-identity-archetypes-and-mentions.md#22-conceptual-foundations-things-vs-names) | Surface phrases are matched longest-phrase-first on word boundaries (relaxed for CJK), preventing substring collisions (`"Art"` inside `"Artifact"`) and phrase shadowing (`"wizard"` vs. `"the old wizard"`). |
 | **Law 3.1 — The 1-Hop Scene Boundary** | [Ch. 3](ch03-asymmetric-social-multigraph.md#32-conceptual-foundations-direction-masks-and-scene-boundaries) | Edges with both endpoints on-stage go into `ctx.active_edges`; edges reaching an off-screen neighbor go into `ctx.background_edges` (and that neighbor into `ctx.related_entities`); 2+-hop nodes are excluded. |
 | **Law 4.1 — Causal Provenance Pinning** | [Ch. 4](ch04-change-events-and-causality.md#42-conceptual-foundations-speedometers-dashcams-and-flashback-shields) | Whenever an active scene entity or edge carries `caused_by_episode_id`, that triggering episode is automatically pinned into `ctx.episodes` so the storyteller knows *why* the current state holds. |
+| **Law 5.1 — Fork Isolation & Zero-Copy Inheritance** | [Ch. 5](ch05-branching-realities-and-counterfactual-time.md#52-conceptual-foundations-tree-trunks-bookmarks-and-safe-rollbacks) | A child branch forked at `at_step = F` inherits all ancestor history at `step <= F` without copying data, shadows ancestor writes at `<= F`, and never sees ancestor writes at `step > F`. |
+| **Law 5.2 — Branch-Safe Rollback** | [Ch. 5](ch05-branching-realities-and-counterfactual-time.md#52-conceptual-foundations-tree-trunks-bookmarks-and-safe-rollbacks) | `rollback_to(S)` atomically deletes every record owned by that timeline at `step > S`, and raises `TimelineBranchConflictError` if a direct child forked at `fork_step > S`. |
+| **Law 6.1 — Anti-Metagaming Causal Redaction** | [Ch. 6](ch06-epistemic-logic-1-knowledge-and-stale-worlds.md#62-conceptual-foundations-vr-headsets-open-vs-closed-worlds-and-photo-bookmarks) | Under `POVSpec.single(X)`, observer `X` sees only `X`'s own `private_state`, recalls only episodes visible to `X`, and has `caused_by_episode_id` and `reason` stripped when the causing episode is unseen by `X`. |
+| **Law 6.2 — Zero-Duplication Stale Watermarks** | [Ch. 6](ch06-epistemic-logic-1-knowledge-and-stale-worlds.md#62-conceptual-foundations-vr-headsets-open-vs-closed-worlds-and-photo-bookmarks) | An observation watermarked at `as_of_step = K` projects the entity or edge as it existed at Step `K` (`truth_status = "stale"` after later ground-truth changes) with zero duplicated state payloads. |
+| **Law 7.1 — Disguise & Facade Shielding** | [Ch. 7](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md#72-conceptual-foundations-masks-locked-safes-campfires-and-nested-minds) | Unpierced `"disguise"` aliases project as `masked:<id>` (`persona_name`) with real identity, attributes, and `stance` edges stripped; outward `facade` edges conceal private `stance` edges from non-self observers. |
+| **Law 7.2 — Deceived-POV Vector Isolation** | [Ch. 7](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md#72-conceptual-foundations-masks-locked-safes-campfires-and-nested-minds) | Overridden episode beliefs (`believed_payload`) substitute both summary text and `believed_embedding` **before** ranking, guaranteeing zero ground-truth leakage even under adversarial queries. |
+| **Law 8.1 — Causal Dominance & Salience-Resistant Decay** | [Ch. 8](ch08-remembering-what-matters-salience-and-consolidation.md#82-conceptual-foundations-flashbulb-memories-4-pillars-and-sleep-consolidation) | Causal provenance pins (`+1.00`) dominate episodic retrieval so active causes are never crowded out, while high-salience plot events decay up to 10× slower than low-salience beats. |
+| **Law 8.2 — Safe Memory Consolidation** | [Ch. 8](ch08-remembering-what-matters-salience-and-consolidation.md#82-conceptual-foundations-flashbulb-memories-4-pillars-and-sleep-consolidation) | Consolidation compacts only older low-salience episodes (`<= max_salience`), automatically preserving active causal pins, active deceived beliefs, and child-branch history while anchoring the summary at the last compacted step. |
+| **Law 9.1 — Two-Stage Anti-Drift Gating** | [Ch. 9](ch09-character-voice-and-anti-drift-gates.md#92-conceptual-foundations-the-two-bouncers-and-per-dyad-voice-switching) | Dialogue enters Tier 5 only after clearing both deterministic length/vocabulary-richness bounds (Gate 1) and the quality threshold (Gate 2). |
+| **Law 9.2 — Per-Dyad Hard Register Cascade** | [Ch. 9](ch09-character-voice-and-anti-drift-gates.md#92-conceptual-foundations-the-two-bouncers-and-per-dyad-voice-switching) | Voice retrieval enforces `hard_filter_keys` (`register`) per co-present `(speaker, addressee)` dyad before similarity ranking, deals anchors Round-Robin across listeners, and restricts `masked:<id>` speakers strictly to outward `facade` edges. |
+| **Law 10.1 — Transactional Atomicity & Single-Pass Retrieval** | [Ch. 10](ch10-closing-the-neuro-symbolic-loop.md#102-conceptual-foundations-the-bank-vault-two-loops-five-lenses-and-tier-pruning) | Any unhandled exception inside `with timeline.step(...) as tx:` aborts cleanly without modifying storage; live generation uses `with timeline.step()` to retrieve once, while `StepRunner.run_step()` ingests pre-existing text in one pass. |
+| **Law 10.2 — Adapter/Policy Orthogonality & Tier Pruning** | [Ch. 10](ch10-closing-the-neuro-symbolic-loop.md#102-conceptual-foundations-the-bank-vault-two-loops-five-lenses-and-tier-pruning) | `PromptAdapter`s format `StepContext` without owning world policy; `WorldPolicy` (`TierProfile`) controls active tiers and automatically prunes disabled tiers from extraction prompts and schemas. |
 
 ### Visual Diagram Legend
 - **Solid arrows (`-->`)**: Causal progression, directed relationships (`stance`, `kinship`), or provenance links (`caused_by_episode_id`).
@@ -35,38 +47,63 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **[Chapter 2](ch02-identity-archetypes-and-mentions.md)** | `EntityInput`, `AliasRecord`, `timeline.entities.register()`, `timeline.entities.seed()`, `RetrievalQuery(text=..., mentions=..., fallback_on_empty_mentions=...)`, `StepContext.entities`, `StepContext.resolved_mentions` | Immutable archetypes/exonyms (Tier 1), typed aliases/inflections (Tier 4), and lexical mention resolution. |
 | **[Chapter 3](ch03-asymmetric-social-multigraph.md)** | `EdgeDelta`, `DirectedEdgeRecord`, `StepDelta(edges=[...])`, `RetrievalQuery(edge_types=..., location_id=...)`, `StepContext.active_edges`, `StepContext.background_edges`, `StepContext.related_entities` | Directed asymmetric multigraph edges (`stance`, `facade`, `kinship`), T–V register, co-location pull, and 1-hop scene partitioning. |
 | **[Chapter 4](ch04-change-events-and-causality.md)** | `EntityDelta` (`merge_state`, `remove`), `EpisodeInput`, `EpisodeRecord`, `StepDelta` (`entities`, `episodes`, `is_flashback`, `story_time`), `prior_state`/`prior_step`/`revision_count`, `caused_by_episode_id`, `reason`, `timeline.get_history()` | Rolling state deltas, windowed emotional trajectories, N-ary plot events (Tier 6), causal pinning, tombstones, and flashback protection. |
-| *Chapters 5–12 (Planned)* | Branching & rollback (Ch. 5); POV & epistemics (Ch. 6–7); Salience ranker & consolidation (Ch. 8); Voice Bank gates (Ch. 9); Prompt adapters & `StepRunner` (Ch. 10); Storage CTE & `plan_resume` (Ch. 11); Bibles, QA audits & hygiene (Ch. 12). | Parts II–IV roadmap. |
+| **[Chapter 5](ch05-branching-realities-and-counterfactual-time.md)** | `timeline.branch()` / `world.branch()`, `timeline.rollback_to()`, `TimelineBranchConflictError`, `world.list_timelines()`, `world.delete_timeline()`, `world.diff_timelines()` (`TimelineDiff`), `timeline.export_snapshot()` | Zero-copy Copy-on-Write branching, branch-safe `<1ms` rollback, counterfactual diffs, and flattened portable save-slot files. |
+| **[Chapter 6](ch06-epistemic-logic-1-knowledge-and-stale-worlds.md)** | `POVSpec.single()`, `private_state`, `StepContext.is_pov`, `WorldPolicy(epistemic_default=...)`, `timeline.epistemics.record_belief(..., as_of_step=...)`, `timeline.epistemics.resolve_pov()`, `WorldPlugins(observability=CoLocationObservabilityPolicy(...))` | First-order point-of-view projection, private thoughts, anti-metagaming causal redaction, open vs. closed defaults, and automatic Sally–Anne stale watermarks. |
+| **[Chapter 7](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md)** | `AliasRecord(kind="disguise", persona_name=...)`, `timeline.epistemics.record_common_knowledge()`, `believed_payload`/`is_deceptive`/`status`, `propagate_episode_awareness()`, `POVSpec.nested()`, `POVSpec.multi()`, `timeline.epistemics.diff()`, `ConversationalAnalysisService` | Scoped disguises (`masked:<id>`), facade shielding, deceived-POV vector isolation, $O(N)$ common knowledge, nested/multi POV, subjective vs. omniscient diffs, and absence recaps. |
+| **[Chapter 8](ch08-remembering-what-matters-salience-and-consolidation.md)** | `EpisodicPolicy`, `EpisodicScoringPolicy`, `ConsolidationConfig`, `timeline.episodes` (`query`, `count_consolidatable`, `consolidate`, `consolidate_auto`, `consolidate_chapter`), `Heuristic/CallableEpisodeConsolidator`, `OfflineNgramEmbedder`, `CallableEmbedder`, `EmbedderMismatchError`, `world.reindex_embeddings()` | 4-pillar salience-modulated episodic retrieval, structured episode analytics, safe chapter compaction, and embedder migration. |
+| **[Chapter 9](ch09-character-voice-and-anti-drift-gates.md)** | `VoiceExemplar`, `VoicePolicy`, `IngestionGate`, `VoiceBank`, `Heuristic/CallableVoiceQualityScorer`, `VoiceScoreResult`, `timeline.voice.harvest()`, `timeline.voice.index()`, `RetrievalQuery(top_k_voice=..., voice_constraints=...)` | Two-stage anti-drift dialogue gating (Root-TTR + quality scoring) and per-dyad Round-Robin voice resolution. |
+| **[Chapter 10](ch10-closing-the-neuro-symbolic-loop.md)** | `timeline.step()` (`StepTransaction`), `StepRunner` (`extract_delta`, `run_step`), `StepTrace`, `Callable/OpenAICompatible/CachedDeltaExtractor`, all 5 `PromptAdapter`s & `*_config` factories, `TierProfile`, `GraphPolicy.with_tiers()` | Atomic step transactions, single-pass live vs. ingestion LLM loops, surface-name normalization, domain prompt views, and tier schema pruning. |
+| *Chapters 11–12 (Planned)* | Storage CTE & `plan_resume` (Ch. 11); Bibles, QA audits & entity hygiene (Ch. 12). | Part IV roadmap. |
 
 ---
 
 ## Appendix C: Interdisciplinary Glossary & Further Reading
 
-### Glossary (Part I)
+### Glossary (Parts I–III)
 
 | Term | Plain-English Definition | `canonarc` Equivalent |
 | :--- | :--- | :--- |
 | **Analepsis (Flashback)** | A scene revealed later in reading order (`step`) that occurred earlier in-universe (`story_time`). | `StepDelta(is_flashback=True, story_time=...)` |
 | **Causal Provenance** | A pointer from a current state or relationship back to the plot event that caused it. | `caused_by_episode_id` + `reason` |
+| **Common Ground** | Facts known by every member of a group who also agree on the same believed value. | `POVSpec.multi([...], mode="all")` |
+| **Common Knowledge** | Shared awareness where everyone in a group knows a fact, knows everyone knows it, ad infinitum—stored in $O(N)$ rows. | `record_common_knowledge(group_members=[...])` |
+| **Copy-on-Write Lineage** | Forking a branch by recording only a parent pointer + `fork_step` without copying historical records. | `timeline.branch(at_step=..., name=...)` |
 | **Coreference** | Recognizing that different surface phrases (*"Merlin"*, *"the old wizard"*) refer to the same underlying entity. | `AliasRecord` + `DefaultLexicalResolver` |
+| **Counterfactual Diff** | Comparing two timelines that share a common history up to a fork point to see what diverged. | `world.diff_timelines(a, b, at_step=...)` |
+| **Deceived-POV Vector Isolation** | Embedding a character's false cover story separately (`believed_embedding`) and swapping it before ranking so ground truth never leaks. | `record_belief(..., believed_payload=..., is_deceptive=True)` |
 | **Dramaturgy (Front/Back Stage)** | Goffman's distinction between private internal attitude and outward social performance. | `relation_type="stance"` vs. `relation_type="facade"` |
+| **Episode Consolidation** | Compressing older low-salience episodes into a single chronologically anchored summary while sparing active pins and deceptions. | `timeline.episodes.consolidate_auto()` / `consolidate_chapter()` |
 | **Episodic vs. Semantic Memory** | Tulving's distinction between autobiographical events anchored in time/place vs. current factual state. | Tier 6 `EpisodeRecord` vs. Tiers 1–3 `EntityRecord` / `DirectedEdgeRecord` |
 | **Exonym / Target Name** | The localized form of a proper name in a target language (e.g., `"Arthur"` $\to$ `"Artur"`). | `base_attributes["target_name"]` |
 | ***Fabula* vs. *Syuzhet*** | In-world chronological calendar order vs. the order the storyteller reveals scenes to the audience. | `story_time` vs. `step` |
+| **Higher-Order Nested Belief** | Reasoning about what one character believes another character knows ("what Arthur thinks Merlin knows"). | `POVSpec.nested("char_arthur", "char_merlin")` |
 | **Markovian Amnesia** | Losing awareness of *how* a state arrived at its current value when state is overwritten in place. | Solved by `prior_state`, `prior_step`, `revision_count` |
+| **Masked Persona** | How an unpierced `"disguise"` alias appears to a fooled observer—stripping real identity and `base_attributes`. | `masked:<entity_id>` (`persona_name`) |
 | **Morphological Inflection** | Case-ending variants of a proper noun in inflected languages (`"Artur"` $\to$ `"Arturu"`). | `AliasRecord(kind="inflection")` |
+| **Neuro-Symbolic Loop** | Pairing a fluent neural LLM (prose & extraction) with a deterministic symbolic world engine (temporal, causal & epistemic invariants). | `timeline.step()` + `StepRunner` + `PromptAdapter` |
+| **Open-World vs. Closed-World** | Whether unrecorded entities/edges default to visible ground truth (`"open"`) or hidden (`"closed"`). | `WorldPolicy(epistemic_default="open" | "closed")` |
+| **Per-Dyad Round-Robin Voice** | Resolving voice register constraints per `(speaker, addressee)` pair and dealing exemplars turn-by-turn across co-present listeners. | `VoiceBank` (`rank_exemplars_for_targets`) |
 | **Resolve-on-Write** | Merging deltas into a complete materialized snapshot at commit time for constant-time reads. | `EntityDelta(merge_state=True)` |
+| **Root Type-Token Ratio (Root-TTR)** | Guiraud's length-fair vocabulary richness index (`unique_words / sqrt(total_words)`) powering Gate 1 anti-drift checks. | `IngestionGate` (`min_distinctiveness=0.40`) |
+| **Salience-Modulated Decay** | Exponential memory forgetting whose decay rate slows down as emotional importance (`salience`) rises. | `EpisodicScoringPolicy` (`base_decay_rate`, `salience_decay_resistance`) |
+| **Sally–Anne / Temporal Watermark** | Holding an observer's outdated belief by pointing to a historical revision step (`truth_status="stale"`). | `record_belief(..., as_of_step=K)` / `CoLocationObservabilityPolicy` |
+| **Self-Conditioning Voice Drift** | Autoregressive style collapse caused by naively recycling unfiltered past AI dialogue as future exemplars. | Prevented by Gate 1 + Gate 2 (`timeline.voice.harvest()`) |
+| **Signed Feature Hashing** | Deterministic CRC32 n-gram vectorization with `±1` signs canceling collision bias—zero ML runtimes required. | `OfflineNgramEmbedder(dim=128)` |
+| **Subjective vs. Omniscient Diff** | Comparing `[A]` vs. `[A, B]` (anti-metagaming character view) vs. `[A]` vs. `[B]` against ground truth (GM view). | `epistemics.diff(..., perspective="subjective" | "omniscient")` |
 | **T–V Distinction** | Sociolinguistic contrast between intimate/informal (`ti`, `tu`, `du`) and formal/deferential (`Vi`, `vous`, `Sie`) pronouns. | `EdgeDelta(state={"register": "Vi" | "ti"})` |
+| **TierProfile** | Declarative preset (`LEXICON_ONLY`, `STATE_ONLY`, `FULL`, or custom subset) pruning unused tiers from retrieval and LLM schemas. | `WorldPolicy.lexicon_only()` / `GraphPolicy.with_tiers()` |
 | **Tombstone** | An append-only deletion marker that hides a record from future steps while preserving pre-deletion history. | `EntityDelta(remove=True)` / `EdgeDelta(remove=True)` |
 
-### Selected Further Reading (Part I)
+### Selected Further Reading (Parts I–III)
 - **Narratology:** Gérard Genette, *Narrative Discourse: An Essay in Method* (Cornell University Press, 1980) — foundational treatment of order (*analepsis*), duration, and focalization.
-- **Sociolinguistics:** Roger Brown & Albert Gilman, *"The Pronouns of Power and Solidarity"* (1960) — classic analysis of T–V register shifts in European languages.
+- **Sociolinguistics & Stylometry:** Roger Brown & Albert Gilman, *"The Pronouns of Power and Solidarity"* (1960); Pierre Guiraud, *Les Caractères Statistiques du Vocabulaire* (1954 — Root-TTR).
 - **Sociology / Dramaturgy:** Erving Goffman, *The Presentation of Self in Everyday Life* (1956) — front-stage vs. back-stage social performance.
-- **Cognitive Psychology:** Endel Tulving, *"Episodic and Semantic Memory"* (1972) — why intelligent memory systems separate current state from dated autobiographical events.
+- **Cognitive Psychology & Memory:** Hermann Ebbinghaus, *Memory: A Contribution to Experimental Psychology* (1885); Endel Tulving, *"Episodic and Semantic Memory"* (1972); David Premack & Guy Woodruff (1978); Simon Baron-Cohen, Alan M. Leslie & Uta Frith (1985 — Sally–Anne); Daniel Kahneman, *Thinking, Fast and Slow* (2011).
+- **Computer Science, IR & Generative AI:** Chris Okasaki, *Purely Functional Data Structures* (1998); Ronald Fagin, Joseph Y. Halpern, Yoram Moses & Moshe Y. Vardi, *Reasoning About Knowledge* (MIT Press, 1995); Kilian Weinberger et al., *"Feature Hashing for Large Scale Multitask Learning"* (ICML, 2009); Ilia Shumailov et al., *"AI Models Collapse When Trained on Recursively Generated Data"* (*Nature*, 2024).
 
 ---
 
-## Appendix D: Full Solutions to Part I Exercises
+## Appendix D: Full Solutions to Parts I–III Exercises
 
 ### Chapter 1 Solutions
 
@@ -453,4 +490,708 @@ with World(":memory:") as world:
 
 ---
 
-[← Previous: Chapter 4](ch04-change-events-and-causality.md) | [Book Home](index.md)
+### Chapter 5 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 5.1 (Three-Generation Lineage)</strong></summary>
+
+Walk upward clamping each ancestor at the child's `fork_step`:
+- `route_a2` sees `route_a` clamped at `step <= 40` $\to$ sees `route_a`'s **`step=35`** commit (and does **not** see `route_a`'s `step=50` commit!).
+- `route_a` sees `main` clamped at `step <= 20` $\to$ sees `main`'s **`step=10`** commit (and does **not** see `main`'s `step=30` commit!).
+
+So `route_a2` at `step=60` sees `main@10` followed by `route_a@35` (active revision is `route_a@35`, with `prior_step=10`).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 5.2 (Conflict Guard Boundaries)</strong></summary>
+
+- `main.rollback_to(20)` — **Succeeds** (`route_a` forked at `20`, which is not strictly `> 20`).
+- `main.rollback_to(19)` — **Raises `TimelineBranchConflictError`** (`route_a.fork_step = 20 > 19`).
+- `route_a.rollback_to(30)` — **Raises `TimelineBranchConflictError`** (`route_a2.fork_step = 40 > 30`).
+- `route_a2.rollback_to(10)` — **Succeeds** (`route_a2` has no children; deletes only `route_a2`-owned rows at `step > 10`).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 5.3 (AI Lookahead Tree)</strong></summary>
+
+Fork three temporary sibling branches (`sim_1`, `sim_2`, `sim_3`) from `"main"` at `at_step=40` (`<0.1ms` each, zero copying). Commit each candidate turn on its own branch, inspect the resulting `StepContext` or `world.diff_timelines()`, apply the winning delta onto `"main"` (or promote that branch), and call `world.delete_timeline(name, cascade=True)` on the discarded candidates so `"main"` stays spotless.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 5.4 (Three-Way Choice & Safe Cleanup)</strong></summary>
+
+```python
+from canonarc import StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    main = world.timeline("main")
+    main.entities.register(
+        EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}),
+        step=0,
+    )
+
+    bold = main.branch(at_step=10, name="bold")
+    cautious = main.branch(at_step=10, name="cautious")
+
+    bold.commit_step(20, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "fierce"})]))
+    cautious.commit_step(20, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "guarded"})]))
+
+    diff = world.diff_timelines("bold", "cautious", at_step=30)
+    assert [c.subject_key for c in diff.changed] == ["char_arthur"]
+
+    world.delete_timeline("bold", cascade=True)
+    world.delete_timeline("cautious", cascade=True)
+    main.rollback_to(5)
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 5.5 (Snapshot Round-Trip)</strong></summary>
+
+```python
+import tempfile
+from pathlib import Path
+
+from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with tempfile.TemporaryDirectory() as tmp, World(":memory:") as world:
+    main = world.timeline("main")
+    main.entities.register(
+        EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}),
+        step=0,
+    )
+
+    secret = main.branch(at_step=10, name="secret_ending")
+    secret.commit_step(
+        20,
+        delta=StepDelta(
+            entities=[EntityDelta(entity_id="char_arthur", state={"mood": "triumphant"}, caused_by_episode_id="ep_crown")],
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_crown",
+                    predicate="coronation",
+                    summary="Arthur reclaimed the golden crown of Camelot.",
+                    participants={"char_arthur": "actor"},
+                    witnesses=["char_arthur"],
+                    salience=9.5,
+                )
+            ],
+        ),
+    )
+
+    slot = Path(tmp) / "secret_slot.sqlite"
+    secret.export_snapshot(slot, at_step=25)
+
+    with World(slot) as loaded:
+        tl = loaded.timeline("main")
+        ctx = tl.retrieve_context(25, RetrievalQuery(text="Arthur"))
+        arthur = ctx.entities[0]
+        assert arthur.state["mood"] == "triumphant"
+        assert arthur.prior_state["mood"] == "calm"
+        assert [ep.episode_id for ep in ctx.episodes] == ["ep_crown"]
+```
+
+</details>
+
+---
+
+### Chapter 6 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 6.1 (Observable vs. Private vs. Causal)</strong></summary>
+
+Under `POVSpec.single("char_dana")`:
+1. **Visible:** Elena's observable outward state (`mood="nervous"`).
+2. **Hidden:** Elena's `private_state` (`{"plan": "flee"}` is redacted to `{}`).
+3. **Hidden:** Both `ep_tamper_5` and Elena's `reason` / `caused_by_episode_id` (stripped to `None` because Dana did not witness `ep_tamper_5`).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 6.2 (Open vs. Closed World)</strong></summary>
+
+- Under `epistemic_default="open"`: Because no restricting watermark exists for `char_guard`, `item_secret_key` falls back to visible ground truth.
+- Under `epistemic_default="closed"`: Because `char_guard` has never observed or heard about `item_secret_key`, it is **completely hidden** from `ctx.entities`!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 6.3 (Manual Watermark Trace)</strong></summary>
+
+At `step=12`, `char_spy`'s watermark (`as_of_step=5`) resolves `item_ring` as it existed at Step 5: **`loc_study`**, with `truth_status = "stale"` (because ground truth moved to `loc_harbor` at Step 9).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 6.4 (Closed-Door Conspiracy)</strong></summary>
+
+```python
+from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}, private_state={"vault_code": "7741"}),
+            EntityInput(entity_id="char_guinevere", canonical_name="Guinevere"),
+            EntityInput(entity_id="char_mordred", canonical_name="Mordred"),
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        5,
+        delta=StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="char_arthur",
+                    state={"mood": "tense"},
+                    caused_by_episode_id="ep_plan_5",
+                    reason="Plotted to arrest Mordred",
+                )
+            ],
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_plan_5",
+                    predicate="conspiracy",
+                    summary="Arthur and Guinevere plotted to arrest Mordred.",
+                    participants={"char_arthur": "actor", "char_guinevere": "ally"},
+                    witnesses=["char_arthur", "char_guinevere"],
+                    salience=9.0,
+                )
+            ],
+        ),
+    )
+
+    ctx = tl.retrieve_context(6, RetrievalQuery(text="Arthur faced Mordred.", pov=POVSpec.single("char_mordred")))
+    arthur = next(e for e in ctx.entities if e.entity_id == "char_arthur")
+    assert arthur.state["mood"] == "tense"
+    assert arthur.private_state == {}
+    assert arthur.reason is None
+    assert ctx.episodes == []
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 6.5 (Manual Sally–Anne Watermark)</strong></summary>
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(
+        EntityInput(entity_id="item_excalibur", kind="artifact", canonical_name="Excalibur", state={"location_id": "loc_stone_anvil"}),
+        step=1,
+    )
+    tl.epistemics.record_belief(
+        1,
+        observer_chain=["char_mordred"],
+        target_type="entity",
+        target_key="item_excalibur",
+        as_of_step=1,
+    )
+    tl.commit_step(2, delta=StepDelta(entities=[EntityDelta(entity_id="item_excalibur", state={"location_id": "loc_armory"})]))
+
+    ctx = tl.retrieve_context(3, RetrievalQuery(mentions=("Excalibur",), pov=POVSpec.single("char_mordred")))
+    assert ctx.entities[0].state["location_id"] == "loc_stone_anvil"
+
+    beliefs = tl.epistemics.resolve_pov(["char_mordred"], at_step=2)
+    sword = next(b for b in beliefs if b.target_key == "item_excalibur")
+    assert sword.truth_status == "stale"
+```
+
+</details>
+
+---
+
+### Chapter 7 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 7.1 (Secret Identity Design)</strong></summary>
+
+1. Register `char_clark` with `AliasRecord(alias="Superman", entity_id="char_clark", kind="disguise", persona_name="Superman")` at `step=0`, plus `record_common_knowledge(step=0, group_members=["char_clark"], target_type="alias", target_key="char_clark:Superman")`.
+2. At `step=20`, call `record_common_knowledge(step=20, group_members=["char_clark", "char_lois"], target_type="alias", target_key="char_clark:Superman")` (or `record_belief` for `["char_lois"]`).
+3. After Step 20, Lois sees `char_clark` (pierced), while Lex still sees `masked:char_clark` (`"Superman"`) with Clark's attributes stripped!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 7.2 (Subjective vs. Omniscient Diff)</strong></summary>
+
+- `perspective="omniscient"` compares `[Arthur]` against `[Mordred]` using ground truth—so it sees Mordred's deceptive cover story and labels the gap `"deceived"`.
+- `perspective="subjective"` compares `[Arthur]` against `[Arthur, Mordred]` (what Arthur *believes* Mordred knows). Because the spy lied to Mordred behind Arthur's back, Arthur has no belief that Mordred heard any rumor at all—so from Arthur's anti-metagaming perspective, Mordred is simply `"missing"` `ep_arg_82`!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 7.3 (Selective Forgetting)</strong></summary>
+
+No—recording `status="forgotten"` on `observer_chain=["char_mordred"]` at Step 30 retracts **only** Mordred's belief without touching Arthur's memory. Because `epistemic_states` is append-only by `step`, querying `POVSpec.single("char_mordred")` at Step 25 still sees `ep_secret_10` (before the spell), whereas querying at Step 35 hides it!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 7.4 (Mid-Story Disguise Piercing)</strong></summary>
+
+```python
+from canonarc import AliasRecord, POVSpec, RetrievalQuery, World
+from canonarc.models import EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(
+        EntityInput(entity_id="char_merlin", canonical_name="Merlin", base_attributes={"title": "Court Wizard"}),
+        aliases=[AliasRecord(alias="the grey pilgrim", entity_id="char_merlin", kind="disguise", persona_name="The Grey Pilgrim")],
+        step=0,
+    )
+    tl.entities.register(EntityInput(entity_id="char_mordred", canonical_name="Mordred"), step=0)
+    tl.epistemics.record_common_knowledge(
+        step=0,
+        group_members=["char_merlin"],
+        target_type="alias",
+        target_key="char_merlin:the grey pilgrim",
+    )
+
+    # Step 5: Mordred is fooled
+    ctx_before = tl.retrieve_context(5, RetrievalQuery(text="The grey pilgrim spoke.", pov=POVSpec.single("char_mordred")))
+    assert [e.entity_id for e in ctx_before.entities] == ["masked:char_merlin"]
+
+    # Step 10: Mordred pierces Merlin's disguise!
+    tl.epistemics.record_belief(
+        10,
+        observer_chain=["char_mordred"],
+        target_type="alias",
+        target_key="char_merlin:the grey pilgrim",
+    )
+
+    # Step 11: Mordred now resolves the real Merlin
+    ctx_after = tl.retrieve_context(11, RetrievalQuery(text="The grey pilgrim spoke.", pov=POVSpec.single("char_mordred")))
+    assert [e.entity_id for e in ctx_after.entities] == ["char_merlin"]
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 7.5 (Cover Story, Common Ground & Retraction)</strong></summary>
+
+```python
+from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_arthur", canonical_name="Arthur"),
+            EntityInput(entity_id="char_mordred", canonical_name="Mordred"),
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        10,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_vault",
+                    predicate="concealment",
+                    summary="Arthur hid the ruby in the vault.",
+                    participants={"char_arthur": "actor"},
+                    witnesses=["char_arthur"],
+                    salience=8.5,
+                )
+            ]
+        ),
+    )
+    tl.epistemics.record_belief(
+        12,
+        observer_chain=["char_mordred"],
+        target_type="episode",
+        target_key="ep_vault",
+        source="testimony",
+        believed_payload={"summary": "Arthur donated the ruby to the abbey."},
+        is_deceptive=True,
+    )
+
+    # (a) Conflicting beliefs are excluded from common ground
+    ctx_common = tl.retrieve_context(15, RetrievalQuery(text="Arthur and Mordred", pov=POVSpec.multi(["char_arthur", "char_mordred"], mode="all")))
+    assert ctx_common.episodes == []
+
+    # (b) Omniscient diff flags Mordred as deceived
+    diff = tl.epistemics.diff("char_arthur", "char_mordred", at_step=15, perspective="omniscient")
+    assert any(g.target_key == "ep_vault" and g.gap_kind == "deceived" for g in diff.gaps)
+
+    # (c) Retracting Mordred's belief at Step 18 hides ep_vault at Step 20
+    tl.epistemics.record_belief(
+        18,
+        observer_chain=["char_mordred"],
+        target_type="episode",
+        target_key="ep_vault",
+        status="forgotten",
+    )
+    ctx_after = tl.retrieve_context(20, RetrievalQuery(text="Arthur and Mordred", pov=POVSpec.single("char_mordred")))
+    assert ctx_after.episodes == []
+```
+
+</details>
+
+---
+
+### Chapter 8 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 8.1 (Policy Tuning)</strong></summary>
+
+- **Fast-paced gossip sim:** Raise `base_decay_rate` (e.g., `0.15`) and lower `salience_decay_resistance` (e.g., `0.50`) so old gossip fades rapidly within ~10–15 turns.
+- **1,000-turn epic saga:** Lower `base_decay_rate` (e.g., `0.015`) and keep `salience_decay_resistance` high (`0.95`) so `salience=10.0` oaths stay memorable across hundreds of turns while trivial `salience=1.0` beats still fade away.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 8.2 (Consolidation Survival Audit)</strong></summary>
+
+- **Compacted into 1 summary:** `ep_1` and `ep_2` (both older than `before_step=50`, `salience <= 4.0`, unpinned, no active deception; count `2 >= min_episodes=2`).
+- **Survive untouched:**
+  - `ep_3` (`salience=8.5 > max_salience=4.0`).
+  - `ep_4` (spared by `preserve_provenance=True` because `char_arthur.caused_by_episode_id` still points to it).
+  - `ep_5` (spared by `preserve_deceived=True` because Mordred holds an active `"deceived"` belief on it).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 8.3 (<code>union</code> vs. <code>intersection</code> Merge)</strong></summary>
+
+- Under `epistemic_merge="union"`: Mordred witnessed `ep_2` and `ep_3`, so Mordred **can see** the compacted chapter summary (risking leaking details from `ep_1` if the summary mentions it!).
+- Under `epistemic_merge="intersection"`: Because Mordred did **not** witness `ep_1`, only Arthur witnessed *all three* compacted episodes—so Mordred **cannot see** the compacted summary (strict zero-leak isolation!).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 8.4 (Custom Scoring Policy & Structured Query)</strong></summary>
+
+```python
+from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World, WorldPolicy
+from canonarc.models import EntityInput
+from canonarc.policy import EpisodicPolicy, EpisodicScoringPolicy
+
+policy = WorldPolicy(
+    episodic=EpisodicPolicy(
+        scoring=EpisodicScoringPolicy(base_decay_rate=0.10, salience_decay_resistance=0.95)
+    )
+)
+with World(":memory:", policy=policy) as world:
+    tl = world.timeline("main")
+    tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_old_climax",
+                    predicate="betrayal",
+                    summary="Mordred betrayed the northern garrison.",
+                    participants={"char_arthur": "victim"},
+                    witnesses=["char_arthur"],
+                    salience=10.0,
+                )
+            ]
+        ),
+    )
+    tl.commit_step(
+        40,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_mid_chatter",
+                    predicate="chatter",
+                    summary="Arthur commented on the afternoon wind.",
+                    participants={"char_arthur": "actor"},
+                    witnesses=["char_arthur"],
+                    salience=1.0,
+                )
+            ]
+        ),
+    )
+
+    ctx = tl.retrieve_context(60, RetrievalQuery(text="Arthur reflected silently.", top_k_episodes=1))
+    assert [ep.episode_id for ep in ctx.episodes] == ["ep_old_climax"]
+
+    betrayals = tl.episodes.query(predicate="betrayal", min_salience=9.0)
+    assert [ep.episode_id for ep in betrayals] == ["ep_old_climax"]
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 8.5 (Embedder Mismatch & Reindex Round-Trip)</strong></summary>
+
+```python
+import tempfile
+from pathlib import Path
+
+from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World, WorldPlugins, WorldPolicy
+from canonarc.embedders import CallableEmbedder, EmbedderMismatchError
+from canonarc.models import EntityInput
+
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / "embed_test.sqlite"
+    with World(db) as w1:
+        tl = w1.timeline("main")
+        tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+        tl.commit_step(
+            1,
+            delta=StepDelta(
+                episodes=[
+                    EpisodeInput(
+                        episode_id="ep_1",
+                        predicate="oath",
+                        summary="Arthur swore to protect Camelot.",
+                        participants={"char_arthur": "actor"},
+                        witnesses=["char_arthur"],
+                        salience=8.0,
+                    )
+                ]
+            ),
+        )
+
+    new_emb = CallableEmbedder(lambda text: [0.5] * 8, embedder_id="test-8d", dim=8)
+    raised = False
+    try:
+        World(db, policy=WorldPolicy(on_embedder_mismatch="raise"), plugins=WorldPlugins(embedder=new_emb))
+    except EmbedderMismatchError:
+        raised = True
+    assert raised
+
+    with World(db, policy=WorldPolicy(on_embedder_mismatch="reindex"), plugins=WorldPlugins(embedder=new_emb)) as w2:
+        ctx = w2.timeline("main").retrieve_context(2, RetrievalQuery(text="Arthur"))
+        assert [ep.episode_id for ep in ctx.episodes] == ["ep_1"]
+```
+
+</details>
+
+---
+
+### Chapter 9 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 9.1 (Gate Triage)</strong></summary>
+
+- **Line A (*"Follow me."*):** **Fails Gate 1** — only 2 words (`< min_words=12`).
+- **Line B (*"We go now, we go now..."*):** **Fails Gate 1** — 18 words, yet only 3 unique words (`Root-TTR` and bigram diversity fall far below `min_distinctiveness=0.40`).
+- **Line C (*"Hold the northern bridge..."*):** **Passes Gate 1** — 15 distinct, textured words clearing both length and lexical richness thresholds!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 9.2 (Domain Voice Policy)</strong></summary>
+
+- `hard_filter_keys=("channel",)`: A terse `"slack"` message must never bleed into a formal `"postmortem_email"`, so `"channel"` is a hard boundary.
+- `soft_boost_weights={"urgency": 0.25, "tone": 0.15}`: Matching urgency or tone is a helpful preference, not a hard grammatical blocker.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 9.3 (Preventing Voice-Bank Spoilers)</strong></summary>
+
+Because Tier 5 `VoiceExemplar` records are filtered by `step <= cutoff_step` and dyadic register rather than `POVSpec` witness lists, harvesting verbatim dialogue naming the secret murder weapon could surface that line as a style anchor for Arthur inside an ignorant detective's POV! Instead, skip `voice.harvest()` on secret revelation scenes and collect Arthur's `furious` anchors from public or non-spoiler confrontations (e.g., scolding a captain over negligent watchtowers).
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 9.4 (Medieval Anti-Slang Quality Scorer)</strong></summary>
+
+```python
+from canonarc import RetrievalQuery, World
+from canonarc.models import EntityInput
+from canonarc.voice import CallableVoiceQualityScorer, VoiceScoreResult
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+
+    anti_slang = CallableVoiceQualityScorer(
+        lambda cand, meta, ctx: (
+            VoiceScoreResult(score=3.0, reason="modern slang")
+            if any(w in cand.text.lower() for w in ("okay", "awesome"))
+            else VoiceScoreResult(score=9.2, reason="authentic")
+        )
+    )
+
+    prose = (
+        'Arthur grinned and said, "Okay, that sounds totally awesome, let us head straight toward the fortress gates right now." '
+        'Arthur then turned gravely and declared, "Hold the northern bridge until the signal beacons ignite along the limestone ridge at dawn."'
+    )
+    ctx = tl.retrieve_context(2, RetrievalQuery(text=prose))
+    res = tl.voice.harvest(prose, step=2, context=ctx, scorer=anti_slang)
+    assert res.gate2_rejected == 1
+    assert len(res.exemplars) == 1
+    assert "limestone ridge" in res.exemplars[0].text
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 9.5 (Hard-Filter Sparse Fallback)</strong></summary>
+
+```python
+from canonarc import RetrievalQuery, StepDelta, VoiceExemplar, World, WorldPolicy
+from canonarc.models import EdgeDelta, EntityInput
+from canonarc.policy import VoicePolicy
+
+def run_check(allow_fallback: bool):
+    policy = WorldPolicy(voice=VoicePolicy(fallback_on_empty_hard_filter=allow_fallback))
+    with World(":memory:", policy=policy) as world:
+        tl = world.timeline("main")
+        tl.entities.seed(
+            [
+                EntityInput(entity_id="char_arthur", canonical_name="Arthur"),
+                EntityInput(entity_id="char_merlin", canonical_name="Merlin"),
+            ],
+            step=0,
+        )
+        tl.commit_step(
+            10,
+            exemplars=[
+                VoiceExemplar(
+                    step=10,
+                    speaker_id="char_arthur",
+                    addressee_id="char_merlin",
+                    text="I beseech your wise counsel, venerable wizard, for the realm stands upon a razor edge.",
+                    metadata={"register": "Vi", "tone": "calm"},
+                    quality_score=9.4,
+                )
+            ],
+        )
+        tl.commit_step(
+            12,
+            delta=StepDelta(
+                edges=[EdgeDelta(source_id="char_arthur", target_id="char_merlin", relation_type="stance", state={"register": "ti", "tone": "furious"})]
+            ),
+        )
+        return tl.retrieve_context(15, RetrievalQuery(text="Arthur confronted Merlin.")).voice_exemplars
+
+with_fallback = run_check(allow_fallback=True)
+without_fallback = run_check(allow_fallback=False)
+assert len(with_fallback) == 1 and "fallback_note" in with_fallback[0].metadata
+assert without_fallback == []
+```
+
+</details>
+
+---
+
+### Chapter 10 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 10.1 (Choosing the Right Loop)</strong></summary>
+
+- **(a) Translating a finished novel:** **Pattern A (`StepRunner.run_step`)** — the source chapter text already exists before the step starts.
+- **(b) Live interactive RPG turn:** **Pattern B (`with timeline.step(...) as tx:`)** — you must render `tx.context` first to generate the scene, then extract & stage inside the same transaction (zero double-retrieval!).
+- **(c) Replaying a saved FANToM transcript:** **Pattern A (`StepRunner.run_step`)** — every dialogue turn already exists in the dataset.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 10.2 (Matching <code>(TierProfile, PromptAdapter)</code> to Domains)</strong></summary>
+
+- **(a) Static localization glossary checker:** `WorldPolicy.lexicon_only()` + `TranslationAdapter(lexicon_only=True)`.
+- **(b) Closed-world Sally–Anne prose ToM benchmark:** `narrative_tom_config(epistemic_default="closed")` + `NarrativeToMAdapter()`.
+- **(c) Tick-based multi-agent resource sim:** `simulation_config()` + `SimulationAdapter()`.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 10.3 (Why <code>rerun_clean=True</code> Matters)</strong></summary>
+
+Before committing the new Step 40 attempt, `Timeline.step(..., rerun_clean=True)` atomically rolls back to `step - 1` (Step 39) so the stale Step 40 revisions and episodes are replaced cleanly instead of stacking duplicates. If a child branch forked at Step 40 (`fork_step = 40 > 39`), entering `timeline.step(40, rerun_clean=True)` immediately raises `TimelineBranchConflictError` before touching the database!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 10.4 (Crash Rollback & Clean Rerun Idempotency)</strong></summary>
+
+```python
+from canonarc import RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}), step=0)
+
+    # 1. Unhandled exception aborts cleanly without modifying storage
+    try:
+        with tl.step(10, RetrievalQuery(text="Arthur")) as tx:
+            tx.stage_delta(StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "panicked"})]))
+            raise ValueError("abort")
+    except ValueError:
+        pass
+    assert tl.retrieve_context(11, RetrievalQuery(text="Arthur")).entities[0].state["mood"] == "calm"
+
+    # 2. Commit 'tense' at Step 10, then cleanly overwrite via rerun_clean=True with 'resolute'
+    tl.commit_step(10, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "tense"})]))
+    with tl.step(10, RetrievalQuery(text="Arthur"), rerun_clean=True) as tx:
+        tx.stage_delta(StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "resolute"})]))
+
+    assert tl.retrieve_context(11, RetrievalQuery(text="Arthur")).entities[0].state["mood"] == "resolute"
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 10.5 (One Context, Three Adapter Lenses)</strong></summary>
+
+```python
+from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityInput
+from canonarc.presets import ConversationalAdapter, InteractiveFictionAdapter, TranslationAdapter
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(
+        EntityInput(
+            entity_id="char_arthur",
+            canonical_name="Arthur",
+            base_attributes={"target_name": "Artur", "gender": "M"},
+            state={"mood": "calm"},
+        ),
+        step=0,
+    )
+    tl.commit_step(
+        5,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_council",
+                    predicate="meeting",
+                    summary="Arthur opened the council session.",
+                    participants={"char_arthur": "actor"},
+                    witnesses=["char_arthur"],
+                    salience=7.0,
+                )
+            ]
+        ),
+    )
+
+    ctx = tl.retrieve_context(10, RetrievalQuery(text="Arthur spoke."))
+    if_out = InteractiveFictionAdapter().render(ctx)
+    tr_out = TranslationAdapter().render(ctx)
+    conv_out = ConversationalAdapter().render(ctx)
+
+    assert "char_arthur" in if_out
+    assert "Artur" in tr_out and "char_arthur" not in tr_out
+    assert "Conversation Context" in conv_out
+```
+
+</details>
+
+---
+
+[← Previous: Chapter 10](ch10-closing-the-neuro-symbolic-loop.md) | [Book Home](index.md)
