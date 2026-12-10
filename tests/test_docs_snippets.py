@@ -25,6 +25,12 @@ EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "textbook/ch02-identity-archetypes-and-mentions.md",
     "textbook/ch03-asymmetric-social-multigraph.md",
     "textbook/ch04-change-events-and-causality.md",
+    "textbook/ch05-branching-realities-and-counterfactual-time.md",
+    "textbook/ch06-epistemic-logic-1-knowledge-and-stale-worlds.md",
+    "textbook/ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md",
+    "textbook/ch08-remembering-what-matters-salience-and-consolidation.md",
+    "textbook/ch09-character-voice-and-anti-drift-gates.md",
+    "textbook/ch10-closing-the-neuro-symbolic-loop.md",
     "textbook/appendices.md",
 )
 
@@ -209,3 +215,74 @@ def test_textbook_part1_no_forward_api_leaks() -> None:
                 if token in block:
                     leaks.append((rel_path, token))
     assert leaks == [], f"Part I textbook code blocks leaked forward APIs: {leaks}"
+
+
+def test_textbook_part2_no_forward_api_leaks() -> None:
+    """Enforces the spiral pedagogy contract across Part II (Chapters 5-7)."""
+    ch5_path = "textbook/ch05-branching-realities-and-counterfactual-time.md"
+    part2_files = (
+        ch5_path,
+        "textbook/ch06-epistemic-logic-1-knowledge-and-stale-worlds.md",
+        "textbook/ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md",
+    )
+    forbidden_part3_4 = (
+        "VoiceExemplar",
+        "IngestionGate",
+        "StepRunner",
+        "InteractiveFictionAdapter",
+        "TranslationAdapter",
+        "BibleService",
+        "AuditService",
+        "plan_resume",
+    )
+    leaks: list[tuple[str, str]] = []
+    for rel_path in part2_files:
+        text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
+        for block in _PY_BLOCK_RE.findall(text):
+            for token in forbidden_part3_4:
+                if token in block:
+                    leaks.append((rel_path, token))
+            if rel_path == ch5_path and "POVSpec" in block:
+                leaks.append((rel_path, "POVSpec"))
+    assert leaks == [], f"Part II textbook code blocks leaked forward APIs: {leaks}"
+
+
+def test_textbook_part3_no_forward_api_leaks() -> None:
+    """Enforces the spiral pedagogy contract across Part III (Chapters 8-10)."""
+    ch8_path = "textbook/ch08-remembering-what-matters-salience-and-consolidation.md"
+    ch9_path = "textbook/ch09-character-voice-and-anti-drift-gates.md"
+    ch10_path = "textbook/ch10-closing-the-neuro-symbolic-loop.md"
+    part3_files = (ch8_path, ch9_path, ch10_path)
+    forbidden_part4 = (
+        "BibleService",
+        "AuditService",
+        "FuzzyEntityGuardConfig",
+        "plan_resume",
+        "SQLiteStore",
+        "StorageBackend",
+    )
+    forbidden_before_ch10 = (
+        "StepRunner",
+        "InteractiveFictionAdapter",
+        "TranslationAdapter",
+        "SimulationAdapter",
+        "ConversationalAdapter",
+        "NarrativeToMAdapter",
+    )
+    forbidden_before_ch9 = ("VoiceExemplar", "IngestionGate", "VoiceBank")
+    leaks: list[tuple[str, str]] = []
+    for rel_path in part3_files:
+        text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
+        for block in _PY_BLOCK_RE.findall(text):
+            for token in forbidden_part4:
+                if token in block:
+                    leaks.append((rel_path, token))
+            if rel_path in (ch8_path, ch9_path):
+                for token in forbidden_before_ch10:
+                    if token in block:
+                        leaks.append((rel_path, token))
+            if rel_path == ch8_path:
+                for token in forbidden_before_ch9:
+                    if token in block:
+                        leaks.append((rel_path, token))
+    assert leaks == [], f"Part III textbook code blocks leaked forward APIs: {leaks}"
