@@ -32,6 +32,8 @@ EXECUTABLE_DOC_FILES: tuple[str, ...] = (
     "textbook/ch08-remembering-what-matters-salience-and-consolidation.md",
     "textbook/ch09-character-voice-and-anti-drift-gates.md",
     "textbook/ch10-closing-the-neuro-symbolic-loop.md",
+    "textbook/ch11-under-the-hood-storage-and-recursive-sql.md",
+    "textbook/ch12-engineering-and-evaluating-at-scale.md",
     "textbook/appendices.md",
 )
 

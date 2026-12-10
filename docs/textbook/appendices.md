@@ -1,16 +1,16 @@
-[← Previous: Chapter 10](ch10-closing-the-neuro-symbolic-loop.md) | [Book Home](index.md)
+[← Previous: Chapter 12](ch12-engineering-and-evaluating-at-scale.md) | [Book Home](index.md)
 
 ---
 
-# Appendices (Parts I–III Living Back-Matter)
+# Appendices (Complete Reference & Solutions — Chapters 1–12)
 
-These appendices grow alongside the textbook as Part IV is added.
+Master reference tables, interdisciplinary glossary, further reading, and full collapsible solutions for all 60 Tier A & Tier B exercises across **Chapters 1–12**.
 
 ---
 
 ## Appendix A: Summary of Conceptual Laws & Visual Legend
 
-### Conceptual Laws (Parts I–III)
+### All 20 Conceptual Laws (Chapters 1–12)
 
 | Law | Chapter | Plain-English Invariant |
 | :--- | :-: | :--- |
@@ -30,6 +30,10 @@ These appendices grow alongside the textbook as Part IV is added.
 | **Law 9.2 — Per-Dyad Hard Register Cascade** | [Ch. 9](ch09-character-voice-and-anti-drift-gates.md#92-conceptual-foundations-the-two-bouncers-and-per-dyad-voice-switching) | Voice retrieval enforces `hard_filter_keys` (`register`) per co-present `(speaker, addressee)` dyad before similarity ranking, deals anchors Round-Robin across listeners, and restricts `masked:<id>` speakers strictly to outward `facade` edges. |
 | **Law 10.1 — Transactional Atomicity & Single-Pass Retrieval** | [Ch. 10](ch10-closing-the-neuro-symbolic-loop.md#102-conceptual-foundations-the-bank-vault-two-loops-five-lenses-and-tier-pruning) | Any unhandled exception inside `with timeline.step(...) as tx:` aborts cleanly without modifying storage; live generation uses `with timeline.step()` to retrieve once, while `StepRunner.run_step()` ingests pre-existing text in one pass. |
 | **Law 10.2 — Adapter/Policy Orthogonality & Tier Pruning** | [Ch. 10](ch10-closing-the-neuro-symbolic-loop.md#102-conceptual-foundations-the-bank-vault-two-loops-five-lenses-and-tier-pruning) | `PromptAdapter`s format `StepContext` without owning world policy; `WorldPolicy` (`TierProfile`) controls active tiers and automatically prunes disabled tiers from extraction prompts and schemas. |
+| **Law 11.1 — Single-Pass Lineage & Trajectory Resolution** | [Ch. 11](ch11-under-the-hood-storage-and-recursive-sql.md#112-conceptual-foundations-one-backpack-nine-tables-and-one-recursive-query) | Ancestral `fork_step` clamping, same-step `depth` deduplication, and `LEAD()` window functions resolve active state, `prior_state`, `prior_step`, and `revision_count` in one SQL pass with zero copied ancestor data. |
+| **Law 11.2 — Causal Prefix Invalidation (`plan_resume`)** | [Ch. 11](ch11-under-the-hood-storage-and-recursive-sql.md#112-conceptual-foundations-one-backpack-nine-tables-and-one-recursive-query) | Because narrative state is causally cumulative, changing the `content_hash` (or required metadata) at Step $K$ invalidates Step $K$ and every committed step $> K$ along that timeline while preserving Steps $< K$ as reusable. |
+| **Law 12.1 — Pre-Commit Deterministic Verification** | [Ch. 12](ch12-engineering-and-evaluating-at-scale.md#122-conceptual-foundations-showrunner-binders-prose-type-checkers--graph-hygiene) | Pure deterministic QA rules (`audit_draft`) evaluate candidate outputs against `tx.context` *before* staging, preventing exonym leaks, broken placeholders, and unexplained register flips from ever entering persistent history. |
+| **Law 12.2 — Atomic Referential Merge Integrity** | [Ch. 12](ch12-engineering-and-evaluating-at-scale.md#122-conceptual-foundations-showrunner-binders-prose-type-checkers--graph-hygiene) | `timeline.entities.merge(duplicate_id, canonical_id)` atomically migrates aliases, attributes, directed edges, voice exemplars, episode participants/witnesses, and `epistemic_states` in one transaction while tombstoning the duplicate. |
 
 ### Visual Diagram Legend
 - **Solid arrows (`-->`)**: Causal progression, directed relationships (`stance`, `kinship`), or provenance links (`caused_by_episode_id`).
@@ -53,17 +57,20 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **[Chapter 8](ch08-remembering-what-matters-salience-and-consolidation.md)** | `EpisodicPolicy`, `EpisodicScoringPolicy`, `ConsolidationConfig`, `timeline.episodes` (`query`, `count_consolidatable`, `consolidate`, `consolidate_auto`, `consolidate_chapter`), `Heuristic/CallableEpisodeConsolidator`, `OfflineNgramEmbedder`, `CallableEmbedder`, `EmbedderMismatchError`, `world.reindex_embeddings()` | 4-pillar salience-modulated episodic retrieval, structured episode analytics, safe chapter compaction, and embedder migration. |
 | **[Chapter 9](ch09-character-voice-and-anti-drift-gates.md)** | `VoiceExemplar`, `VoicePolicy`, `IngestionGate`, `VoiceBank`, `Heuristic/CallableVoiceQualityScorer`, `VoiceScoreResult`, `timeline.voice.harvest()`, `timeline.voice.index()`, `RetrievalQuery(top_k_voice=..., voice_constraints=...)` | Two-stage anti-drift dialogue gating (Root-TTR + quality scoring) and per-dyad Round-Robin voice resolution. |
 | **[Chapter 10](ch10-closing-the-neuro-symbolic-loop.md)** | `timeline.step()` (`StepTransaction`), `StepRunner` (`extract_delta`, `run_step`), `StepTrace`, `Callable/OpenAICompatible/CachedDeltaExtractor`, all 5 `PromptAdapter`s & `*_config` factories, `TierProfile`, `GraphPolicy.with_tiers()` | Atomic step transactions, single-pass live vs. ingestion LLM loops, surface-name normalization, domain prompt views, and tier schema pruning. |
-| *Chapters 11–12 (Planned)* | Storage CTE & `plan_resume` (Ch. 11); Bibles, QA audits & entity hygiene (Ch. 12). | Part IV roadmap. |
+| **[Chapter 11](ch11-under-the-hood-storage-and-recursive-sql.md)** | `StorageBackend`, `SQLiteStore`, `EpisodeQuery`, `timeline.checkpoints` (`get`, `is_committed`, `last_step`, `list_all`, `plan_resume()`), `BaseEngineHooks` / `EngineHooks`, `WorldPlugins(hooks=...)` | Pluggable 7-repo storage, SQLite Schema v3 & recursive lineage CTE, FTS5 pre-filtering, resumable crash/edit checkpoints, and telemetry hooks. |
+| **[Chapter 12](ch12-engineering-and-evaluating-at-scale.md)** | `BibleService`, `BibleSection`, `BibleConflict`, `AuditService` (9 rules + `CallableAuditRule`), `CallableInflectionGenerator`, `FuzzyEntityGuardConfig`, `timeline.entities.merge()`, 10-command `canonarc` CLI | Series Bible bootstrap/Excel sync, pre-commit deterministic QA repair loops, 3-layer entity hygiene, CLI save debugging, and scientific evaluation. |
 
 ---
 
 ## Appendix C: Interdisciplinary Glossary & Further Reading
 
-### Glossary (Parts I–III)
+### Glossary (Complete — Chapters 1–12)
 
 | Term | Plain-English Definition | `canonarc` Equivalent |
 | :--- | :--- | :--- |
 | **Analepsis (Flashback)** | A scene revealed later in reading order (`step`) that occurred earlier in-universe (`story_time`). | `StepDelta(is_flashback=True, story_time=...)` |
+| **Atomic Entity Merge** | Rewriting every graph revision, alias, edge, voice exemplar, episode, and epistemic belief from a duplicate ID to a canonical ID in one transaction. | `timeline.entities.merge(duplicate_id, canonical_id)` |
+| **Causal Prefix Invalidation** | Reusing untouched prefix checkpoints (`< K`) while atomically rolling back Step $K$ and all causally dependent tail steps (`> K`) after an edit. | `timeline.checkpoints.plan_resume(..., apply_rollback=True)` |
 | **Causal Provenance** | A pointer from a current state or relationship back to the plot event that caused it. | `caused_by_episode_id` + `reason` |
 | **Common Ground** | Facts known by every member of a group who also agree on the same believed value. | `POVSpec.multi([...], mode="all")` |
 | **Common Knowledge** | Shared awareness where everyone in a group knows a fact, knows everyone knows it, ad infinitum—stored in $O(N)$ rows. | `record_common_knowledge(group_members=[...])` |
@@ -76,34 +83,39 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **Episodic vs. Semantic Memory** | Tulving's distinction between autobiographical events anchored in time/place vs. current factual state. | Tier 6 `EpisodeRecord` vs. Tiers 1–3 `EntityRecord` / `DirectedEdgeRecord` |
 | **Exonym / Target Name** | The localized form of a proper name in a target language (e.g., `"Arthur"` $\to$ `"Artur"`). | `base_attributes["target_name"]` |
 | ***Fabula* vs. *Syuzhet*** | In-world chronological calendar order vs. the order the storyteller reveals scenes to the audience. | `story_time` vs. `step` |
+| **FTS5 Pre-Filtering** | Using SQLite's built-in full-text inverted index to bound episode candidates in SQL before NumPy vector scoring. | `episodes_fts` + `EpisodeQuery(limit=...)` |
+| **Fuzzy Entity Guard** | Write-time edit-distance guard that canonicalizes minor extractor typos to existing entity IDs while refusing ambiguous ties. | `WorldPolicy(fuzzy_guard=FuzzyEntityGuardConfig(...))` |
 | **Higher-Order Nested Belief** | Reasoning about what one character believes another character knows ("what Arthur thinks Merlin knows"). | `POVSpec.nested("char_arthur", "char_merlin")` |
 | **Markovian Amnesia** | Losing awareness of *how* a state arrived at its current value when state is overwritten in place. | Solved by `prior_state`, `prior_step`, `revision_count` |
 | **Masked Persona** | How an unpierced `"disguise"` alias appears to a fooled observer—stripping real identity and `base_attributes`. | `masked:<entity_id>` (`persona_name`) |
-| **Morphological Inflection** | Case-ending variants of a proper noun in inflected languages (`"Artur"` $\to$ `"Arturu"`). | `AliasRecord(kind="inflection")` |
+| **Morphological Inflection** | Case-ending variants of a proper noun in inflected languages (`"Artur"` $\to$ `"Arturu"`). | `AliasRecord(kind="inflection")` / `CallableInflectionGenerator` |
 | **Neuro-Symbolic Loop** | Pairing a fluent neural LLM (prose & extraction) with a deterministic symbolic world engine (temporal, causal & epistemic invariants). | `timeline.step()` + `StepRunner` + `PromptAdapter` |
 | **Open-World vs. Closed-World** | Whether unrecorded entities/edges default to visible ground truth (`"open"`) or hidden (`"closed"`). | `WorldPolicy(epistemic_default="open" | "closed")` |
 | **Per-Dyad Round-Robin Voice** | Resolving voice register constraints per `(speaker, addressee)` pair and dealing exemplars turn-by-turn across co-present listeners. | `VoiceBank` (`rank_exemplars_for_targets`) |
+| **Pre-Commit Deterministic QA** | Zero-LLM rule verification evaluated purely against `tx.context` before staging a delta, generating repair prompts on failure. | `AuditService.audit_draft()` + `format_repair_instructions()` |
+| **Recursive Lineage CTE** | Single-pass `WITH RECURSIVE` SQL query climbing ancestor timelines, clamping at `fork_step`, deduplicating same-step shadows, and computing `prior_state` via `LEAD()`. | `SQLiteStore.graph` (Schema v3) |
 | **Resolve-on-Write** | Merging deltas into a complete materialized snapshot at commit time for constant-time reads. | `EntityDelta(merge_state=True)` |
 | **Root Type-Token Ratio (Root-TTR)** | Guiraud's length-fair vocabulary richness index (`unique_words / sqrt(total_words)`) powering Gate 1 anti-drift checks. | `IngestionGate` (`min_distinctiveness=0.40`) |
 | **Salience-Modulated Decay** | Exponential memory forgetting whose decay rate slows down as emotional importance (`salience`) rises. | `EpisodicScoringPolicy` (`base_decay_rate`, `salience_decay_resistance`) |
 | **Sally–Anne / Temporal Watermark** | Holding an observer's outdated belief by pointing to a historical revision step (`truth_status="stale"`). | `record_belief(..., as_of_step=K)` / `CoLocationObservabilityPolicy` |
 | **Self-Conditioning Voice Drift** | Autoregressive style collapse caused by naively recycling unfiltered past AI dialogue as future exemplars. | Prevented by Gate 1 + Gate 2 (`timeline.voice.harvest()`) |
+| **Series Bible Sync** | Bidirectional bootstrapping, CSV/JSON/Markdown export, and SHA-256 change-aware re-import of human-edited cast glossaries. | `BibleService` (`bootstrap`, `export`, `sync_if_changed`) |
 | **Signed Feature Hashing** | Deterministic CRC32 n-gram vectorization with `±1` signs canceling collision bias—zero ML runtimes required. | `OfflineNgramEmbedder(dim=128)` |
 | **Subjective vs. Omniscient Diff** | Comparing `[A]` vs. `[A, B]` (anti-metagaming character view) vs. `[A]` vs. `[B]` against ground truth (GM view). | `epistemics.diff(..., perspective="subjective" | "omniscient")` |
 | **T–V Distinction** | Sociolinguistic contrast between intimate/informal (`ti`, `tu`, `du`) and formal/deferential (`Vi`, `vous`, `Sie`) pronouns. | `EdgeDelta(state={"register": "Vi" | "ti"})` |
 | **TierProfile** | Declarative preset (`LEXICON_ONLY`, `STATE_ONLY`, `FULL`, or custom subset) pruning unused tiers from retrieval and LLM schemas. | `WorldPolicy.lexicon_only()` / `GraphPolicy.with_tiers()` |
 | **Tombstone** | An append-only deletion marker that hides a record from future steps while preserving pre-deletion history. | `EntityDelta(remove=True)` / `EdgeDelta(remove=True)` |
 
-### Selected Further Reading (Parts I–III)
-- **Narratology:** Gérard Genette, *Narrative Discourse: An Essay in Method* (Cornell University Press, 1980) — foundational treatment of order (*analepsis*), duration, and focalization.
-- **Sociolinguistics & Stylometry:** Roger Brown & Albert Gilman, *"The Pronouns of Power and Solidarity"* (1960); Pierre Guiraud, *Les Caractères Statistiques du Vocabulaire* (1954 — Root-TTR).
-- **Sociology / Dramaturgy:** Erving Goffman, *The Presentation of Self in Everyday Life* (1956) — front-stage vs. back-stage social performance.
-- **Cognitive Psychology & Memory:** Hermann Ebbinghaus, *Memory: A Contribution to Experimental Psychology* (1885); Endel Tulving, *"Episodic and Semantic Memory"* (1972); David Premack & Guy Woodruff (1978); Simon Baron-Cohen, Alan M. Leslie & Uta Frith (1985 — Sally–Anne); Daniel Kahneman, *Thinking, Fast and Slow* (2011).
-- **Computer Science, IR & Generative AI:** Chris Okasaki, *Purely Functional Data Structures* (1998); Ronald Fagin, Joseph Y. Halpern, Yoram Moses & Moshe Y. Vardi, *Reasoning About Knowledge* (MIT Press, 1995); Kilian Weinberger et al., *"Feature Hashing for Large Scale Multitask Learning"* (ICML, 2009); Ilia Shumailov et al., *"AI Models Collapse When Trained on Recursively Generated Data"* (*Nature*, 2024).
+### Selected Further Reading (Complete)
+- **Narratology:** Gérard Genette, *Narrative Discourse: An Essay in Method* (Cornell University Press, 1980).
+- **Sociolinguistics & Stylometry:** Roger Brown & Albert Gilman, *"The Pronouns of Power and Solidarity"* (1960); Pierre Guiraud, *Les Caractères Statistiques du Vocabulaire* (1954).
+- **Sociology / Dramaturgy:** Erving Goffman, *The Presentation of Self in Everyday Life* (1956).
+- **Cognitive Psychology & Memory:** Hermann Ebbinghaus, *Memory* (1885); Endel Tulving (1972); David Premack & Guy Woodruff (1978); Simon Baron-Cohen, Alan M. Leslie & Uta Frith (1985 — Sally–Anne); Daniel Kahneman, *Thinking, Fast and Slow* (2011).
+- **Databases, Epistemic Logic, IR & AI Evaluation:** Chris Okasaki, *Purely Functional Data Structures* (1998); Ronald Fagin, Joseph Y. Halpern, Yoram Moses & Moshe Y. Vardi, *Reasoning About Knowledge* (MIT Press, 1995); ISO/IEC 9075 SQL:1999 Recursive CTEs & Analytic Window Functions; Kilian Weinberger et al., *"Feature Hashing for Large Scale Multitask Learning"* (ICML, 2009); Hyunwoo Kim et al., *"FANToM: A Benchmark for Stress-Testing Machine Theory of Mind in Interactions"* (EMNLP, 2023); Ilia Shumailov et al., *"AI Models Collapse When Trained on Recursively Generated Data"* (*Nature*, 2024).
 
 ---
 
-## Appendix D: Full Solutions to Parts I–III Exercises
+## Appendix D: Full Solutions to Exercises (Chapters 1–12)
 
 ### Chapter 1 Solutions
 
@@ -1194,4 +1206,236 @@ with World(":memory:") as world:
 
 ---
 
-[← Previous: Chapter 10](ch10-closing-the-neuro-symbolic-loop.md) | [Book Home](index.md)
+### Chapter 11 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 11.1 (CTE Tombstone Trace)</strong></summary>
+
+- On **`alt`** at `step=20`: `alt`'s `step=15` tombstone (`depth=0, is_tombstone=1`) outranks `main`'s `step=0` creation (`depth=1, is_tombstone=0`), so `rn = 1` has `is_tombstone = 1` and is **filtered out** by `WHERE rn = 1 AND is_tombstone = 0`!
+- On **`main`** at `step=20`: `main`'s `lineage` CTE contains only `main` (it never sees child branch `alt`), so `rn = 1` is still `main`'s `step=0` row (`is_tombstone = 0`) and `item_goblet` remains visible!
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 11.2 (<code>plan_resume</code> Classification)</strong></summary>
+
+- `reusable_steps`: `[1]` (`"A"` matches)
+- `stale_steps`: `[2]` (`"B_edited"` diverged from `"B"`, so `first_stale_step = 2`)
+- `invalidated_steps`: `[3, 4]` (already committed with matching hashes, yet causally downstream of edited Step 2!)
+- `missing_steps`: `[5]` (never committed)
+- `rollback_to_step`: `1` (the last reusable step before Step 2)
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 11.3 (Composite Primary Keys)</strong></summary>
+
+Two sibling branches forked from `"main"` (e.g., `"loyal_route"` and `"betrayal_route"`) may independently generate or edit an episode with the same logical ID (such as `"ep_act2_climax"`). A single-column `PRIMARY KEY (episode_id)` would crash with a SQLite `UNIQUE constraint failed` error; the composite `PRIMARY KEY (timeline_id, episode_id)` lets each branch own its own version cleanly.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 11.4 (Lifecycle Telemetry Hook)</strong></summary>
+
+```python
+from canonarc import StepDelta, World, WorldPlugins
+from canonarc.hooks import BaseEngineHooks
+from canonarc.models import EntityDelta, EntityInput
+
+
+class CounterHooks(BaseEngineHooks):
+    def __init__(self) -> None:
+        self.commits = 0
+        self.branches = 0
+        self.rollbacks = 0
+
+    def on_after_commit(self, step, timeline_id, committed_episodes, indexed_exemplars):
+        self.commits += 1
+
+    def on_branch(self, timeline_info):
+        self.branches += 1
+
+    def on_rollback(self, step, timeline_id, deleted_count):
+        self.rollbacks += 1
+
+
+counter = CounterHooks()
+with World(":memory:", plugins=WorldPlugins(hooks=(counter,))) as world:
+    main = world.timeline("main")
+    main.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    main.commit_step(1, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "calm"})]))
+    main.commit_step(2, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "tense"})]))
+
+    alt = main.branch(at_step=1, name="alt")
+    alt.commit_step(2, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "joyful"})]))
+    alt.rollback_to(1)
+
+assert counter.commits == 4  # Includes entities.register() at Step 0 + 3 commit_step() calls
+assert counter.branches == 1
+assert counter.rollbacks == 1
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 11.5 (Model-Upgrade Resumable Pipeline)</strong></summary>
+
+```python
+from canonarc import StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+
+    for s in range(1, 4):
+        tl.commit_step(
+            s,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"step": s})]),
+            content_hash=f"h{s}",
+            checkpoint_metadata={"prompt_v": 1},
+        )
+
+    plan = tl.checkpoints.plan_resume(
+        [(1, "h1"), (2, "h2"), (3, "h3")],
+        metadata_match={"prompt_v": 2},
+        apply_rollback=True,
+    )
+    assert plan.reusable_steps == []
+    assert plan.stale_steps == [1, 2, 3]
+    assert plan.pending_steps == [1, 2, 3]
+    assert tl.checkpoints.last_step() is None
+```
+
+</details>
+
+---
+
+### Chapter 12 Solutions
+
+<details>
+<summary><strong>Solution — Exercise 12.1 (Handling a <code>BibleConflict</code>)</strong></summary>
+
+`BibleBuilder` preserves Chapter 1's earlier canonical value (`gender="F"`) and logs a structured `BibleConflict` on `report.draft.conflicts` instead of silently flipping the attribute. The human editor reviews `report.draft.conflicts`, exports the Bible to CSV (`bible.export(..., excel_bom=True)`), adjusts the cell if Chapter 9 was actually correct, and runs `bible.sync_if_changed(..., mode="upsert")` to update the database cleanly.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 12.2 (Matching Bugs to Audit Rules)</strong></summary>
+
+- (a) Dropped `{player_name}` $\to$ **`PlaceholderPreservationRule`** (`placeholder_preservation`)
+- (b) Unexplained `Vi` $\to$ `ti` flip $\to$ **`UnexplainedRegisterFlipRule`** (`unexplained_register_flip`)
+- (c) Untranslated `"Excalibur"` $\to$ **`ExonymLeakRule`** (`exonym_leak`) & **`TargetTermComplianceRule`** (`target_term_compliance`)
+- (d) 200 words shrunk to 12 words $\to$ **`OmissionGuardRule`** (`omission_guard`)
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 12.3 (Merge Migration Scope)</strong></summary>
+
+In one atomic transaction, `timeline.entities.merge()` migrates:
+1. **Entities & Aliases (Tiers 1 & 4):** Merges `base_attributes`/`state`, moves aliases + old canonical name onto `char_merlin`, and tombstones `char_pilgrim`.
+2. **Directed Edges (Tier 2):** Rewrites incoming/outgoing edges (merging colliding edges and dropping self-loops).
+3. **Voice Exemplars (Tier 5):** Rewrites `speaker_id` and `addressee_id`.
+4. **Episodic Ledger (Tier 6):** Rewrites `participants`, `witnesses`, and `location_id`.
+5. **Epistemic States (Tier 6 POV):** Rewrites `epistemic_states` and `epistemic_group_members` references, then emits `hooks.on_entities_merged(report)`.
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 12.4 (Custom Anachronism Audit Rule)</strong></summary>
+
+```python
+from canonarc import RetrievalQuery, StepDelta, World
+from canonarc.audit import AuditContext, AuditIssue, AuditService, CallableAuditRule
+from canonarc.models import EntityInput
+
+
+def no_modern_tech(ctx: AuditContext) -> list[AuditIssue]:
+    lower = ctx.target_text.lower()
+    for banned in ("smartphone", "internet"):
+        if banned in lower:
+            return [
+                AuditIssue(
+                    code="ANACHRONISM",
+                    rule_name="no_modern_tech",
+                    severity="error",
+                    step=ctx.step,
+                    message=f"Anachronism '{banned}' detected.",
+                )
+            ]
+    return []
+
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
+    auditor = AuditService(tl, rules=[CallableAuditRule(name="no_modern_tech", fn=no_modern_tech)])
+
+    with tl.step(1, RetrievalQuery(text="Arthur checked the message.")) as tx:
+        bad = auditor.audit_draft(tx.context, "Arthur checked his smartphone for news.")
+        assert not bad.passed
+        repair = bad.format_repair_instructions()
+        assert "no_modern_tech" in repair or "smartphone" in repair
+
+        good = auditor.audit_draft(tx.context, "Arthur broke the wax seal on the courier's parchment.")
+        assert good.passed
+        tx.stage_delta(StepDelta())
+```
+
+</details>
+
+<details>
+<summary><strong>Solution — Exercise 12.5 (End-to-End Duplicate Scan & Atomic Merge)</strong></summary>
+
+```python
+from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World
+from canonarc.audit import AuditService
+from canonarc.models import EdgeDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_arthur", canonical_name="Arthur"),
+            EntityInput(entity_id="char_merlin", canonical_name="Merlin"),
+            EntityInput(entity_id="char_lord_merlin", canonical_name="Lord Merlin"),
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        2,
+        delta=StepDelta(
+            edges=[EdgeDelta(source_id="char_arthur", target_id="char_lord_merlin", relation_type="stance", state={"tone": "respectful"})],
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_advice_2",
+                    predicate="counsel",
+                    summary="Lord Merlin advised Arthur before dawn.",
+                    participants={"char_lord_merlin": "advisor", "char_arthur": "king"},
+                    witnesses=["char_lord_merlin", "char_arthur"],
+                    salience=7.0,
+                )
+            ],
+        ),
+    )
+
+    dups = AuditService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)
+    assert len(dups) == 1
+
+    preview = tl.entities.merge("char_lord_merlin", "char_merlin", step=3, dry_run=True)
+    assert preview.dry_run is True
+
+    tl.entities.merge("char_lord_merlin", "char_merlin", step=3, conflict_strategy="canonical_wins")
+
+    ctx = tl.retrieve_context(4, RetrievalQuery(text="Arthur and Merlin."))
+    assert any(e.target_id == "char_merlin" for e in ctx.active_edges)
+    ep = tl.episodes.query()[0]
+    assert "char_merlin" in ep.witnesses and "char_lord_merlin" not in ep.witnesses
+```
+
+</details>
+
+---
+
+[← Previous: Chapter 12](ch12-engineering-and-evaluating-at-scale.md) | [Book Home](index.md)
