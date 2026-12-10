@@ -43,7 +43,7 @@ At runtime, you interact with four core objects:
 
 ### Foundations & Overview
 - [**Quickstart (5 Minutes)**](quickstart.md) — Install, retrieval pipeline diagram, and a 50-line offline runnable example exercising entities, stances, episodes, POV anti-metagaming, and branching.
-- [**Textbook: *Stateful Narrative Intelligence***](textbook/index.md) — Bottom-up, intuition-first conceptual textbook teaching narrative time, identity, asymmetric social graphs, causality, Theory of Mind, and character voice from first principles with worked traces and full exercise solutions *(Part I: Chapters 1–4 available now)*.
+- [**Textbook: *Stateful Narrative Intelligence***](textbook/index.md) — Bottom-up, intuition-first conceptual textbook teaching narrative time, identity, asymmetric social graphs, causality, Theory of Mind, and character voice from first principles with worked traces and full exercise solutions *(Parts I–III: Chapters 1–10 available now)*.
 - [**Handbook (Comprehensive Study Book)**](handbook.md) — Ground-up practitioner's manual covering all 6 tiers, SQLite Schema v3 CTE trace, voice math, episodic ranker, live LLM loop, production guardrails, and the runnable Arthur & Merlin capstone.
 - [**Domains of Application**](domains-of-application.md) — Primary domains, adjacent domains, capability matrix, and when *not* to use `canonarc`.
 

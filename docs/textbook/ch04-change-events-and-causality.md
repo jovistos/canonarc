@@ -1,4 +1,4 @@
-[← Previous: Chapter 3](ch03-asymmetric-social-multigraph.md) | [Book Home](index.md) | [Appendices →](appendices.md)
+[← Previous: Chapter 3](ch03-asymmetric-social-multigraph.md) | [Book Home](index.md) | [Next: Chapter 5 →](ch05-branching-realities-and-counterfactual-time.md)
 
 ---
 
@@ -410,4 +410,4 @@ Those exact two questions are what **Part II — Multiverses and Computational T
 
 ---
 
-[← Previous: Chapter 3](ch03-asymmetric-social-multigraph.md) | [Book Home](index.md) | [Appendices →](appendices.md)
+[← Previous: Chapter 3](ch03-asymmetric-social-multigraph.md) | [Book Home](index.md) | [Next: Chapter 5 →](ch05-branching-realities-and-counterfactual-time.md)
