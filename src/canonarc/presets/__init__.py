@@ -28,6 +28,11 @@ from .formatting import (
     _truncate_attr_value,
     _validate_episode_ordering,
 )
+from .intent_adapter import (
+    DEFAULT_SITUATED_SECTION_HEADER,
+    SituatedPromptAdapter,
+    format_situated_block,
+)
 from .interactive_fiction import InteractiveFictionAdapter
 from .narrative_tom import NarrativeToMAdapter
 from .simulation import SimulationAdapter
@@ -40,6 +45,7 @@ from .translation import (
 __all__ = [
     "ALL_TIERS",
     "DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS",
+    "DEFAULT_SITUATED_SECTION_HEADER",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
     "DEFAULT_WORLD_POLICY",
     "PROFILE_TIERS",
@@ -54,6 +60,7 @@ __all__ = [
     "NarrativeToMAdapter",
     "PromptAdapter",
     "SimulationAdapter",
+    "SituatedPromptAdapter",
     "TierProfile",
     "TranslationAdapter",
     "VoicePolicy",
@@ -65,6 +72,7 @@ __all__ = [
     "_validate_episode_ordering",
     "build_extraction_schema",
     "conversational_config",
+    "format_situated_block",
     "interactive_fiction_config",
     "narrative_tom_config",
     "simulation_config",
