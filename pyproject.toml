@@ -7,11 +7,11 @@ name = "canonarc"
 version = "0.3.0"
 description = "Branchable, spoiler-free narrative memory & world-state engine for LLM games, interactive fiction, multi-agent simulations, and localization — zero-infra SQLite out of the box, with a pluggable storage layer."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [
-    { name = "CanonArc Contributors" },
+    { name = "Jovan Drenovčanin", email = "j.drenovcanin@gmail.com" },
 ]
 keywords = [
     "llm",

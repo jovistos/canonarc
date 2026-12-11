@@ -26,6 +26,7 @@ env/
 *.db-journal
 temp.txt
 notes/
+todo/
 .env
 .env.local
 .env.*
