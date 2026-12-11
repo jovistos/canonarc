@@ -10,7 +10,7 @@
   <a href="https://github.com/jovistos/canonarc/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/jovistos/canonarc/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue?style=flat-square" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/typing-PEP%20561%20py.typed-3776AB?style=flat-square" alt="PEP 561 Typed" />
-  <a href="https://github.com/jovistos/canonarc/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" /></a>
+  <a href="https://github.com/jovistos/canonarc/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache 2.0 License" /></a>
 </p>
 
 <p align="center">
@@ -387,4 +387,4 @@ pytest
 
 ## License
 
-[MIT License](https://github.com/jovistos/canonarc/blob/main/LICENSE).
+[Apache License 2.0](https://github.com/jovistos/canonarc/blob/main/LICENSE).
