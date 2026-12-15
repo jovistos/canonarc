@@ -18,6 +18,11 @@ from .rules_continuity import (
     RegisterVocabularyDriftRule,
     UnexplainedRegisterFlipRule,
 )
+from .rules_epistemic import (
+    PrivateEpisodeLeakRule,
+    PublicEvidencePlausibilityRule,
+    SelfContradictionRule,
+)
 from .rules_structural import (
     OmissionGuardRule,
     PlaceholderPreservationRule,
@@ -54,8 +59,11 @@ __all__ = [
     "NearDuplicateEntityRule",
     "OmissionGuardRule",
     "PlaceholderPreservationRule",
+    "PrivateEpisodeLeakRule",
+    "PublicEvidencePlausibilityRule",
     "RegisterVocabularyDriftRule",
     "ScriptConsistencyRule",
+    "SelfContradictionRule",
     "StepTextEntry",
     "StepTextProvider",
     "TargetTermComplianceRule",

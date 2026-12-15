@@ -26,7 +26,7 @@ flowchart LR
 
 ## 2. Deterministic QA Engine (`canonarc.audit`)
 
-### 2.1 Built-In Audit Rules (9 Rules)
+### 2.1 Built-In Audit Rules (11 Rules)
 
 Rules whose `required_tiers` are disabled by the active `GraphPolicy` are skipped automatically.
 
@@ -41,10 +41,12 @@ Rules whose `required_tiers` are disabled by the active `GraphPolicy` are skippe
 | `PlaceholderPreservationRule` | `placeholder_preservation` | Opt-in | Markup/format placeholders (`{name}`, `%s`, `[[IMG_1]]`, HTML tags) present in `source_text` were dropped, duplicated, or corrupted in `target_text`. |
 | `UntranslatedSourceRule` | `untranslated_source` | Opt-in | `target_text` contains long verbatim spans copied unchanged from `source_text`. |
 | `OmissionGuardRule` | `omission_guard` | Opt-in | `target_text` is suspiciously shorter than `source_text` (e.g., dropped sentences or paragraphs). |
+| `PublicEvidencePlausibilityRule` | `public_evidence_plausibility` | Opt-in | Public draft leaks private knowledge via an ungrounded accusation (`ungrounded_private_accusation`) or an exclusive all-ally roster partition (`selective_private_partition`) before shared public evidence exists. |
+| `PrivateEpisodeLeakRule` | `private_episode_leak` | Opt-in | Public draft echoes protected/forbidden terms (`forbidden_public_terms`, `secret_tokens`, etc.) from a non-common-knowledge episode known only to the focal speaker (`private_episode_leak`). |
 
 ### 2.2 Pre-Commit Draft Repair Loop (`audit_draft`)
 
-`AuditService.audit_draft()` is **pure**: it evaluates a candidate draft against `tx.context` (at `step - 1`) without mutating the transaction. If errors are found, `report.format_repair_instructions()` produces a concise prompt block you can feed back to your generator LLM before committing:
+`AuditService.audit_draft()` is **pure**: it evaluates a candidate draft against `tx.context` (at `step - 1`) without mutating the transaction, forwarding `StepContext.view`, `background_edges`, and (lazily when a Tier-6 rule is active) `all_episodes` onto `AuditContext`. If errors are found, `report.format_repair_instructions()` produces a concise prompt block you can feed back to your generator LLM before committing:
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
@@ -84,7 +86,74 @@ with World(":memory:") as world:
 
 You can also pass `auditor=AuditService(tl)` directly into `StepRunner(tl, auditor=...)` and call `runner.run_step(..., draft_text=..., audit_draft=True)` to record audit attempts automatically on `StepTrace.audit_reports`.
 
-### 2.3 Custom Audit Rules (`CallableAuditRule`)
+### 2.3 Epistemic Plausibility & Private-Leak Rules (Opt-In)
+
+When generating public dialogue for a character who holds private knowledge (a detective, a spy, a social-deduction role, or a secret-keeper), two opt-in Layer 3 rules catch *knowledge leaks* deterministically before a draft is committed:
+
+1. **`PublicEvidencePlausibilityRule`** (`name="public_evidence_plausibility"`, `required_tiers={1, 2, 6}`)
+   - Infers privately known adversaries and allies from the focal speaker's `stance` edges (or accepts explicit `private_adversary_ids` / `private_ally_ids`), excluding targets whose stance is already public via a `facade` edge or shared public evidence.
+   - Emits **`ungrounded_private_accusation`** (`accusation_severity="error"`) when a non-question clause makes a negative claim about a privately suspected adversary who has no shared public evidence (`common_knowledge_episode_ids` / `min_public_witnesses`, incriminating predicates/roles/metadata, or custom `public_grounds_predicate`).
+   - Emits **`selective_private_partition`** (`partition_severity="warning"`, controlled by `check_selective_partitions=True`, `min_partition_ally_mentions=2`) when a clause endorses an exclusive roster of privately known allies while omitting unburned privately known adversaries without differentiating public evidence (or custom `public_clearance_predicate`).
+2. **`PrivateEpisodeLeakRule`** (`name="private_episode_leak"`, `required_tiers={1, 6}`)
+   - Inspects episodes visible to the focal speaker that are **not** common knowledge and have at most one witness.
+   - Checks `ctx.target_text` (case-insensitively) against protected terms listed in episode metadata keys (`forbidden_public_terms`, `protected_terms`, `secret_tokens`, `secret_terms`, `leak_terms`, plus any `extra_secret_metadata_keys`, filtered by `min_term_chars=3`).
+   - Emits **`private_episode_leak`** (`severity="error"`) with the matched `leaked_terms` and a concrete rewrite suggestion.
+
+Both rules consume three `AuditContext` fields forwarded automatically by `run_audit_draft()` / `AuditService.audit_draft()`:
+- `ctx.view`: the `POVView` or `OmniscientView` from `StepContext.view` (used to read `common_knowledge_episode_ids` and `episode_provenance`, and to resolve `focal_entity_id` from `view.pov_chain[0]` on nested POVs; pass `focal_entity_id=...` explicitly for 1st-order `POVSpec.single(...)` contexts).
+- `ctx.all_episodes`: the full episode snapshot up to `cutoff_step` (loaded lazily when a Tier-6 rule is active, so rules see private and public episodes even if they were not in `top_k_episodes`).
+- `ctx.background_edges`: 1-hop off-screen edges from `StepContext.background_edges`.
+
+```python
+from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.audit import AuditService, PrivateEpisodeLeakRule, PublicEvidencePlausibilityRule
+from canonarc.models import EdgeDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    for eid, name in [("char_merlin", "Merlin"), ("char_morgana", "Morgana"), ("char_percival", "Percival")]:
+        tl.entities.register(EntityInput(entity_id=eid, canonical_name=name), step=0)
+
+    # Merlin privately knows Morgana is evil and has a private vision with a protected term
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            edges=[
+                EdgeDelta(
+                    source_id="char_merlin",
+                    target_id="char_morgana",
+                    relation_type="stance",
+                    state={"known_side": "evil", "suspicion": 0.95},
+                ),
+            ],
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_vision",
+                    predicate="private_vision",
+                    summary="Merlin foresaw the obsidian seal.",
+                    participants={"char_merlin": "seer"},
+                    witnesses=["char_merlin"],
+                    metadata={"forbidden_public_terms": ["obsidian seal"]},
+                ),
+            ],
+        ),
+    )
+
+    auditor = AuditService(
+        tl,
+        rules=[
+            PublicEvidencePlausibilityRule(focal_entity_id="char_merlin"),
+            PrivateEpisodeLeakRule(focal_entity_id="char_merlin"),
+        ],
+    )
+    ctx = tl.retrieve_context(2, RetrievalQuery(text="Merlin faced Morgana.", pov=POVSpec.single("char_merlin")))
+    draft = "Morgana is evil — I saw the obsidian seal!"
+    report = auditor.audit_draft(ctx, draft)
+    assert not report.passed
+    assert {"ungrounded_private_accusation", "private_episode_leak"} <= {i.code for i in report.issues}
+```
+
+### 2.4 Custom Audit Rules (`CallableAuditRule`)
 
 Wrap any pure function `(AuditContext) -> Sequence[AuditIssue]` as a custom rule:
 
@@ -95,18 +164,22 @@ def forbid_todo_markers(ctx: AuditContext) -> list[AuditIssue]:
     if "TODO" in ctx.target_text:
         return [
             AuditIssue(
-                rule="no_todo_markers",
+                code="todo_marker",
+                rule_name="no_todo_markers",
                 severity="error",
                 step=ctx.step,
+                timeline_id=ctx.timeline_id,
                 message="Draft contains an unresolved TODO marker.",
             )
         ]
     return []
 
 todo_rule = CallableAuditRule(name="no_todo_markers", fn=forbid_todo_markers)
+issues = todo_rule.check(AuditContext(timeline_id="main", step=1, target_text="Finish TODO later."))
+assert len(issues) == 1 and issues[0].code == "todo_marker"
 ```
 
-### 2.4 Post-Commit Audits & CI Gating (`audit_timeline` & CLI)
+### 2.5 Post-Commit Audits & CI Gating (`audit_timeline` & CLI)
 
 Audit an entire committed range in Python (`auditor.audit_timeline(from_step=0, to_step=50, texts=...)`) or from CI using the CLI (exits with status code `1` when `--fail-on` is breached):
 
@@ -174,7 +247,7 @@ with World(":memory:") as world:
 
     # 1. Scan for near-duplicates
     dups = AuditService(tl).find_duplicate_candidates(fuzzy_threshold=70.0)
-    print([(d.entity_a_id, d.entity_b_id, d.similarity) for d in dups])
+    print([(d.duplicate_id, d.canonical_id, d.score) for d in dups])
 
     # 2. Preview merge without writing (dry_run=True)
     preview = tl.entities.merge("char_poirot", "char_hercule_poirot", step=2, dry_run=True)

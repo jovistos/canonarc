@@ -47,9 +47,16 @@ def default_audit_rules() -> list[AuditRule]:
 def _load_graph_state(
     timeline: Timeline,
     step: int,
-) -> tuple[list[EntityRecord], list[AliasRecord], list[DirectedEdgeRecord]]:
-    snapshot = timeline.snapshot(step)
-    return list(snapshot.entities), list(snapshot.aliases), list(snapshot.edges)
+    *,
+    include_episodes: bool = False,
+) -> tuple[list[EntityRecord], list[AliasRecord], list[DirectedEdgeRecord], tuple[EpisodeRecord, ...]]:
+    snapshot = timeline.snapshot(step, include_episodes=include_episodes)
+    return (
+        list(snapshot.entities),
+        list(snapshot.aliases),
+        list(snapshot.edges),
+        tuple(snapshot.episodes),
+    )
 
 
 def build_audit_context(
@@ -110,6 +117,7 @@ def build_audit_context(
         mutated_edges=mutated_edges,
         episodes=episodes_at_step,
         all_episode_ids=all_episode_ids,
+        all_episodes=tuple(snapshot.episodes) if wants_episodes else (),
         config=snapshot.policy or timeline.policy,
         lang=lang,
         ignore_patterns=text_processor.ignore_patterns,
@@ -229,7 +237,14 @@ def run_audit_draft(
     """Audits a pre-commit draft translation against the pre-commit state (step - 1 / StepContext)."""
     tl = timeline.timeline_id
     cutoff_step = max(0, step - 1)
-    all_entities, all_aliases, all_edges = _load_graph_state(timeline, cutoff_step)
+    active_rules = _select_rules(
+        timeline, rules, include_rules=include_rules, exclude_rules=exclude_rules
+    )
+    needs_episodes, _needs_edge_ep_refs = _episode_loading_flags(active_rules)
+    wants_all_episodes = bool(needs_episodes and timeline.policy.graph.has_tier(6))
+    all_entities, all_aliases, all_edges, snapshot_episodes = _load_graph_state(
+        timeline, cutoff_step, include_episodes=wants_all_episodes
+    )
 
     if context is not None and not include_all_timeline_entities:
         ctx_entity_map: dict[str, EntityRecord] = {e.entity_id: e for e in context.entities}
@@ -260,14 +275,16 @@ def run_audit_draft(
         all_episode_ids=frozenset(
             ep.episode_id for ep in (context.episodes if context is not None else ()) if ep.episode_id
         ),
+        all_episodes=snapshot_episodes if wants_all_episodes else (),
+        background_edges=(
+            tuple(context.background_edges) if context is not None else ()
+        ),
+        view=context.view if context is not None else None,
         resolved_mentions=resolved_mentions,
         config=timeline.policy,
         lang=lang,
         ignore_patterns=timeline.text_processor.ignore_patterns,
         text_normalizer=timeline.text_processor.normalizer,
-    )
-    active_rules = _select_rules(
-        timeline, rules, include_rules=include_rules, exclude_rules=exclude_rules
     )
     min_rank = _SEVERITY_RANK[min_severity]
 

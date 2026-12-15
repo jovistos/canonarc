@@ -16,6 +16,8 @@ from ..models import (
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
+    OmniscientView,
+    POVView,
     ResolvedMention,
 )
 from ..policy import WorldPolicy
@@ -371,6 +373,9 @@ class AuditContext:
     lang: str | None = None
     ignore_patterns: tuple[re.Pattern[str], ...] = ()
     text_normalizer: TextNormalizer | None = None
+    view: POVView | OmniscientView | None = None
+    all_episodes: tuple[EpisodeRecord, ...] = ()
+    background_edges: tuple[DirectedEdgeRecord, ...] = ()
 
     @property
     def masked_source_text(self) -> str:
