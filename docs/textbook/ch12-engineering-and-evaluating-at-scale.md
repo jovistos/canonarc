@@ -11,11 +11,12 @@
 > - **Prerequisites:** Chapters 1–11 (all 6 tiers, transactions, adapters, hooks, and storage).
 > - **Learning Objectives:**
 >   1. Bootstrap, export (Excel-ready CSV / JSON / Markdown), and idempotently sync human-edited **Series Bibles** via `BibleService`.
->   2. Wire **9 deterministic, zero-LLM QA rules** (`AuditService.audit_draft`) plus custom `CallableAuditRule`s into a pre-commit repair loop.
->   3. Defend multi-hundred-chapter graphs against duplicate entities using **morphological inflections**, write-time **`FuzzyEntityGuardConfig`**, and atomic **`timeline.entities.merge()`**.
->   4. Debug `.sqlite` saves from the terminal (`canonarc` CLI) and evaluate narrative engines scientifically across scaling, extraction, and Theory-of-Mind benchmarks.
-> - **Theoretical Concepts:** Human-in-the-Loop Series Bibles; Pre-Commit Deterministic Verification; Three-Layer Entity Hygiene; Atomic Referential Merging; Narrative & Theory-of-Mind Evaluation Methodology.
-> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `AuditService`, `default_audit_rules`, opt-in audit rules (`PlaceholderPreservationRule`, etc.), `CallableAuditRule`, `AuditContext`, `AuditIssue` (`canonarc.audit`); `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 10-command `canonarc` CLI.
+>   2. Wire **11 deterministic, zero-LLM QA rules** (5 default + 6 opt-in, including epistemic plausibility and private-episode leak rules) via `AuditService.audit_draft` plus custom `CallableAuditRule`s into a pre-commit repair loop.
+>   3. Configure **`TextPolicy` & `TextProcessor`** offset-preserving masking (`ignore_patterns`) and sliding-window `prev_text` halos so markup never corrupts quote extraction, mention resolution, or audits.
+>   4. Defend multi-hundred-chapter graphs against duplicate entities using **morphological inflections**, write-time **`FuzzyEntityGuardConfig`**, and atomic **`timeline.entities.merge()`**.
+>   5. Debug `.sqlite` saves from the terminal (`canonarc` CLI) and evaluate narrative engines scientifically across scaling, extraction, and Theory-of-Mind benchmarks.
+> - **Theoretical Concepts:** Human-in-the-Loop Series Bibles; Pre-Commit Deterministic Verification (Localization, Continuity & Epistemic Plausibility); Offset-Preserving Text Masking; Three-Layer Entity Hygiene; Atomic Referential Merging; Narrative & Theory-of-Mind Evaluation Methodology.
+> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `AuditService`, `default_audit_rules`, opt-in audit rules (`PlaceholderPreservationRule`, `PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`, etc.), `CallableAuditRule`, `AuditContext`, `AuditIssue` (`canonarc.audit`); `TextPolicy`, `TextProcessor`, `COMMON_MARKUP_PATTERNS`; `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 10-command `canonarc` CLI.
 
 ---
 
@@ -58,7 +59,7 @@ If Chapter 1 says an entity's gender is `"M"` and Chapter 9 suggests `"F"`, `Bib
 
 ### 2. Compiler Type-Checking for Prose (`AuditService.audit_draft`)
 
-Before committing any generated or translated draft inside `with timeline.step(...) as tx:`, run **`AuditService(tl).audit_draft(tx.context, draft, source_text=source)`**. It is **100% pure and deterministic** (zero LLM calls, `<1ms`) and checks **9 built-in rules** automatically filtered to your active `TierProfile`:
+Before committing any generated or translated draft inside `with timeline.step(...) as tx:`, run **`AuditService(tl).audit_draft(tx.context, draft, source_text=source)`**. It is **100% pure and deterministic** (zero LLM calls, `<1ms`). `AuditService` ships **11 built-in rules**—**5 enabled by default** via `default_audit_rules()` plus **6 opt-in rules**—all automatically filtered to your active `TierProfile`:
 
 | Rule Name | Default? | What It Catches |
 | :--- | :-: | :--- |
@@ -71,6 +72,17 @@ Before committing any generated or translated draft inside `with timeline.step(.
 | `placeholder_preservation` | Opt-in | Markup/placeholders (`{name}`, `%s`, `[[IMG_1]]`) dropped, duplicated, or mangled. |
 | `untranslated_source` | Opt-in | Long verbatim spans copied unchanged from `source_text`. |
 | `omission_guard` | Opt-in | Target text suspiciously shorter than source text (dropped sentences/paragraphs). |
+| `public_evidence_plausibility` | Opt-in | Public draft leaks private knowledge via an ungrounded accusation (`ungrounded_private_accusation`) or an exclusive all-ally roster partition (`selective_private_partition`) before shared public evidence exists. |
+| `private_episode_leak` | Opt-in | Public draft echoes protected terms (`forbidden_public_terms`, `secret_tokens`, etc.) from a private, non-common-knowledge episode (`private_episode_leak`). |
+
+### 2b. Offset-Preserving Text Masking (`TextPolicy` / `TextProcessor`) & `prev_text` Halos
+
+Real-world localization and narrative inputs contain markup (`<i>...</i>`, `[[IMG_1]]`, `{player_name}`). If you naively delete markup with regex before auditing or mention resolution, character offsets shift and snippets point to the wrong characters; if you leave markup untouched, HTML attribute quotes (`class="foo"`) get harvested as dialogue!
+
+`canonarc` separates the two operations inside `TextProcessor` (`timeline.text_processor`), driven by `WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS))`:
+- **`timeline.text_processor.mask(text)`** replaces ignored spans with **equal-length spaces** (preserving every character offset) for `DefaultLexicalResolver` and `AuditService` rules.
+- **`timeline.text_processor.strip(text)`** removes ignored spans and collapses whitespace for `IngestionGate` dialogue harvesting and query embeddings.
+- **`RetrievalQuery(text=chunk, prev_text=prev_chunk)`** activates a sliding-window mention halo whenever `< 2` characters match in `text`, so pronoun-heavy paragraphs (*"He drew his blade and answered her quietly."*) still pull the active scene cast without leaking markup or future text.
 
 If `report.passed` is `False`, **`report.format_repair_instructions()`** generates a concise, targeted repair prompt you feed back to your generator LLM for an automatic retry *before* `tx.stage_delta(...)` ever commits! And you can add project-specific checks in 5 lines with `CallableAuditRule`.
 
@@ -459,11 +471,12 @@ Congratulations—you have journeyed from a blank Python dictionary in Chapter 1
 ### Tier A — Conceptual & Pencil-and-Paper
 
 1. **Exercise 12.1 (Handling a `BibleConflict`):** During `BibleService.bootstrap()`, Chapter 1 classifies `char_morgan` with `gender="F"`, while Chapter 9 emits `gender="M"`. What value does `BibleBuilder` keep on the draft, and how does the human editor resolve it?
-2. **Exercise 12.2 (Matching Bugs to Audit Rules):** Name which of the 9 built-in `AuditRule`s catches each bug:
+2. **Exercise 12.2 (Matching Bugs to Audit Rules):** Name which of the 11 built-in `AuditRule`s catches each bug:
    - (a) A Serbian translation drops `{player_name}` from the English UI string.
    - (b) A character's edge flips from `Vi` to `ti` at Step 40 with `caused_by_episode_id=None` and `reason=None`.
    - (c) A translator accidentally leaves `"Excalibur"` untranslated when `target_name="Ekskalibur"`.
    - (d) A 200-word source paragraph is translated into a 12-word summary.
+   - (e) A secret-keeper publicly accuses a privately known adversary before any shared public evidence exists.
 3. **Exercise 12.3 (Merge Migration Scope):** When you run `timeline.entities.merge("char_pilgrim", "char_merlin", step=50)`, list all 5 subsystems/tiers that are updated atomically in the same transaction.
 
 ### Tier B — Guided Coding Labs

@@ -52,17 +52,18 @@ Before any line of dialogue is allowed into Tier 5 (`voice_exemplars`), it must 
 
 ```mermaid
 flowchart LR
-    Prose["Generated / Translated Prose\n(&quot;...&quot;, „...“, «...», 「...」)"] --> G1["Bouncer 1 (Gate 1: Fast & Deterministic)\n• Length: 12–60 words (up to 108 CJK)\n• Vocabulary Richness (Root-TTR >= 0.40)"]
-    G1 -- "Fail" --> Drop1["Dropped (filler or repetitive)"]
+    Prose["Generated / Translated Prose\n(&quot;...&quot;, „...“, «...», 「...」)\nor Direct Utterance"] --> G1["Bouncer 1 (Gate 1: Fast & Deterministic)\n• Length: 12–60 words (up to 108 CJK)\n• Composite Distinctiveness (D >= 0.40)\n• Optional Similarity Dedup (max_similarity)"]
+    G1 -- "Fail" --> Drop1["Dropped (filler, repetitive, or near-duplicate)"]
     G1 -- "Pass" --> G2["Bouncer 2 (Gate 2: Quality Judge)\n• HeuristicVoiceQualityScorer (zero LLM)\n  or CallableVoiceQualityScorer\n• Score >= 8.0 / 10"]
     G2 -- "Fail" --> Drop2["Rejected (on_gate_rejected)"]
     G2 -- "Pass" --> Bank["Indexed in Tier 5 Voice Bank\n(with active dyadic register & tone!)"]
 ```
 
-- **Bouncer 1 (Gate 1 — Deterministic Length & Lexical Richness):**
-  1. Extracts quoted speech across English (`"..."`), European (`„..."`, `«...»`, em-dash), and CJK (`「...」`) scripts.
+- **Bouncer 1 (Gate 1 — Deterministic Length, Composite Distinctiveness & Optional Similarity Deduplication):**
+  1. Extracts quoted speech across English (`"..."`), European (`„..."`, `«...»`, em-dash), and CJK (`「...」`) scripts—or evaluates an already-attributed unquoted utterance directly via `IngestionGate.evaluate_utterance()` / `timeline.voice.harvest_utterance()`.
   2. **Goldilocks length (`12..60` words, or up to `108` CJK units):** Rejects 3-word filler (*"Yes, my lord."*) that carries zero stylistic signature, and rejects sprawling monologues that eat the prompt budget.
-  3. **Vocabulary richness (Guiraud's Root-TTR $\ge 0.40$):** Why not just count `unique_words / total_words`? Because in any language, longer sentences naturally reuse small glue words (*"the"*, *"of"*, *"to"*), unfairly punishing a rich 30-word speech! Dividing unique words by the **square root of length** (combined with rewarding substantial words $\ge 6$ letters and varied word pairs) gives a fair, instant measure of whether a line has genuine literary texture.
+  3. **Composite distinctiveness (`D >= 0.40`):** Why not just count `unique_words / total_words`? Because in any language, longer sentences naturally reuse small glue words (*"the"*, *"of"*, *"to"*), unfairly punishing a rich 30-word speech! Gate 1 computes a weighted composite score `D` combining Guiraud's **Root-TTR** (`unique_words / sqrt(total_words)`), bigram diversity, and (for non-CJK spans) long-word density ($\ge 6$ chars). Root-TTR is one weighted component of `D`, not the entire check.
+  4. **Optional similarity deduplication (`VoicePolicy.max_similarity < 1.0`) & commit-time enforcement (`enforce_gate1_on_commit=True`):** Computes normalized lexical similarity via `IngestionGate.text_similarity(span, prev)` against a speaker's existing exemplars so repeated catchphrases or near-duplicates cannot flood the Voice Bank. Setting `enforce_gate1_on_commit=True` also runs full Gate 1 on direct `commit_step()` / `voice.index()` writes unless `bypass_gate=True`.
 - **Bouncer 2 (Gate 2 — Craft & Tone Quality $\ge 8.0$):**
   Scores surviving candidates from `0.0` to `10.0` using the zero-LLM `HeuristicVoiceQualityScorer` by default, or your own custom `CallableVoiceQualityScorer` (or batched LLM judge).
 
@@ -82,6 +83,7 @@ If the Voice Bank collapsed Arthur's outgoing edges to a single target, he would
 2. **Soft Boosts + Similarity:** Rewards matching `tone`, exact `addressee_id`, higher `quality_score`, and topical cosine similarity.
 3. **Round-Robin Allocation:** Deals exemplars turn-by-turn across co-present listeners (tagged with `for_addressee`), so `top_k_voice=2` gives Arthur **one `ti` anchor for Merlin and one `Vi` anchor for Guinevere**!
 4. **Disguise Safety:** If a speaker is masked (`masked:char_merlin` in Mordred's POV), `VoiceBank` reads **only** outward `facade` edges—never leaking Merlin's hidden `stance` register!
+5. **Retrieval Scoping & Deduplication Controls:** Pass `RetrievalQuery(voice_speakers="pov_only")` (or an explicit tuple of speaker IDs) to fetch voice exemplars only for specific speakers, `skip_semantic_scoring=True` to skip embedder calls during lookahead/analysis queries, and rely on `ConversationalAdapter(deduplicate_voice_against_episodes=True)` *(default)* so rendered voice lines already verbatim inside an episode summary are not duplicated in the prompt.
 
 > [!WARNING]
 > **Architectural Boundary — Voice Exemplars Are Stylistic, Not Witness-Gated!**

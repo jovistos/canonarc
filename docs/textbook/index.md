@@ -100,8 +100,8 @@ Rather than jumping between unrelated toy examples, we will build one living sto
    *How emotional salience slows forgetting, the 4-signal episodic ranker, offline feature hashing vs. dense embeddings, and safe memory compaction.*
 9. [**Chapter 9: Character Voice and the Self-Conditioning Drift Loop**](ch09-character-voice-and-anti-drift-gates.md)
    *Why recycling past AI dialogue causes voice collapse, lexical diversity & quality gates, multi-party dyadic voice selection, and stylistic vs. epistemic boundaries.*
-10. [**Chapter 10: Closing the Neuro-Symbolic Loop — Prompts, Transactions, and Schemas**](ch10-closing-the-neuro-symbolic-loop.md)
-    *Domain prompt views across interactive fiction, translation, simulation, and Theory of Mind; single-pass live transactions vs. ingestion pipelines; and `TierProfile` schema pruning.*
+10. [**Chapter 10: Closing the Neuro-Symbolic Loop — Prompts, Transactions, Situated Intent, and Schemas**](ch10-closing-the-neuro-symbolic-loop.md)
+    *Domain prompt views across all 6 adapters (including `SituatedPromptAdapter`), pre-generation Situated Intent Synthesis (`StepRunner.prepare_turn`), single-pass live transactions vs. ingestion pipelines, `TierProfile` schema pruning, and the causal vocabulary registry (`VocabularyConfig`).*
 
 ---
 
@@ -111,7 +111,7 @@ Rather than jumping between unrelated toy examples, we will build one living sto
 11. [**Chapter 11: Under the Hood — Pluggable Storage, Recursive Lineage SQL, and Resumable Checkpoints**](ch11-under-the-hood-storage-and-recursive-sql.md)
     *`StorageBackend` repositories, SQLite Schema v3, deriving the 3-stage recursive lineage + window-function CTE, FTS5 pre-filtering, `BaseEngineHooks`, and resumable `plan_resume()` checkpoints.*
 12. [**Chapter 12: Engineering & Evaluating at Scale — Series Bibles, Deterministic QA, Entity Hygiene, and Benchmarks**](ch12-engineering-and-evaluating-at-scale.md)
-    *Series Bible bootstrapping and Excel sync, deterministic 9-rule draft repair loops, morphological inflections, fuzzy entity guards, atomic merges, CLI debugging, and long-horizon evaluation.*
+    *Series Bible bootstrapping and Excel sync, deterministic 11-rule draft repair loops (5 default + 6 opt-in, including epistemic plausibility), `TextPolicy` masking, morphological inflections, fuzzy entity guards, atomic merges, CLI debugging, and long-horizon evaluation.*
 
 ---
 
