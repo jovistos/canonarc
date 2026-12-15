@@ -87,7 +87,7 @@ def test_endorse_then_oppose() -> None:
     commitment = _commitment_episode(
         metadata={
             "actor_id": "char_a",
-            "committed_targets": ["char_b"],
+            "committed_targets": ["char_b", "char_c"],
             "commitment_kind": "endorse",
             "scope_key": "r1",
         }
@@ -96,14 +96,72 @@ def test_endorse_then_oppose() -> None:
         predicate="team_vote",
         metadata={
             "actor_id": "char_a",
-            "opposed_targets": ["char_b", "char_c"],
+            "opposed_targets": ["char_a", "char_b", "char_c"],
             "action_kind": "team_vote",
             "scope_key": "r1",
         },
     )
     records = detect_contradictions([commitment, action])
     assert [record.kind for record in records] == ["endorse_then_oppose"]
-    assert records[0].target_ids == frozenset({"char_b", "char_c"})
+    assert records[0].target_ids == frozenset({"char_a", "char_b", "char_c"})
+
+
+def test_endorse_then_oppose_requires_full_non_self_team_coverage() -> None:
+    """Opposing a larger team that still contains an endorsed player is not a contradiction."""
+    commitment = _commitment_episode(
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_1"],
+            "commitment_kind": "endorse",
+            "scope_key": "r1",
+        }
+    )
+    larger_team = _action_episode(
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "opposed_targets": ["player_0", "player_1", "player_4"],
+            "action_kind": "team_vote",
+            "scope_key": "r1",
+        },
+    )
+    assert detect_contradictions([commitment, larger_team]) == []
+
+    full_endorsement = _commitment_episode(
+        episode_id="ep_commit_full",
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_1", "player_4"],
+            "commitment_kind": "endorse",
+            "scope_key": "r2",
+        },
+    )
+    opposing_both = _action_episode(
+        episode_id="ep_action_both",
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "opposed_targets": ["player_1", "player_4"],
+            "action_kind": "team_vote",
+            "scope_key": "r2",
+        },
+    )
+    records = detect_contradictions([full_endorsement, opposing_both])
+    assert [record.kind for record in records] == ["endorse_then_oppose"]
+
+    # Self on the ballot is ignored when computing the required coverage set.
+    opposing_self_and_both = _action_episode(
+        episode_id="ep_action_self_both",
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "opposed_targets": ["player_0", "player_1", "player_4"],
+            "action_kind": "team_vote",
+            "scope_key": "r2",
+        },
+    )
+    records = detect_contradictions([full_endorsement, opposing_self_and_both])
+    assert [record.kind for record in records] == ["endorse_then_oppose"]
 
 
 def test_accuse_then_support_and_forced_hammer_exemption() -> None:
