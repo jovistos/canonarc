@@ -574,3 +574,73 @@ assert cohort.always_absent == ("char_sally",)
 ```
 
    Note that these helpers strictly report *physical presence and direct witness cohorts*—later testimony or recaps do not alter past `AbsenceInterval` spans. Use `tl.epistemics.resolve_pov()` or `find_unobserved_episodes(tl, ...)` when querying *epistemic knowledge*.
+
+---
+
+## 10. Abductive Goal Inversion & Joint-Assignment Inference (`canonarc.analysis.inference`)
+
+Theory-of-Mind reasoning often requires working *backward* from observed actions and group constraints to hidden roles, motives, or goals. `canonarc.analysis` ships two Layer 3 abductive primitives (both using only the public `Timeline` API):
+
+### 10.1 Exact Finite Joint-Assignment Factor Engine (`JointAssignmentSpace`)
+
+`JointAssignmentSpace` maintains an exact dense NumPy log-weight distribution over finite hidden-role or latent-trait assignment worlds (e.g. culprit hypotheses in a mystery or role layouts in social deduction):
+
+- **Constructors:** `JointAssignmentSpace.from_label_counts(entities, label_counts, *, pinned_labels=None)` enumerates all multiset permutations satisfying global counts and known pins; `JointAssignmentSpace.from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
+- **Hard N-ary constraints (`SubsetCountConstraint`):** `space.add_constraint(SubsetCountConstraint(entities=..., target_labels=..., min_count=..., max_count=..., reason=...))` hard-eliminates violating worlds (`-inf` log-weight). With `allow_empty_fallback=True` (default), a conflicting constraint preserves the pre-conflict distribution and sets `space.conflict_detected = True` instead of collapsing to `NaN`.
+- **Log-space Bayesian updates:** `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, and `apply_entity_likelihoods(entity_id, label_likelihoods, ...)`. The likelihood floor prevents a single noisy cue from permanently zero-locking a valid world.
+- **Exact queries:** `marginals()`, `group_marginals(target_labels)`, `prob_subset_count(subset, target_labels, *, min_count=0, max_count=None)`, `subset_count_bounds(...)`, `prob_entity_label(entity_id, labels)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
+- **Edge-targeted write-back (`to_epistemic_updates`):** Emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(observer_id, entity_id, relation_type), source="inference", ...)` for each non-self entity. Targeting an edge (`relation_type="inferred_role"` by default) ensures later direct perceptions of the entity never clobber the observer's inferred-role posterior.
+
+```python
+from canonarc.analysis import JointAssignmentSpace, SubsetCountConstraint
+
+# 4 suspects, 1 culprit; investigator already knows they are innocent
+space = JointAssignmentSpace.from_label_counts(
+    entities=["char_investigator", "char_alice", "char_bob", "char_carol"],
+    label_counts={"innocent": 3, "culprit": 1},
+    pinned_labels={"char_investigator": ["innocent"]},
+)
+# Hard N-ary cue: at least 1 culprit among {alice, bob}
+space.add_constraint(
+    SubsetCountConstraint(
+        entities=frozenset({"char_alice", "char_bob"}),
+        target_labels=frozenset({"culprit"}),
+        min_count=1,
+        reason="Only Alice or Bob had vault access",
+    )
+)
+# Soft behavioral likelihood cue favoring Alice as culprit
+space.apply_entity_likelihoods("char_alice", {"culprit": 0.85, "innocent": 0.25})
+p_alice = space.prob_entity_label("char_alice", {"culprit"})
+updates = space.to_epistemic_updates("char_investigator")
+```
+
+### 10.2 POV-Conditioned Actor-Goal Inversion (`infer_actor_goals`)
+
+`infer_actor_goals(timeline, *, observer_id, actor_id, client, ...)` (also exposed as `ConversationalAnalysisService(timeline).infer_actor_goals(...)`) performs AutoToM-inspired abductive goal inference strictly from the observer's POV:
+
+1. **Two POV queries (zero metagaming):** Collects (a) episodes involving `actor_id` visible to `POVSpec.single(observer_id, epistemic_default="closed", include_epistemic_gaps=True)` and (b) attributed actor beliefs via `POVSpec.nested(observer_id, actor_id, epistemic_default="closed", include_epistemic_gaps=True)` (both using `skip_semantic_scoring=True` and `top_k_voice=0`).
+2. **Closed-set (1 LLM call) vs. open-set (2 LLM calls):** Pass `candidate_hypotheses=(...)` for a single likelihood-scoring JSON call, or omit it to first propose up to `num_generated_hypotheses=4` hypotheses (a `null_hypothesis="routine behavior / no hidden agenda"` baseline is appended automatically unless set to `None`).
+3. **Exact NumPy Bayesian update & thresholded write-back:** Computes `posterior`, `entropy`, `normalized_entropy`, and `map_hypothesis` in log space. When `normalized_entropy <= commit_entropy_threshold` (default `0.5`) or `max(posterior) >= min_posterior` (default `0.65`), it builds an edge-targeted `EpistemicUpdate` (`relation_type="inferred_goal"`, `source="inference"`). Pass `apply=True` to commit it via `timeline.epistemics.record(...)` (`result.committed == True`).
+
+```python
+from canonarc.analysis import ConversationalAnalysisService, infer_actor_goals
+
+# Closed-set goal inversion (1 JSON LLM call)
+result = infer_actor_goals(
+    tl,
+    observer_id="char_arthur",
+    actor_id="char_mordred",
+    client=llm_client,
+    candidate_hypotheses=("sabotage the council", "protect the border"),
+    apply=False,  # inspect result.posterior / result.updates before committing
+)
+# Equivalent via the bound service facade:
+svc = ConversationalAnalysisService(tl)
+result = svc.infer_actor_goals(
+    observer_id="char_arthur",
+    actor_id="char_mordred",
+    client=llm_client,
+    candidate_hypotheses=("sabotage the council", "protect the border"),
+)
+```

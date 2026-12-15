@@ -1,6 +1,6 @@
 # Quickstart: 5 Minutes to Stateful Narrative Memory
 
-> **Goal:** Run a complete, zero-dependency, offline `canonarc` example covering all 6 tiers — entities, directed stances, episodic memory, anti-metagaming POV projection, and zero-copy timeline branching — in under 50 lines of Python.
+> **Goal:** Run a complete, zero-infrastructure (no database server or API key), offline `canonarc` example covering all 6 tiers — entities, directed stances, episodic memory, anti-metagaming POV projection, and zero-copy timeline branching — in under 50 lines of Python.
 
 ---
 

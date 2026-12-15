@@ -55,7 +55,10 @@ $$
 D_{\text{CJK}} = \min\left(1,\; 0.60 \cdot \frac{|V|/\sqrt{N}}{5} + 0.40 \cdot \frac{|B|}{N-1}\right)
 $$
 
-A candidate passes when `D >= VoicePolicy.min_distinctiveness`. Root-TTR (`|V| / sqrt(N)`) is therefore one weighted component, not the whole threshold; long-word density applies only to non-CJK spans.
+A candidate passes Gate 1 when:
+1. Its unit count lies in `[min_words, effective_max]` (Gate 1a).
+2. Its composite distinctiveness satisfies `D >= VoicePolicy.min_distinctiveness` (Gate 1b — Root-TTR is one weighted component, not the whole threshold; long-word density applies only to non-CJK spans).
+3. *(Optional, when `max_similarity < 1.0`)* Its maximum normalized lexical similarity (`IngestionGate.text_similarity(span, prev)`) against `existing_texts` (and earlier accepted spans in the same call) does not exceed `VoicePolicy.max_similarity` (Gate 1c). Similarity uses `rapidfuzz.fuzz.token_set_ratio` over tokenized units (falling back to unigram/bigram Jaccard if `rapidfuzz` is unavailable), catching near-duplicate catchphrases or repeated boilerplate before they flood a speaker's Voice Bank.
 
 ### Worked Numerical Example (Gate 1)
 
@@ -67,9 +70,9 @@ Compare three English dialogue lines against the default `VoicePolicy` (`min_wor
 | *"I know that you know that I know that we know what they know now."* | `15` | `8` | `0` | `11` | `2.066` | `0.384` | **Reject (Gate 1b):** $D = 0.384 < 0.40$ |
 | *"I beseech your counsel, venerable wizard, for the realm stands upon a treacherous precipice."* | `14` | `14` | `7` | `13` | `3.742` | **`0.737`** | **Pass Gate 1** $\to$ sent to Gate 2 scorer |
 
-Notice how Gate 1 catches both failure modes deterministically with zero LLM calls: short filler fails the length bound, and repetitive padding fails the distinctiveness threshold even when long enough.
+Notice how Gate 1 catches all three failure modes deterministically with zero LLM calls: short filler fails the length bound, repetitive padding fails the distinctiveness threshold, and near-duplicate lines fail `max_similarity` when configured.
 
-Rejected Gate 1 / Gate 2 candidates can be observed for diagnostics via `IngestionGate.extract_candidates(..., on_rejected=callback)` or the `on_gate_rejected` hook in `EngineHooks`/`BaseEngineHooks`. Span-level length and distinctiveness rejections fire `on_gate_rejected("gate1", ...)`; Gate 2 rejections fire `on_gate_rejected("gate2", ...)` with score and threshold metadata.
+Rejected Gate 1 / Gate 2 candidates can be observed for diagnostics via `IngestionGate.extract_candidates(..., existing_texts=..., on_rejected=callback)`, `IngestionGate.evaluate_utterance(..., existing_texts=..., on_rejected=callback)`, or the `on_gate_rejected` hook in `EngineHooks`/`BaseEngineHooks`. Span-level length, distinctiveness, and similarity rejections fire `on_gate_rejected("gate1", span, reason, metadata)` — for similarity rejections, `reason` is `"similarity <max_sim> > <max_similarity>"` with metadata `{"similarity": ..., "max_similarity": ...}` (plus `"speaker_id"` on commit-time checks). Gate 2 rejections fire `on_gate_rejected("gate2", ...)` with score and threshold metadata.
 
 ### Text Masking & Normalization
 
@@ -126,6 +129,8 @@ Gate configuration is `WorldPolicy.voice: VoicePolicy`:
 | `fallback_on_empty_hard_filter` | `True` | Retry with mismatched attributes when strict filtering returns nothing. |
 | `hard_filter_mismatch_penalty` | `0.25` | Penalty applied per mismatched hard-filter key in fallback mode. |
 | `hard_filter_fallback_note` | `"[Note: different {keys}]"` | Template written to `metadata["fallback_note"]` on fallback. |
+| `max_similarity` | `1.0` | Maximum allowed Gate-1 lexical similarity against a speaker's existing exemplars (`1.0` disables similarity rejection; values in `(0.0, 1.0)` drop near-duplicates). |
+| `enforce_gate1_on_commit` | `False` | When `True`, `commit_step()` / `voice.index()` runs full Gate 1 (length, distinctiveness, and similarity) on directly committed `VoiceExemplar`s unless `bypass_gate=True`. (When `False`, similarity is still enforced on commit if `max_similarity < 1.0`.) |
 
 The default gate is built for you. Supply a custom one through `WorldPlugins(gate=...)`, preferably by deriving it from the same pure policy so thresholds stay in one place:
 
@@ -155,11 +160,21 @@ Tier 5 activation is controlled by `GraphPolicy`, not by a `TierProfile` equalit
 
 ---
 
-## Harvesting: `timeline.voice.harvest`
+## Harvesting: `timeline.voice.harvest` & `harvest_utterance`
 
 Harvesting is a Timeline service. `StepTransaction` is only a staging and atomic-commit surface; orchestration and tracing live in `StepRunner`.
 
-`timeline.voice.harvest(text, *, step, context, ...)` runs Gate 1 -> dyadic metadata resolution -> Gate 2 batch scoring and returns a `VoiceHarvestResult`. It never commits; staging is explicit.
+`timeline.voice.harvest(text, *, step, context, ...)` extracts quoted dialogue from prose, runs Gate 1 -> dyadic metadata resolution -> Gate 2 batch scoring, and returns a `VoiceHarvestResult`. It never commits; staging is explicit.
+
+For **already-attributed or unquoted speech** (chat turns, multi-agent transcripts, or dialogue scripts where you already know `speaker_id`), use **`timeline.voice.harvest_utterance(text, *, speaker_id, step, context=None, addressee_id=None, ...)`** (backed by `IngestionGate.evaluate_utterance(...)`). It skips quote-regex scanning, loads the speaker's existing lineage texts at `step - 1` for Gate-1 similarity deduplication, applies Gate 1 + dyadic metadata resolution + Gate 2 scoring, and returns a `VoiceHarvestResult` without committing.
+
+### Retrieval Scoping & Performance Switches
+
+When retrieving voice exemplars via `timeline.retrieve_context(step, query)`:
+
+- **`RetrievalQuery.voice_speakers`**: pass `"pov_only"` to fetch voice exemplars only for the active POV root speaker, or an explicit tuple of entity IDs (e.g. `("char_arthur",)`). Default `None` preserves mention-driven speaker selection.
+- **`RetrievalQuery.skip_semantic_scoring=True`**: skips embedder calls during voice and episode ranking (ranking on hard/soft metadata filters, addressee boost, and quality score alone) for zero-embedder-call lookahead or analysis queries.
+- **`Timeline.commit_step(..., skip_embeddings=True)`**: commits voice exemplars and episodes with empty embedding bytes (zero embedder calls), useful on temporary lookahead branches.
 
 | Parameter | Meaning |
 | :--- | :--- |

@@ -200,10 +200,12 @@ ConversationalAdapter(
     show_ignorant=False,
     default_location_id="room",
     away_location_id="away",
+    deduplicate_voice_against_episodes=True,
 )
 ```
 
 - Renders participants, active (and optionally background) relations, `#### Conversation History:` for episodes and gap markers, and `#### Prior Utterances:` for Tier 5 voice exemplars.
+- `deduplicate_voice_against_episodes=True` *(default)* omits rendered Tier 5 voice exemplars whose normalized text is already contained inside a rendered episode summary, preventing duplicate quotes from consuming prompt budget. Set `False` to always render all retrieved voice exemplars.
 - When `order_episodes_by="step"` and `ctx.view` is a `POVView` with `episode_gaps`, unobserved step ranges are interleaved chronologically as `[Turns 2–4: 3 turns occurred while absent/unobserved]` without revealing hidden content.
 - When `len(ctx.pov_chain) >= 2`, renders a perspective header from `ctx.entity_names`. Directly co-witnessed turns are annotated `| co-present`; turns known only through secondhand testimony render as `[Turn 6 | reported at Turn 7 (secondhand by Bob)]` (or `| shared briefing` for group briefings) and never leak the original room witnesses or deception status.
 - Omniscient contexts additionally render `#### Character Beliefs & Misconceptions:`.
@@ -390,10 +392,12 @@ VoicePolicy(
     fallback_on_empty_hard_filter=True,
     hard_filter_mismatch_penalty=0.25,
     hard_filter_fallback_note="[Note: different {keys}]",
+    max_similarity=1.0,
+    enforce_gate1_on_commit=False,
 )
 ```
 
-`soft_boost_weights` accepts either a mapping or a sequence of `(key, weight)` pairs; it is normalized to a tuple. `hard_filter_keys` is normalized to a tuple, and `soft_boost_weight_map` returns a `dict` view for scoring code. `hard_filter_fallback_note` is a format string using `{keys}`.
+`soft_boost_weights` accepts either a mapping or a sequence of `(key, weight)` pairs; it is normalized to a tuple. `hard_filter_keys` is normalized to a tuple, and `soft_boost_weight_map` returns a `dict` view for scoring code. `hard_filter_fallback_note` is a format string using `{keys}`. `max_similarity` (`(0.0, 1.0]`, default `1.0` = disabled) enables Gate-1 lexical deduplication against a speaker's existing exemplars; `enforce_gate1_on_commit=True` enforces full Gate 1 on direct commits unless `bypass_gate=True`.
 
 ### 2.3 `EpisodicPolicy`
 
@@ -449,6 +453,32 @@ guard = FuzzyEntityGuardConfig(
 ```
 
 `ignore_patterns` accepts `str` or `re.Pattern` entries and normalizes them to regex **strings**, keeping the policy JSON-serializable. Callables such as a `text_normalizer` are runtime plugins passed through `WorldPlugins`, not policy fields. `FuzzyEntityGuardConfig` is disabled when `max_edit_distance=0` (the default); positive distances turn on near-duplicate name detection in `"canonicalize"` or `"warn"` mode.
+
+### 2.5 Causal Vocabulary Registry (`VocabularyConfig` on `ExtractionConfig`)
+
+Layer 3 extraction supports an opt-in **causal vocabulary registry** (`canonarc.workflows.VocabularyConfig`) attached to `ExtractionConfig(vocabulary=...)` so extractors reuse canonical `entity_kinds`, `relation_types`, `episode_predicates`, and `state_keys` across chapters without mutating the static `system_prompt` (preserving prompt prefix-cache hits):
+
+- **`mode="off"` *(default)*:** Strict no-op — no extra snapshot edge/episode loads, no prompt changes, and no schema changes.
+- **`mode="reuse_or_mint"`:** Harvests active tokens from the causal `TimelineSnapshot` at `step - 1` (ordered by `(-usage_count, token_name)` after pinned `seed_*` tokens, respecting soft caps `max_entity_kinds`, `max_relation_types`, `max_state_keys_per_kind=20`), renders a terse `### Active Vocabulary ...` block into `user_prompt` only, and canonicalizes extracted tokens via `canonicalize_vocabulary_token()` when `normalize_tokens=True`.
+- **`mode="fixed"`:** Locks the vocabulary strictly to `seed_*` tokens, emits static JSON-schema `enum` constraints on `EntityDelta.kind` (preserving `null`), `EdgeDelta.relation_type`, and `EpisodeInput.predicate`, and renders any `seed_state_keys` as a step-invariant note in `system_prompt`.
+
+```python
+from canonarc.workflows import ExtractionConfig, VocabularyConfig
+
+extraction_cfg = ExtractionConfig(
+    vocabulary=VocabularyConfig(
+        mode="reuse_or_mint",
+        seed_entity_kinds=("character", "location", "item"),
+        seed_relation_types=("stance", "facade", "located_at"),
+        seed_state_keys=(("character", ("mood", "location_id")),),
+        max_relation_types=12,
+        normalize_tokens=True,
+    )
+)
+# Pass into StepRunner(..., extraction=extraction_cfg) or
+# build_extraction_messages_for_timeline(..., extraction=extraction_cfg) /
+# normalize_delta_for_timeline(..., vocabulary=extraction_cfg.vocabulary)
+```
 
 ---
 
