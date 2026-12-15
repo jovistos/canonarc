@@ -647,7 +647,7 @@ def test_model_pricing_registry_and_step_metrics_deserialization() -> None:
     assert gemini_cost["total_cost_usd"] > 0.0
 
     deepseek_cost = usage.estimate_cost_usd(model="deepseek-flash")
-    assert deepseek_cost["rates_per_1m_usd"]["input_uncached"] == 0.14
+    assert deepseek_cost["rates_per_1m_usd"]["input_uncached"] == 0.15
     assert deepseek_cost["total_cost_usd"] > 0.0
 
     # Round-trip serialization of step_metrics

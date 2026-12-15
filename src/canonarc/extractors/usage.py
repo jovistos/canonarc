@@ -44,7 +44,13 @@ def load_dotenv(
 
 MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float, float]] = {
     # (input_uncached_per_1m, input_cached_per_1m, output_per_1m)
-    "deepseek-flash": (0.14, 0.014, 0.28),
+    # DeepSeek official pricing page, checked 2026-12-15 for
+    # DeepSeek-V4.1-Flash-1214.  Rates below are the OFF-PEAK rates actually
+    # billed by the benchmark runs (peak rates are exactly 2x: peak hours are
+    # 01:00-04:00 and 06:00-10:00 UTC Mon-Fri, excluding Chinese holidays).
+    "deepseek-flash": (0.15, 0.003, 0.60),
+    # Legacy aliases are intentionally left at their historical rates: the
+    # official 2026-12 pricing page no longer documents their mapping.
     "deepseek-chat": (0.14, 0.014, 0.28),
     "deepseek-v3": (0.14, 0.014, 0.28),
     "deepseek-reasoner": (0.55, 0.14, 2.19),
@@ -96,7 +102,7 @@ def get_model_pricing_per_1m_usd(model: str | None = None) -> tuple[float, float
     if "gemini" in clean:
         return (1.25, 0.3125, 10.00)
     if "deepseek" in clean:
-        return (0.14, 0.014, 0.28)
+        return (0.15, 0.003, 0.60)
     if "gpt-4o-mini" in clean:
         return (0.15, 0.075, 0.60)
     return (0.14, 0.014, 0.28)
