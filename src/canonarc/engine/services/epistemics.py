@@ -76,6 +76,61 @@ class EpistemicService:
         )
         return self.record(step, [upd])
 
+    def record_presumed_observation(
+        self,
+        step: int,
+        *,
+        observer_id: str,
+        presumed_observers: Sequence[str],
+        target_type: TargetType,
+        target_key: str,
+        status: EpistemicStatus = "active",
+        source: EpistemicSource = "perception",
+        representation: EpistemicRepresentation = "explicit",
+        as_of_step: int | None = None,
+        believed_payload: dict[str, Any] | None = None,
+        is_deceptive: bool = False,
+        metadata: dict[str, Any] | None = None,
+    ) -> list[int]:
+        """Records ``observer -> presumed observer`` Order-2 beliefs.
+
+        The presumed observer's own Order-1 belief is deliberately untouched:
+        for example, Alice may believe Bob witnessed the vault opening without
+        Bob ever having been there.
+        """
+        clean_observer = observer_id.strip() if isinstance(observer_id, str) else ""
+        if not clean_observer:
+            return []
+        presumed = list(
+            dict.fromkeys(
+                candidate.strip()
+                for candidate in presumed_observers
+                if isinstance(candidate, str)
+                and candidate.strip()
+                and candidate.strip() != clean_observer
+            )
+        )
+        if not presumed:
+            return []
+        meta_copy = dict(metadata) if metadata else {}
+        updates = [
+            EpistemicUpdate(
+                scope="chain",
+                observer_chain=[clean_observer, presumed_id],
+                target_type=target_type,
+                target_key=target_key,
+                status=status,
+                source=source,
+                representation=representation,
+                as_of_step=as_of_step,
+                believed_payload=believed_payload,
+                is_deceptive=is_deceptive,
+                metadata=dict(meta_copy),
+            )
+            for presumed_id in presumed
+        ]
+        return self.record(step, updates)
+
     def record_common_knowledge(
         self,
         step: int,
@@ -139,63 +194,104 @@ class EpistemicService:
         clean_co_present = list(
             dict.fromkeys(c.strip() for c in co_present if isinstance(c, str) and c.strip())
         )
+        listener_set = set(clean_listeners)
+        peer_observers = [
+            peer for peer in clean_co_present if peer not in listener_set
+        ]
         meta_copy = dict(metadata) if metadata else {}
+        informer = ""
+        if source == "testimony":
+            raw_informer = meta_copy.get("informed_by") or meta_copy.get(
+                "speaker_id"
+            )
+            if isinstance(raw_informer, str):
+                informer = raw_informer.strip()
+            elif raw_informer is not None:
+                informer = str(raw_informer).strip()
         updates: list[EpistemicUpdate] = []
+        seen_chains: set[tuple[str, tuple[str, ...]]] = set()
+
+        def add_chain(ep_id: str, chain: list[str]) -> None:
+            cleaned = [member for member in chain if member]
+            if not cleaned:
+                return
+            key = (ep_id, tuple(cleaned))
+            if key in seen_chains:
+                return
+            seen_chains.add(key)
+            updates.append(
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=cleaned,
+                    target_type="episode",
+                    target_key=ep_id,
+                    status=status,
+                    source=source,
+                    representation=representation,
+                    as_of_step=as_of_step,
+                    believed_payload=believed_payload,
+                    is_deceptive=is_deceptive,
+                    metadata=dict(meta_copy),
+                )
+            )
 
         if common_knowledge:
-            group = list(dict.fromkeys([*clean_listeners, *clean_co_present]))
-            if len(group) >= 2:
+            if is_deceptive and peer_observers:
+                # A public lie told in front of direct witnesses must not
+                # overwrite the witnesses' truth with the liar's cover story.
+                # Listeners receive the lie at Order-1; both directions of the
+                # Order-2 chain record who told whom in front of whom.
                 for ep_id in clean_episodes:
-                    updates.append(
-                        EpistemicUpdate(
-                            scope="group",
-                            group_members=group,
-                            target_type="episode",
-                            target_key=ep_id,
-                            status=status,
-                            source=source,
-                            representation=representation,
-                            as_of_step=as_of_step,
-                            believed_payload=believed_payload,
-                            is_deceptive=is_deceptive,
-                            metadata=dict(meta_copy),
-                        )
-                    )
+                    for listener in clean_listeners:
+                        add_chain(ep_id, [listener])
+                    for listener in clean_listeners:
+                        for peer in peer_observers:
+                            add_chain(ep_id, [peer, listener])
+                            add_chain(ep_id, [listener, peer])
             else:
-                for ep_id in clean_episodes:
-                    updates.append(
-                        EpistemicUpdate(
-                            scope="chain",
-                            observer_chain=group,
-                            target_type="episode",
-                            target_key=ep_id,
-                            status=status,
-                            source=source,
-                            representation=representation,
-                            as_of_step=as_of_step,
-                            believed_payload=believed_payload,
-                            is_deceptive=is_deceptive,
-                            metadata=dict(meta_copy),
+                group = list(dict.fromkeys([*clean_listeners, *clean_co_present]))
+                if len(group) >= 2:
+                    for ep_id in clean_episodes:
+                        updates.append(
+                            EpistemicUpdate(
+                                scope="group",
+                                group_members=group,
+                                target_type="episode",
+                                target_key=ep_id,
+                                status=status,
+                                source=source,
+                                representation=representation,
+                                as_of_step=as_of_step,
+                                believed_payload=believed_payload,
+                                is_deceptive=is_deceptive,
+                                metadata=dict(meta_copy),
+                            )
                         )
-                    )
+                else:
+                    for ep_id in clean_episodes:
+                        updates.append(
+                            EpistemicUpdate(
+                                scope="chain",
+                                observer_chain=group,
+                                target_type="episode",
+                                target_key=ep_id,
+                                status=status,
+                                source=source,
+                                representation=representation,
+                                as_of_step=as_of_step,
+                                believed_payload=believed_payload,
+                                is_deceptive=is_deceptive,
+                                metadata=dict(meta_copy),
+                            )
+                        )
         else:
             for ep_id in clean_episodes:
                 for listener in clean_listeners:
-                    updates.append(
-                        EpistemicUpdate(
-                            scope="chain",
-                            observer_chain=[listener],
-                            target_type="episode",
-                            target_key=ep_id,
-                            status=status,
-                            source=source,
-                            representation=representation,
-                            as_of_step=as_of_step,
-                            believed_payload=believed_payload,
-                            is_deceptive=is_deceptive,
-                            metadata=dict(meta_copy),
-                        )
-                    )
+                    add_chain(ep_id, [listener])
+                    for peer in peer_observers:
+                        add_chain(ep_id, [listener, peer])
+                    if informer and informer != listener:
+                        add_chain(ep_id, [informer, listener])
         return self.record(step, updates)
 
     def resolve_pov(
