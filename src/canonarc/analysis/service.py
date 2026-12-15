@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..models import EpisodeRecord, EpistemicUpdate
+from .inference import (
+    GoalInferenceClient,
+    GoalInferenceResult,
+    infer_actor_goals,
+)
 from .presence import (
     detect_joining_participants,
     detect_recently_joined_participants,
@@ -182,6 +187,22 @@ class ConversationalAnalysisService:
             max_tokens=max_tokens,
             temperature=temperature,
             require_testimony_summary=require_testimony_summary,
+        )
+
+    def infer_actor_goals(
+        self,
+        *,
+        observer_id: str,
+        actor_id: str,
+        client: GoalInferenceClient,
+        **kwargs: Any,
+    ) -> GoalInferenceResult:
+        return infer_actor_goals(
+            self.timeline,
+            observer_id=observer_id,
+            actor_id=actor_id,
+            client=client,
+            **kwargs,
         )
 
 
