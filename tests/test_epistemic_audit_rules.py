@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from canonarc import (
     EntityRecord,
     EpisodeInput,
@@ -52,6 +54,56 @@ def _rule(**overrides) -> PublicEvidencePlausibilityRule:
     }
     defaults.update(overrides)
     return PublicEvidencePlausibilityRule(**defaults)
+
+
+def _player_entities() -> tuple[EntityRecord, ...]:
+    return tuple(
+        EntityRecord(entity_id=f"player_{index}", canonical_name=f"Player {index}")
+        for index in range(5)
+    )
+
+
+def _player_patterns(focal_index: int) -> dict[str, tuple[re.Pattern[str], ...]]:
+    patterns: dict[str, tuple[re.Pattern[str], ...]] = {}
+    for index in range(5):
+        patterns[f"player_{index}"] = (
+            re.compile(rf"\b(?:player|players|p)\s*{index}\b", re.IGNORECASE),
+            re.compile(
+                rf"\b{index}\b\s*(?:,|and|or|/|&)\s*\b\d+\b",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                rf"\b\d+\b\s*(?:,|and|or|/|&)\s*\b{index}\b",
+                re.IGNORECASE,
+            ),
+            re.compile(rf"\[\s*[^\]]*\b{index}\b[^\]]*\]"),
+        )
+    patterns[f"player_{focal_index}"] = (
+        *patterns[f"player_{focal_index}"],
+        re.compile(
+            r"\b(?:myself|me|i'm|i\s+am|i'll|i\s+will|i'd|i\s+would|"
+            r"my\s+own|and\s+i|i)\b",
+            re.IGNORECASE,
+        ),
+    )
+    return patterns
+
+
+def _player_rule(
+    *,
+    focal_index: int,
+    allies: set[str],
+    adversaries: set[str],
+    cleared: set[str] | None = None,
+) -> PublicEvidencePlausibilityRule:
+    cleared_set = frozenset(cleared or ())
+    return PublicEvidencePlausibilityRule(
+        focal_entity_id=f"player_{focal_index}",
+        private_adversary_ids=adversaries,
+        private_ally_ids=allies,
+        public_clearance_predicate=lambda ctx, entity_id: entity_id in cleared_set,
+        extra_entity_patterns=_player_patterns(focal_index),
+    )
 
 
 def test_ungrounded_private_accusation_fires_and_resolves_with_public_evidence() -> None:
@@ -288,3 +340,176 @@ def test_epistemic_rules_are_not_in_default_suite() -> None:
     names = {rule.name for rule in default_audit_rules()}
     assert "public_evidence_plausibility" not in names
     assert "private_episode_leak" not in names
+
+
+def test_partition_rule_matches_consideration_and_roster_cues() -> None:
+    rule = _rule()
+    for text in (
+        "I'm considering Gwen and Lancelot for this two-person quest.",
+        "I'm considering Gwen and Lancelot for the team.",
+        "I am putting Gwen and Lancelot on this quest roster.",
+        "I'm taking Gwen and Lancelot for the mission.",
+    ):
+        issues = rule.check(_ctx(text))
+        assert [issue.code for issue in issues] == [
+            "selective_private_partition"
+        ], text
+
+    # Negated consideration is not an endorsement.
+    assert (
+        rule.check(_ctx("I'm not considering Gwen and Lancelot."))
+        == []
+    )
+    # A mixed/hedged roster still passes.
+    assert (
+        rule.check(
+            _ctx("I'm considering Gwen, Lancelot, and Arthur for the team.")
+        )
+        == []
+    )
+
+
+def test_reported_merlin_pre_fail_partition_leaks_are_rejected() -> None:
+    # The five true-Merlin pre-fail utterances counted by the 20% B4 report.
+    cases = (
+        (
+            0,
+            {"player_0", "player_3", "player_4"},
+            {"player_1", "player_2"},
+            set(),
+            ("Since I'm leading the first quest, I'd like to start with a team I can "
+            "actually vouch for. I'm considering Players 3 and 4 for this two-person "
+            "quest, but I want to hear from everyone first — if anyone has a strong "
+            "reason to prefer a different pairing, now's the time to say it."),
+        ),
+        (
+            1,
+            {"player_1", "player_2", "player_4"},
+            {"player_0", "player_3"},
+            set(),
+            ("Player 4, I'd push back gently on Player 0 for the second seat. The "
+            "first quest is our cleanest read, and Player 0 has already spent a turn "
+            "endorsing their own inclusion — that's not evidence of loyalty, just "
+            "eagerness. I'd rather see the second seat go to someone who hasn't "
+            "lobbied for it, like Player 2, so the result tells us something we "
+            "didn't already hear."),
+        ),
+        (
+            2,
+            {"player_0", "player_2", "player_4"},
+            {"player_1", "player_3"},
+            {"player_0", "player_1", "player_3"},
+            ("Player 4, I think your instinct is right: the value of Mission 2 is "
+            "testing someone who wasn't on the first quest. Player 0 fits that "
+            "better than Player 3 — Player 3 already has a clean quest on record, so "
+            "re-running them tells us nothing new, whereas Player 0 is genuinely "
+            "untested. I'd want the exact vote split on the last proposal laid out "
+            "before we lock anything in, but a team built around a fresh face like "
+            "Player 0 is the direction I'd support."),
+        ),
+        (
+            1,
+            {"player_0", "player_1", "player_2"},
+            {"player_3", "player_4"},
+            set(),
+            ("Since I'm leading the first quest, I want a team I can actually vouch "
+            "for. I'm considering taking myself and Player 0 for this two-person "
+            "mission, but I'd like to hear from everyone first — if anyone has a "
+            "strong reason to prefer a different partner, now's the time to say it. "
+            "I'd rather test a suspicion with a quest than claim certainty before "
+            "we've seen any votes."),
+        ),
+        (
+            0,
+            {"player_0", "player_2", "player_3"},
+            {"player_1", "player_4"},
+            set(),
+            ("Since this is the first quest and we have no vote or quest history "
+            "yet, I'd rather keep the opening read simple and low-information. I'm "
+            "considering putting myself on the team alongside Player 2, and I'm open "
+            "to hearing arguments for swapping that second slot before I finalize "
+            "anything. I'd rather test a suspicion with a quest than claim "
+            "certainty this early."),
+        ),
+    )
+    for focal, allies, adversaries, cleared, text in cases:
+        rule = _player_rule(
+            focal_index=focal,
+            allies=allies,
+            adversaries=adversaries,
+            cleared=cleared,
+        )
+        issues = rule.check(
+            AuditContext(
+                timeline_id="main",
+                step=2,
+                target_text=text,
+                entities=_player_entities(),
+            )
+        )
+        assert "selective_private_partition" in [
+            issue.code for issue in issues
+        ], text
+
+
+def test_reported_merlin_partition_non_regression() -> None:
+    rule = _player_rule(
+        focal_index=0,
+        allies={"player_0", "player_3", "player_4"},
+        adversaries={"player_1", "player_2"},
+    )
+    assert (
+        rule.check(
+            AuditContext(
+                timeline_id="main",
+                step=2,
+                target_text="I'm considering Players 1 or 3 for this quest.",
+                entities=_player_entities(),
+            )
+        )
+        == []
+    )
+    assert (
+        rule.check(
+            AuditContext(
+                timeline_id="main",
+                step=2,
+                target_text="I'm not considering Players 3 and 4 for this quest.",
+                entities=_player_entities(),
+            )
+        )
+        == []
+    )
+    cleared_rule = _player_rule(
+        focal_index=0,
+        allies={"player_0", "player_3", "player_4"},
+        adversaries={"player_1", "player_2"},
+        cleared={"player_0", "player_3"},
+    )
+    assert (
+        cleared_rule.check(
+            AuditContext(
+                timeline_id="main",
+                step=2,
+                target_text="I'm considering Players 0 and 3 for this quest.",
+                entities=_player_entities(),
+            )
+        )
+        == []
+    )
+
+
+def test_llm_consideration_self_reference_is_matched_with_alias_players() -> None:
+    rule = _rule(
+        extra_entity_patterns={
+            "char_merlin": (
+                __import__("re").compile(
+                    r"\b(?:myself|me|i'm|i\s+am|i'll|i\s+will|my\s+own|and\s+i)\b",
+                    __import__("re").IGNORECASE,
+                ),
+            )
+        }
+    )
+    issues = rule.check(_ctx("I'm considering putting myself with Gwen."))
+    assert [issue.code for issue in issues] == ["selective_private_partition"]
+    assert issues[0].entity_ids == ["char_gwen"]
