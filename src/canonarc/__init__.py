@@ -10,6 +10,7 @@ from __future__ import annotations
 from .engine import (
     POVSpec,
     RetrievalQuery,
+    SnapshotOverlay,
     StepCoordinates,
     StepTransaction,
     TextProcessor,
@@ -57,6 +58,7 @@ __all__ = [
     "ResolvedBelief",
     "RetrievalQuery",
     "SQLiteStore",
+    "SnapshotOverlay",
     "StepContext",
     "StepCoordinates",
     "StepDelta",

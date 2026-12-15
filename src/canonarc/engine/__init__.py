@@ -21,7 +21,7 @@ from .services.entities import EntityService
 from .services.episodes import EpisodeService
 from .services.epistemics import EpistemicService
 from .services.voice import VoiceHarvestResult, VoiceService
-from .snapshot import TimelineSnapshot
+from .snapshot import SnapshotOverlay, TimelineSnapshot
 from .timeline import Timeline
 from .transaction import StepTransaction
 from .world import World, WorldPlugins
@@ -38,6 +38,7 @@ __all__ = [
     "MentionResolver",
     "POVSpec",
     "RetrievalQuery",
+    "SnapshotOverlay",
     "StepCoordinates",
     "StepTransaction",
     "TextProcessor",
