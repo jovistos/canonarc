@@ -19,6 +19,7 @@ from .engine import (
     WorldPlugins,
     WorldPolicy,
 )
+from .epistemics import PrefixSupport, PrefixSupportTrace
 from .hooks import EngineHooks
 from .models import (
     AliasRecord,
@@ -51,6 +52,8 @@ __all__ = [
     "FuzzyEntityMatch",
     "ObservabilityPolicy",
     "POVSpec",
+    "PrefixSupport",
+    "PrefixSupportTrace",
     "ResolvedBelief",
     "RetrievalQuery",
     "SQLiteStore",
