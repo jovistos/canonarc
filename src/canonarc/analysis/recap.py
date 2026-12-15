@@ -275,13 +275,56 @@ def _build_link_updates(
     fields: _LinkFields,
     *,
     present: Sequence[str],
+    room_present: Sequence[str] = (),
+    speakers: Sequence[str] = (),
+    missed_listeners: Collection[str] = (),
 ) -> list[EpistemicUpdate]:
+    listener_set = set(fields.listeners)
+    missed_set = set(missed_listeners)
+    # Room witnesses (plus explicit hallway speakers) are the only legitimate
+    # Order-2 peers.  Co-joining absentees must never be paired with a listener.
+    known_peers = dedup_ids(
+        [
+            *[p for p in room_present if p not in missed_set],
+            *[p for p in speakers if p not in missed_set],
+        ]
+    )
+    peer_observers = [p for p in known_peers if p not in listener_set]
+
     if fields.common_knowledge:
+        if fields.is_deceptive and peer_observers:
+            # Same self-deception guard as EpistemicService: listeners get the
+            # cover story, while direct witnesses keep their Order-1 truth.
+            updates: list[EpistemicUpdate] = [
+                _chain_update(fields, [listener]) for listener in fields.listeners
+            ]
+            for listener in fields.listeners:
+                for peer in peer_observers:
+                    updates.append(_chain_update(fields, [peer, listener]))
+                    updates.append(_chain_update(fields, [listener, peer]))
+            return updates
         group = dedup_ids([*fields.listeners, *present])
         if len(group) >= 2:
             return [_group_update(fields, group)]
         return [_chain_update(fields, group)]
-    return [_chain_update(fields, [lid]) for lid in fields.listeners]
+
+    updates = [_chain_update(fields, [lid]) for lid in fields.listeners]
+    if fields.source == "perception":
+        peers = [
+            p
+            for p in room_present
+            if p not in listener_set and p not in missed_set
+        ]
+    else:
+        peers = [
+            p
+            for p in speakers
+            if p not in listener_set and p not in missed_set
+        ]
+    for listener in fields.listeners:
+        for peer in dedup_ids(peers):
+            updates.append(_chain_update(fields, [listener, peer]))
+    return updates
 
 
 def _resolve_joining_participants(
@@ -329,6 +372,39 @@ def _collect_link_candidates(
     return candidates_by_participant, allowed_listeners_by_episode
 
 
+def _resolve_presence_context(
+    timeline: Timeline,
+    *,
+    step: int,
+    active_joining: Sequence[str],
+    present_participants: Sequence[str] | None,
+    location_id: str,
+    speakers: Sequence[str],
+    agent_kinds: Collection[str],
+) -> tuple[list[str], list[str]]:
+    """Returns ``(present, room_present)`` keeping active joiners separate.
+
+    ``present`` is the broad participant set used for common-knowledge groups
+    (and the linker prompt); ``room_present`` contains only agents physically in
+    the location, so hallway speakers and co-joining absentees cannot be
+    mistaken for Order-2 witnesses.
+    """
+    if present_participants is not None:
+        room_present = dedup_ids(present_participants)
+        present = dedup_ids([*room_present, *active_joining])
+        return present, room_present
+
+    curr_entities = timeline.snapshot(step).entities
+    kind_set = set(agent_kinds)
+    room_present = sorted(
+        e.entity_id
+        for e in curr_entities
+        if e.kind in kind_set and e.state.get("location_id") == location_id
+    )
+    present = dedup_ids([*room_present, *active_joining, *dedup_ids(speakers)])
+    return present, room_present
+
+
 def _resolve_present_participants(
     timeline: Timeline,
     *,
@@ -339,17 +415,16 @@ def _resolve_present_participants(
     speakers: Sequence[str],
     agent_kinds: Collection[str],
 ) -> list[str]:
-    if present_participants is not None:
-        return dedup_ids([*present_participants, *active_joining])
-
-    curr_entities = timeline.snapshot(step).entities
-    kind_set = set(agent_kinds)
-    room_ids = sorted(
-        e.entity_id
-        for e in curr_entities
-        if e.kind in kind_set and e.state.get("location_id") == location_id
+    present, _room_present = _resolve_presence_context(
+        timeline,
+        step=step,
+        active_joining=active_joining,
+        present_participants=present_participants,
+        location_id=location_id,
+        speakers=speakers,
+        agent_kinds=agent_kinds,
     )
-    return dedup_ids([*room_ids, *active_joining, *dedup_ids(speakers)])
+    return present
 
 
 def link_recap_or_overhearing(
@@ -410,7 +485,7 @@ def link_recap_or_overhearing(
         return []
 
     active_joining = list(candidates_by_participant.keys())
-    present = _resolve_present_participants(
+    present, room_present = _resolve_presence_context(
         timeline,
         step=step,
         active_joining=active_joining,
@@ -446,7 +521,17 @@ def link_recap_or_overhearing(
         )
         if fields is None:
             continue
-        updates.extend(_build_link_updates(fields, present=present))
+        updates.extend(
+            _build_link_updates(
+                fields,
+                present=present,
+                room_present=room_present,
+                speakers=speakers,
+                missed_listeners=allowed_listeners_by_episode.get(
+                    fields.episode_id, set()
+                ),
+            )
+        )
 
     if apply and updates:
         timeline.epistemics.record(step, updates)
