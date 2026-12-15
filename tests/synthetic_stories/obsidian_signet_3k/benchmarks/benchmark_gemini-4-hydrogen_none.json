@@ -4,27 +4,31 @@
   "story_model": "deepseek-flash",
   "extraction_model": "gemini-4-hydrogen",
   "guidance_mode": "none",
-  "run_cache_key": "6f529a6ccf18ef29c8a802602268c3b501433df382adf8443931e909487afb9e",
-  "checks_passed": 50,
+  "run_cache_key": "0acb198c52698403879a09bc8ded7226e610d5bdcdaed454f4e3b5242dd5f9f6",
+  "checks_passed": 47,
   "checks_total": 50,
   "step_delta_checks_passed": 8,
   "step_delta_checks_total": 8,
   "step_delta_pass_rate": 1.0,
-  "cumulative_state_checks_passed": 42,
+  "cumulative_state_checks_passed": 39,
   "cumulative_state_checks_total": 42,
-  "cumulative_state_pass_rate": 1.0,
-  "failures": [],
-  "strict_pass_rate": 1.0,
-  "overall_quality_score": 0.9925,
+  "cumulative_state_pass_rate": 0.9286,
+  "failures": [
+    "[obsidian_signet_3k Step 3] Entity 'char_lyra' mood: expected 'watchful', got 'shocked'",
+    "[obsidian_signet_3k Step 4] Entity 'char_lyra' mood: expected 'watchful', got 'shocked'",
+    "[obsidian_signet_3k Step 5] Entity 'char_marcus' mood: expected 'restless', got 'watchful'"
+  ],
+  "strict_pass_rate": 0.94,
+  "overall_quality_score": 0.9803,
   "benchmark_metrics": {
     "model_id": "gemini-4-hydrogen",
     "guidance_mode": "none",
-    "overall_quality_score": 0.9925,
+    "overall_quality_score": 0.9803,
     "category_scores": {
       "epistemic_score": 1.0,
-      "spatial_state_score": 1.0,
+      "spatial_state_score": 0.9437,
       "pov_retrieval_score": 1.0,
-      "edge_flashback_score": 0.95,
+      "edge_flashback_score": 0.9625,
       "schema_hygiene_score": 1.0
     },
     "epistemic_and_witness_metrics": {
@@ -46,9 +50,10 @@
       "location_delta_f1": 1.0,
       "room_occupancy_jaccard": 1.0,
       "room_occupancy_exact_rate": 1.0,
-      "mood_exact_accuracy": 1.0,
-      "mood_soft_accuracy": 1.0,
-      "mood_delta_f1": 1.0,
+      "character_location_accuracy": 1.0,
+      "mood_exact_accuracy": 0.875,
+      "mood_soft_accuracy": 0.875,
+      "mood_delta_f1": 0.8333,
       "flashback_guard_passed": true
     },
     "edge_and_causal_metrics": {
@@ -56,14 +61,15 @@
       "edge_delta_recall": 1.0,
       "edge_delta_f1": 1.0,
       "edge_register_accuracy": 1.0,
+      "voice_register_accuracy": 1.0,
       "causal_link_accuracy": 0.75
     },
     "schema_and_id_hygiene": {
       "first_pass_valid_rate": 1.0,
       "total_retries": 0,
       "total_validation_errors": 0,
-      "raw_id_total": 62,
-      "canonical_id_count": 62,
+      "raw_id_total": 63,
+      "canonical_id_count": 63,
       "canonical_id_rate": 1.0,
       "normalized_surface_id_count": 0,
       "normalized_surface_id_rate": 0.0,
@@ -73,7 +79,7 @@
     },
     "downstream_pov_retrieval": {
       "pov_entity_jaccard": 1.0,
-      "pov_edge_jaccard": 0.9703,
+      "pov_edge_jaccard": 0.9728,
       "pov_episode_recall": 1.0,
       "pov_secret_leak_count": 0
     },
@@ -82,6 +88,7 @@
         "step": 1,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -98,6 +105,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 2,
+          "total": 2
         },
         "witness": {
           "tp": 4,
@@ -136,6 +147,7 @@
         "step": 2,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -153,6 +165,10 @@
           "fp": 0,
           "fn": 0
         },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
+        },
         "witness": {
           "tp": 3,
           "fp": 0,
@@ -168,8 +184,8 @@
         },
         "flashback_flag_correct": true,
         "id_hygiene": {
-          "raw_id_total": 12,
-          "canonical_id_count": 12,
+          "raw_id_total": 13,
+          "canonical_id_count": 13,
           "normalized_surface_id_count": 0,
           "hallucinated_id_count": 0,
           "hallucinated_ids": []
@@ -190,8 +206,9 @@
         "step": 3,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
-        "mood_exact_rate": 1.0,
-        "mood_soft_rate": 1.0,
+        "character_location_accuracy": 1.0,
+        "mood_exact_rate": 0.75,
+        "mood_soft_rate": 0.75,
         "location_delta": {
           "tp": 2,
           "fp": 0,
@@ -199,13 +216,17 @@
         },
         "mood_delta": {
           "tp": 0,
-          "fp": 0,
+          "fp": 1,
           "fn": 0
         },
         "edge_delta": {
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 3,
@@ -235,8 +256,8 @@
           "pov_secret_leaks": 0
         },
         "mood_counts": {
-          "exact_matches": 4,
-          "soft_matches": 4,
+          "exact_matches": 3,
+          "soft_matches": 3,
           "total_characters": 4
         }
       },
@@ -244,8 +265,9 @@
         "step": 4,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
-        "mood_exact_rate": 1.0,
-        "mood_soft_rate": 1.0,
+        "character_location_accuracy": 1.0,
+        "mood_exact_rate": 0.75,
+        "mood_soft_rate": 0.75,
         "location_delta": {
           "tp": 0,
           "fp": 0,
@@ -260,6 +282,10 @@
           "tp": 0,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 0,
+          "total": 0
         },
         "witness": {
           "tp": 2,
@@ -289,8 +315,8 @@
           "pov_secret_leaks": 0
         },
         "mood_counts": {
-          "exact_matches": 4,
-          "soft_matches": 4,
+          "exact_matches": 3,
+          "soft_matches": 3,
           "total_characters": 4
         }
       },
@@ -298,8 +324,9 @@
         "step": 5,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
-        "mood_exact_rate": 1.0,
-        "mood_soft_rate": 1.0,
+        "character_location_accuracy": 1.0,
+        "mood_exact_rate": 0.75,
+        "mood_soft_rate": 0.75,
         "location_delta": {
           "tp": 2,
           "fp": 0,
@@ -307,13 +334,17 @@
         },
         "mood_delta": {
           "tp": 2,
-          "fp": 0,
+          "fp": 1,
           "fn": 0
         },
         "edge_delta": {
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 2,
@@ -343,8 +374,8 @@
           "pov_secret_leaks": 0
         },
         "mood_counts": {
-          "exact_matches": 4,
-          "soft_matches": 4,
+          "exact_matches": 3,
+          "soft_matches": 3,
           "total_characters": 4
         }
       },
@@ -352,6 +383,7 @@
         "step": 6,
         "room_occupancy_jaccard": 1.0,
         "room_occupancy_exact": true,
+        "character_location_accuracy": 1.0,
         "mood_exact_rate": 1.0,
         "mood_soft_rate": 1.0,
         "location_delta": {
@@ -368,6 +400,10 @@
           "tp": 1,
           "fp": 0,
           "fn": 0
+        },
+        "voice_register": {
+          "matches": 1,
+          "total": 1
         },
         "witness": {
           "tp": 0,
@@ -392,7 +428,7 @@
         },
         "pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 0.822,
+          "pov_edge_jaccard": 0.8365,
           "pov_episode_recall": 1.0,
           "pov_secret_leaks": 0
         },
@@ -450,22 +486,22 @@
     }
   },
   "llm_extraction_historical_api_usage": {
-    "prompt_tokens": 36727,
-    "completion_tokens": 2397,
-    "total_tokens": 43527,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
     "api_calls": 6,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 143790.766,
+    "latency_ms": 122970.257,
     "cost_estimate": {
-      "input_cost_usd": 0.003673,
+      "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
-      "output_cost_usd": 0.000959,
-      "total_cost_usd": 0.004632,
+      "output_cost_usd": 0.0,
+      "total_cost_usd": 0.0,
       "rates_per_1m_usd": {
         "input_uncached": 0.1,
         "input_cached": 0.025,
@@ -479,12 +515,12 @@
     "total_tokens": 0,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 0,
-    "api_calls": 0,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "api_calls": 6,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 0.0,
+    "latency_ms": 122970.257,
     "cost_estimate": {
       "input_cost_usd": 0.0,
       "cached_input_cost_usd": 0.0,
@@ -498,22 +534,22 @@
     }
   },
   "combined_total_story_plus_extraction_usage": {
-    "prompt_tokens": 38752,
-    "completion_tokens": 6392,
-    "total_tokens": 49547,
+    "prompt_tokens": 2025,
+    "completion_tokens": 3995,
+    "total_tokens": 6020,
     "cached_prompt_tokens": 0,
     "reasoning_tokens": 1070,
     "api_calls": 7,
-    "cache_hits": 6,
-    "cache_misses": 0,
+    "cache_hits": 0,
+    "cache_misses": 6,
     "retry_count": 0,
     "validation_errors": 0,
-    "latency_ms": 143790.766,
+    "latency_ms": 122970.257,
     "cost_estimate": {
-      "input_cost_usd": 0.003875,
+      "input_cost_usd": 0.000202,
       "cached_input_cost_usd": 0.0,
-      "output_cost_usd": 0.002557,
-      "total_cost_usd": 0.006432,
+      "output_cost_usd": 0.001598,
+      "total_cost_usd": 0.001801,
       "rates_per_1m_usd": {
         "input_uncached": 0.1,
         "input_cached": 0.025,
