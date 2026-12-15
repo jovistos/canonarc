@@ -49,16 +49,16 @@ At runtime, you interact with four core objects:
 
 ### Core Concepts & Deep Dives
 - [**Architecture & Storage Philosophy**](architecture.md) — The 6-tier superset, `StorageBackend` contract, 9-table default SQLite Schema v3, recursive lineage CTE, subsystem map, and two-phase `WritePipeline`.
-- [**Causal Time Travel**](time-travel.md) — Zero-copy branching, `< 1ms` rollback, branch-conflict safety, resumable `plan_resume` checkpoints, counterfactual diffs, save-slot snapshots, concurrency-safe handles, and flashbacks.
-- [**Tier 5 Voice Bank & Anti-Drift**](voice-bank.md) — Two-stage anti-drift gate (Root-TTR distinctiveness + quality scorer), text masking, `timeline.voice.harvest()`, multi-party dyadic voice resolution, and embedder migration.
+- [**Causal Time Travel**](time-travel.md) — Zero-copy branching, `ephemeral_branch()` lookahead branches, `< 1ms` rollback, branch-conflict safety, resumable `plan_resume` checkpoints, counterfactual diffs, save-slot snapshots, concurrency-safe handles, and flashbacks.
+- [**Tier 5 Voice Bank & Anti-Drift**](voice-bank.md) — Two-stage anti-drift gate (composite distinctiveness + similarity deduplication + quality scorer), text masking, `timeline.voice.harvest()` / `harvest_utterance()`, `voice_speakers` scoping, multi-party dyadic voice resolution, and embedder migration.
 - [**Tier 6 Episodic Memory & Consolidation**](episodic-memory.md) — N-ary events, `seq` ordering, FTS5 pre-filtering, worked 4-signal hybrid ranker math, structured queries, and safe automated consolidation.
-- [**Epistemic State, Common Knowledge & POV Projection**](epistemics-and-pov.md) — Unified `epistemic_states`, $O(N)$ common knowledge, higher-order beliefs, stale watermarks, disguise piercing, deceived-POV vector isolation, `epistemic_diff`, `ObservabilityPolicy`, and recap/cohort helpers.
+- [**Epistemic State, Common Knowledge & POV Projection**](epistemics-and-pov.md) — Unified `epistemic_states`, $O(N)$ common knowledge, higher-order beliefs, stale watermarks, disguise piercing, deceived-POV vector isolation, `epistemic_diff`, `ObservabilityPolicy`, recap/cohort helpers, and abductive goal/joint-assignment inference (`infer_actor_goals`, `JointAssignmentSpace`).
 
 ### Production Guides & Workflows
 - [**Prompt Adapters & World Policies**](presets.md) — Built-in adapters (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SituatedPromptAdapter`), `WorldPolicy` tree, domain policy factories, custom adapters, and tier profiles.
 - [**Situated Intent Synthesis**](situated-intent.md) — Optional pre-generation Mind layer (`build_situated_digest`, `LLMIntentSynthesizer`, `apply_intent_to_context`, `SituatedPromptAdapter`, `StepRunner.prepare_turn`) converting POV state, causal trajectories, facade splits, and subjective bystander secrecy into behavioral intentions and dyadic Voice Bank overrides.
 - [**Series Bible: Bootstrapping, Export & Sync**](series-bible.md) — Sequential LLM bootstrapping, conflict review, CSV/JSON/Markdown export with provenance & Excel BOM, and idempotent `sync_if_changed()`.
-- [**Auditing, Repair Loops & Entity Hygiene**](auditing-and-entity-hygiene.md) — Deterministic 9-rule QA engine (`AuditService`), pre-commit draft repair loops, morphological inflections, `FuzzyEntityGuardConfig`, duplicate scanning, and atomic `entities.merge()`.
+- [**Auditing, Repair Loops & Entity Hygiene**](auditing-and-entity-hygiene.md) — Deterministic 11-rule QA engine (5 default + 6 opt-in, including epistemic plausibility & private-leak rules), pre-commit draft repair loops, morphological inflections, `FuzzyEntityGuardConfig`, duplicate scanning, and atomic `entities.merge()`.
 - [**Extending `canonarc`**](extending-canonarc.md) — `WorldPlugins`, canonical `canonarc.keys`, `TextProcessor` masking vs. stripping, sliding-window `prev_text` halo, and custom plugin recipes (`EpisodeRanker`, `ObservabilityPolicy`, `EngineHooks`, `StorageBackend`).
 - [**Troubleshooting, Exceptions & Pitfalls**](troubleshooting.md) — Exception reference, symptom → cause → fix tables, and LLM extraction failure mitigations.
 

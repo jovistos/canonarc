@@ -12,10 +12,11 @@
 > - **Learning Objectives:**
 >   1. Choose cleanly between **Pattern A (`StepRunner.run_step`)** for pre-existing text ingestion and **Pattern B (`with timeline.step(...) as tx:`)** for single-pass live generation—eliminating double retrieval.
 >   2. Rely on **atomic step transactions** (`rerun_clean=True`, rollback on exception) and automatic **surface-name ID normalization**.
->   3. Render the same `StepContext` through all **5 built-in `PromptAdapter`s** (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`).
->   4. Cut LLM token bills and latency with `CachedDeltaExtractor` and **`TierProfile` schema pruning** (`LEXICON_ONLY`, `STATE_ONLY`, `FULL`, `GraphPolicy.with_tiers`).
-> - **Theoretical Concepts:** Neuro-Symbolic Architecture (System 1 vs. System 2); ACID Step Transactions; Ingestion vs. Live Generation Loops; Surface-Name Normalization; Adapter/Policy Orthogonality; Declarative Tier Pruning.
-> - **New `canonarc` API Unlocked:** `timeline.step()` (`StepTransaction`), `StepRunner` (`extract_delta`, `run_step`), `StepTrace`, `CallableExtractor` / `OpenAICompatibleExtractor` / `CachedDeltaExtractor`, all 5 `PromptAdapter`s & `*_config` policy factories, `TierProfile`, `GraphPolicy.with_tiers()`, `WorldPolicy.lexicon_only()` / `state_only()`.
+>   3. Render the same `StepContext` through all **6 built-in `PromptAdapter`s** (`InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, and the composable `SituatedPromptAdapter`).
+>   4. Add an optional pre-generation **Situated Intent Synthesis** layer (`StepRunner.prepare_turn`, `LLMIntentSynthesizer`, `apply_intent_to_context`) and stabilize extracted tokens with the **Causal Vocabulary Registry** (`VocabularyConfig`).
+>   5. Cut LLM token bills and latency with `CachedDeltaExtractor` and **`TierProfile` schema pruning** (`LEXICON_ONLY`, `STATE_ONLY`, `FULL`, `GraphPolicy.with_tiers`).
+> - **Theoretical Concepts:** Neuro-Symbolic Architecture (System 1 vs. System 2); ACID Step Transactions; Ingestion vs. Live Generation Loops; Pre-Generation Situated Intent Synthesis; Surface-Name Normalization & Causal Vocabulary Control; Adapter/Policy Orthogonality; Declarative Tier Pruning.
+> - **New `canonarc` API Unlocked:** `timeline.step()` (`StepTransaction`), `StepRunner` (`prepare_turn`, `extract_delta`, `run_step`), `StepTrace`, `SituatedDigest`, `SituatedIntent`, `LLMIntentSynthesizer`, `apply_intent_to_context()`, `CallableExtractor` / `OpenAICompatibleExtractor` / `CachedDeltaExtractor`, all 6 `PromptAdapter`s (incl. `SituatedPromptAdapter`) & `*_config` policy factories, `TierProfile`, `GraphPolicy.with_tiers()`, `WorldPolicy.lexicon_only()` / `state_only()`, `ExtractionConfig`, `VocabularyConfig`.
 
 ---
 
@@ -58,7 +59,7 @@ We need a clean, rock-solid bridge between our symbolic **World** and any neural
 
 ---
 
-## 10.2 Conceptual Foundations: The Bank Vault, Two Loops, Five Lenses, and Tier Pruning
+## 10.2 Conceptual Foundations: The Bank Vault, Two Loops, Six Lenses, Situated Intent, and Vocabulary Control
 
 ### 1. The Bank Vault and the Translator's Desk (Layer 2 vs. Layer 3)
 
@@ -81,7 +82,7 @@ flowchart TB
 > **Conceptual Law 10.1 — Transactional Atomicity & Single-Pass Retrieval**
 > Any unhandled exception inside `with timeline.step(...) as tx:` aborts cleanly without modifying storage. Live generation loops use `with timeline.step()` to retrieve `tx.context` **once**, while `StepRunner.run_step()` is reserved for ingesting pre-existing text in one pass.
 
-### 3. One `StepContext`, Five Domain Lenses (`PromptAdapter`s)
+### 3. One `StepContext`, Six Domain Lenses (`PromptAdapter`s)
 
 `PromptAdapter`s own **zero** world rules—they simply render `StepContext` in the exact dialect your downstream LLM expects:
 
@@ -90,16 +91,31 @@ flowchart TB
 | **`InteractiveFictionAdapter`** | `interactive_fiction_config()` | RPGs & visual novels | Rich Markdown with `(was: furious at step 82)` trajectories, `[facade]` tags, and dyadic voice anchors. |
 | **`TranslationAdapter`** | `translation_config()` | Literary & game localization | Hides raw `char_*` IDs (`show_entity_ids=False`), emphasizes exonyms/gender/declension & `Vi`/`ti`, and supports priority-ordered `max_context_chars` trimming. |
 | **`SimulationAdapter`** | `simulation_config()` | Multi-agent simulations | Compact tick-based `Agent <id> (<name>): state={...}` and numerical affinity edges. |
-| **`ConversationalAdapter`** | `conversational_config()` | Multi-party dialogues / FANToM | Chronological turns with `[Turns 2–4: ... absent/unobserved]` gap markers and secondhand testimony tags. |
+| **`ConversationalAdapter`** | `conversational_config()` | Multi-party dialogues / FANToM | Chronological turns with `[Turns 2–4: ... absent/unobserved]` gap markers, secondhand testimony tags, and `deduplicate_voice_against_episodes=True` *(default)*. |
 | **`NarrativeToMAdapter`** | `narrative_tom_config()` | Closed-world prose Theory of Mind | Tiers `{1,2,3,4,6}` (no Tier 5 voice), slim extraction schema, and `[inferred private: ...]` mental state blocks. |
+| **`SituatedPromptAdapter`** | Wraps any `PromptAdapter` | High-stakes character turns with pre-generation intent | Composes any inner adapter with a `SituatedIntent` / `SituatedDigest` block (`render_turn(ctx, digest=..., intent=...)`). |
 
-### 4. Paying Only for What You Use (`TierProfile`)
+### 4. Situated Intent Synthesis (Optional Pre-Generation Mind Layer)
+
+Even with perfect POV retrieval, a generator LLM reading raw state fields can forget to connect a `facade` split, a `prior_state` shift, and a bystander's ignorance into a concrete social strategy. **Situated Intent Synthesis** adds a lightweight, read-only planning step *before* prose generation:
+
+1. **`build_situated_digest(timeline, ctx)`** deterministically distills the focal character's POV state, trajectories, `facade` vs. `stance` divergences, and subjective bystander epistemic gaps (`epistemic_diff`) into a `SituatedDigest`.
+2. **`LLMIntentSynthesizer`** (or any custom `IntentSynthesizer`) turns the digest + incoming stimulus into a structured **`SituatedIntent`** (`stance_mode`, `appraisal`, `behavioral_goals`, `must_conceal_or_avoid`, `relevant_episode_ids`, and dyadic `voice_overrides`).
+3. **`apply_intent_to_context(timeline, ctx, intent)`** prunes irrelevant episodes (keeping causal pins) and re-ranks Tier 5 voice exemplars per addressee (`timeline.voice.rank_for_targets(...)`) to match the chosen behavioral overrides.
+4. **`StepRunner.prepare_turn(step, stimulus="", *, query, mode="auto")`** orchestrates all three steps cleanly and returns a `PreparedTurn` (`raw_context`, `context`, `digest`, `intent`, `rendered_prompt`, `synthesizer_invoked`, `usage`)—also enabling counterfactual intent branching without mutating the timeline.
+
+### 5. Paying Only for What You Use (`TierProfile`) & Causal Vocabulary Control (`VocabularyConfig`)
 
 Not every project needs all 6 tiers! `WorldPolicy` lets you pick a declarative **`TierProfile`**—which automatically skips unused retrieval passes *and* prunes disabled tiers out of the JSON schema sent to your extractor LLM:
 - **`WorldPolicy.lexicon_only()`** (`TierProfile.LEXICON_ONLY` — Tiers **1 + 4**): Glossary, exonyms, aliases, inflections. Zero delta extraction cost!
 - **`WorldPolicy.state_only()`** (`TierProfile.STATE_ONLY` — Tiers **1–4**): Entities, aliases, directed edges, rolling trajectories.
 - **`GraphPolicy.with_tiers((1, 2, 3, 4, 6))`**: Custom subset (e.g., `narrative_tom_config()` skips Tier 5 Voice Bank).
 - **`WorldPolicy.full()`** (`TierProfile.FULL` — Tiers **1–6**): Complete narrative, voice, and epistemic engine.
+
+To stop extractors from drifting across synonymous edge labels (`"trusts"` vs. `"ally_of"` vs. `"allied_with"`) over long runs, attach a **`VocabularyConfig`** to `ExtractionConfig(vocabulary=...)`:
+- **`mode="off"` *(default)*:** Zero overhead, no prompt or schema changes.
+- **`mode="reuse_or_mint"`:** Harvests active `entity_kinds`, `relation_types`, `state_keys` (and optionally `episode_predicates`) from the causal `TimelineSnapshot` at `step - 1` (`extract_vocabulary_from_snapshot()`), renders a terse active-vocabulary block in `user_prompt` only (`format_vocabulary_block()`—keeping `system_prompt` byte-for-byte static for prefix caching), and canonicalizes extracted tokens via `canonicalize_vocabulary_token()`.
+- **`mode="fixed"`:** Locks extraction strictly to `seed_*` tokens and injects static JSON-schema `enum` constraints into the `StepDelta` schema.
 
 > [!NOTE]
 > **Foundations — AI Systems (Neuro-Symbolic Architecture — System 1 & System 2)**
@@ -244,6 +260,77 @@ with World(":memory:", policy=WorldPolicy.lexicon_only()) as lex_world:
     assert skipped.skipped_by_policy is True
 ```
 
+### Example 3 — Situated Intent Synthesis (`prepare_turn`) & Causal Vocabulary Registry (`VocabularyConfig`)
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EdgeDelta, EntityDelta, EntityInput
+from canonarc.presets import InteractiveFictionAdapter, SituatedPromptAdapter
+from canonarc.workflows import (
+    ExtractionConfig,
+    SituatedIntent,
+    StepRunner,
+    VocabularyConfig,
+    canonicalize_vocabulary_token,
+    extract_vocabulary_from_snapshot,
+    format_vocabulary_block,
+)
+
+class StubIntentSynthesizer:
+    def synthesize(self, ctx, digest, *, stimulus=""):
+        return SituatedIntent(
+            focal_entity_id=digest.focal_entity_id,
+            stance_mode="guarded",
+            appraisal="Keep the facade polite while hiding private distrust.",
+            behavioral_goals=["Deflect Mordred's question about the border."],
+            must_conceal_or_avoid=["dragon prophecy"],
+        )
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}),
+            EntityInput(entity_id="char_mordred", canonical_name="Mordred", state={"mood": "calm"}),
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            edges=[
+                EdgeDelta(source_id="char_arthur", target_id="char_mordred", relation_type="stance", state={"trust": "low"}),
+                EdgeDelta(source_id="char_arthur", target_id="char_mordred", relation_type="facade", state={"register": "Vi"}),
+            ]
+        ),
+    )
+
+    # 1. Situated Intent Synthesis via StepRunner.prepare_turn + SituatedPromptAdapter
+    situated_adapter = SituatedPromptAdapter(InteractiveFictionAdapter())
+    runner = StepRunner(tl, adapter=situated_adapter, intent_synthesizer=StubIntentSynthesizer())
+    turn = runner.prepare_turn(
+        2,
+        "Mordred asked about the northern patrol.",
+        query=RetrievalQuery(text="Arthur faced Mordred.", pov=POVSpec.single("char_arthur")),
+        mode="always",
+    )
+    assert turn.intent is not None and turn.intent.stance_mode == "guarded"
+    assert "dragon prophecy" in turn.rendered_prompt
+
+    # 2. Causal Vocabulary Registry (reuse_or_mint + deterministic token canonicalization)
+    vocab_cfg = VocabularyConfig(
+        mode="reuse_or_mint",
+        seed_relation_types=("stance", "facade"),
+        max_relation_types=8,
+    )
+    vocab_snap = extract_vocabulary_from_snapshot(tl.snapshot(1, include_edges=True), vocab_cfg)
+    header, body = format_vocabulary_block(vocab_snap, vocab_cfg)
+    assert "stance" in body and "facade" in body
+    assert canonicalize_vocabulary_token("Stance", vocab_snap.relation_types) == "stance"
+    assert canonicalize_vocabulary_token("SecretAlly", vocab_snap.relation_types) == "secret_ally"
+    assert ExtractionConfig(vocabulary=vocab_cfg).vocabulary.enabled is True
+```
+
 ---
 
 ## 10.5 Design Trade-Offs: Built-in Zero-Dep HTTP Extractors vs. Custom SDK Callbacks
@@ -337,7 +424,7 @@ You have now mastered every conceptual layer of stateful narrative intelligence�
 
 Only two big engineering questions remain for **Part IV — Systems Internals, Production Engineering, and Research Evaluation**:
 1. **Under the Hood (Chapter 11):** How does a single zero-server SQLite file resolve branching trees, `prior_state` trajectories, FTS5 search, and resumable crash checkpoints (`plan_resume`) in milliseconds?
-2. **Engineering at Scale (Chapter 12):** How do production teams bootstrap 500-chapter **Series Bibles**, catch translation/continuity bugs automatically *before* commit with **9 deterministic QA rules**, prevent duplicate entities, and benchmark narrative AI?
+2. **Engineering at Scale (Chapter 12):** How do production teams bootstrap 500-chapter **Series Bibles**, catch translation/continuity/epistemic bugs automatically *before* commit with **11 deterministic QA rules** (5 default + 6 opt-in), prevent duplicate entities, and benchmark narrative AI?
 
 ---
 

@@ -277,6 +277,170 @@ with World(":memory:") as world:
     assert "briefed Guinevere" in ctx_g.episodes[0].summary
 ```
 
+### Example 3 — Presence Segments, Absence Cohorts & Automated Recap Linking
+
+In multi-party conversations where characters leave and re-enter a room, `canonarc.analysis` (and `ConversationalAnalysisService`) provides deterministic presence/absence cohort helpers plus an optional LLM-backed recap linker:
+
+- **`get_presence_segments(...)` / `get_absence_intervals(...)` / `get_segment_cohort(...)`**: compute contiguous physical presence spans, absence gaps, and segment-level participant cohorts (`always_present`, `partially_present`, `always_absent`) directly from committed `location_id` state and episode witnesses (zero LLM calls).
+- **`detect_joining_participants(...)` / `detect_recently_joined_participants(...)`**: detect room re-entry turns so the linker runs *only* when someone actually joins or returns.
+- **`build_recap_overhearing_prompt(...)` & `link_recap_or_overhearing(...)`**: prompt a `JsonCompletionClient` or callable with the current turn and the joining participant's missed episodes, validate returned IDs strictly against the candidate pool, and emit (or `apply=True` commit) `EpistemicUpdate` rows for recapped or overheard turns.
+
+```python
+from canonarc import EpisodeInput, StepDelta, World
+from canonarc.analysis import (
+    build_recap_overhearing_prompt,
+    detect_joining_participants,
+    detect_recently_joined_participants,
+    get_absence_intervals,
+    get_presence_segments,
+    get_segment_cohort,
+    link_recap_or_overhearing,
+)
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_alice", canonical_name="Alice", state={"location_id": "room"}),
+            EntityInput(entity_id="char_bob", canonical_name="Bob", state={"location_id": "room"}),
+        ],
+        step=0,
+    )
+    # Step 1: Bob leaves; Alice discloses a secret alone
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            entities=[EntityDelta(entity_id="char_bob", state={"location_id": "away"})],
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_secret_1",
+                    predicate="disclosure",
+                    summary="Alice hid the ledger behind the tapestry.",
+                    participants={"char_alice": "speaker"},
+                    witnesses=["char_alice"],
+                )
+            ],
+        ),
+    )
+    # Step 2: Bob re-enters the room
+    tl.commit_step(2, delta=StepDelta(entities=[EntityDelta(entity_id="char_bob", state={"location_id": "room"})]))
+
+    segments = get_presence_segments(tl, "char_bob", start_step=0, end_step=2)
+    absences = get_absence_intervals(tl, "char_bob", start_step=0, end_step=2)
+    cohort = get_segment_cohort(tl, absences[0])
+    assert len(segments) == 2 and absences[0].steps == (1,)
+    assert cohort.always_present == ("char_alice",) and cohort.always_absent == ("char_bob",)
+    assert detect_joining_participants(tl, 2) == ["char_bob"]
+    assert detect_recently_joined_participants(tl, 2, window_steps=2) == ["char_bob"]
+
+    # Automated recap linking on the re-entry turn (mocked strict-JSON client)
+    def mock_linker(prompt: str) -> str:
+        return (
+            '{"links": [{"episode_id": "ep_secret_1", "listeners": ["char_bob"], '
+            '"source": "testimony", "relayed_summary": "Alice told Bob the ledger is behind the tapestry."}]}'
+        )
+
+    prompt_preview = build_recap_overhearing_prompt(
+        turn_text="Alice: Welcome back, Bob—the ledger is behind the tapestry.",
+        joining_participants=["char_bob"],
+        present_participants=["char_alice", "char_bob"],
+        candidate_episodes_by_participant={"char_bob": []},
+    )
+    assert "char_bob" in prompt_preview
+    updates = link_recap_or_overhearing(
+        tl,
+        step=2,
+        turn_text="Alice: Welcome back, Bob—the ledger is behind the tapestry.",
+        client=mock_linker,
+        apply=True,
+    )
+    assert len(updates) == 1 and updates[0].target_key == "ep_secret_1"
+```
+
+### Example 4 — Abductive Goal Inversion & Joint-Assignment Inference
+
+Theory of Mind is not only *forward* projection ("what does Mordred know?"): it is also *abductive* inversion ("given what Arthur observed Mordred do—and what Arthur thinks Mordred knew—what is Mordred's hidden goal or role?"). `canonarc.analysis` provides two Layer 3 primitives for this:
+
+1. **`JointAssignmentSpace` & `SubsetCountConstraint`** — an exact finite NumPy factor engine over hidden-role assignments supporting hard N-ary cardinality elimination (with safe `allow_empty_fallback=True` conflict detection), log-space Bayesian updates with a likelihood floor, exact marginals / subset-count probabilities, and edge-targeted `to_epistemic_updates()` write-back (`target_type="edge"`, `source="inference"`).
+2. **`infer_actor_goals(...)`** *(and `ConversationalAnalysisService.infer_actor_goals(...)`)* — collects observed actor actions from `POVSpec.single(observer_id, epistemic_default="closed")` and attributed actor beliefs from `POVSpec.nested(observer_id, actor_id, epistemic_default="closed")`, scores closed-set (1 LLM call) or open-set (2 LLM calls) hypothesis likelihoods, performs an exact NumPy Bayesian update, and emits an edge-targeted `EpistemicUpdate` when `normalized_entropy <= commit_entropy_threshold` or `max(posterior) >= min_posterior`.
+
+```python
+from canonarc import EpisodeInput, StepDelta, World
+from canonarc.analysis import (
+    ConversationalAnalysisService,
+    JointAssignmentSpace,
+    SubsetCountConstraint,
+    infer_actor_goals,
+)
+from canonarc.models import EntityInput
+
+# 1. Exact joint-assignment inference over hidden roles
+space = JointAssignmentSpace.from_label_counts(
+    entities=["char_arthur", "char_merlin", "char_mordred", "char_kay"],
+    label_counts={"loyal": 3, "traitor": 1},
+    pinned_labels={"char_arthur": ["loyal"]},
+)
+space.add_constraint(
+    SubsetCountConstraint(
+        entities=frozenset({"char_merlin", "char_mordred"}),
+        target_labels=frozenset({"traitor"}),
+        min_count=1,
+        reason="Only Merlin or Mordred had access to the seal",
+    )
+)
+space.apply_entity_likelihoods("char_mordred", {"traitor": 0.9, "loyal": 0.2})
+assert space.prob_entity_label("char_mordred", {"traitor"}) > 0.75
+role_updates = space.to_epistemic_updates("char_arthur")
+assert all(u.target_type == "edge" and u.source == "inference" for u in role_updates)
+
+# 2. POV-conditioned actor-goal inversion (closed-set, mocked client)
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.seed(
+        [
+            EntityInput(entity_id="char_arthur", canonical_name="Arthur"),
+            EntityInput(entity_id="char_mordred", canonical_name="Mordred"),
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_mordred_gate",
+                    predicate="action",
+                    summary="Mordred dismissed the north-gate guards before dusk.",
+                    participants={"char_mordred": "actor", "char_arthur": "witness"},
+                    witnesses=["char_arthur", "char_mordred"],
+                )
+            ]
+        ),
+    )
+
+    def mock_goal_scorer(prompt: str) -> str:
+        return (
+            '{"likelihoods": ['
+            '{"hypothesis": "sabotage the northern gate", "likelihood": 0.92, "rationale": "dismissed guards"},'
+            '{"hypothesis": "routine behavior / no hidden agenda", "likelihood": 0.10, "rationale": "unusual"}'
+            ']}'
+        )
+
+    res = infer_actor_goals(
+        tl,
+        observer_id="char_arthur",
+        actor_id="char_mordred",
+        client=mock_goal_scorer,
+        candidate_hypotheses=("sabotage the northern gate",),
+        apply=True,
+    )
+    assert res.map_hypothesis == "sabotage the northern gate"
+    assert res.committed is True
+    # Also reachable via ConversationalAnalysisService(tl).infer_actor_goals(...)
+    assert hasattr(ConversationalAnalysisService(tl), "infer_actor_goals")
+```
+
 ---
 
 ## 7.5 Design Trade-Offs: Group Common Knowledge vs. Explicit Chains

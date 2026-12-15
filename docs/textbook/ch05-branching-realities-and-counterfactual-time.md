@@ -178,11 +178,43 @@ with tempfile.TemporaryDirectory() as tmp, World(":memory:") as world:
     assert main.retrieve_context(95, RetrievalQuery(text="Arthur")).entities[0].state["mood"] == "calm"
 ```
 
+### Ephemeral / Lookahead Branches (`ephemeral_branch`)
+
+Sometimes an AI planner or simulation agent wants to test a speculative *"what if?"* move for one turn and immediately discard it—without leaving orphan timelines behind or paying embedding costs. `Timeline.ephemeral_branch(at_step, *, name_prefix="ephemeral", metadata=None)` is a context manager that forks a uniquely named branch and **unconditionally deletes it (`cascade=True`) on exit** (even if an exception occurs).
+
+Combine `ephemeral_branch()` with `commit_step(..., skip_embeddings=True)` and `RetrievalQuery(..., skip_semantic_scoring=True)` for **zero-embedder-call lookahead**:
+
+```python
+from canonarc import RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EntityInput
+
+with World(":memory:") as world:
+    main = world.timeline("main")
+    main.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}), step=0)
+
+    with main.ephemeral_branch(at_step=0, name_prefix="lookahead") as sim:
+        sim.commit_step(
+            1,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "alarmed"})]),
+            skip_embeddings=True,
+            record_checkpoint=False,
+        )
+        ctx = sim.retrieve_context(
+            2,
+            RetrievalQuery(text="Arthur", skip_semantic_scoring=True),
+        )
+        assert ctx.entities[0].state["mood"] == "alarmed"
+
+    # The ephemeral branch is automatically deleted on exit; 'main' is untouched
+    assert [info.timeline_id for info in world.list_timelines()] == ["main"]
+```
+
 ---
 
 ## 5.5 Design Trade-Offs: Live Branches vs. Flattened Save Snapshots
 
-- **Use `timeline.branch()` inside one `World`** for rapid counterfactual exploration, AI dialogue lookahead trees, undo stacks, and branching visual-novel routes—it takes **< 0.1 ms** and adds zero duplicated history.
+- **Use `timeline.branch()` inside one `World`** for persistent counterfactual routes, undo stacks, and branching visual-novel arcs—it takes **< 0.1 ms** and adds zero duplicated history.
+- **Use `timeline.ephemeral_branch()`** (paired with `skip_embeddings=True` and `skip_semantic_scoring=True`) for short-lived speculative lookahead that must clean itself up automatically.
 - **Use `timeline.export_snapshot(path, at_step=...)`** when a player clicks *"Export Save File"* to archive, email, or sync a single self-contained `.sqlite` file to cloud storage. The snapshot flattens the entire ancestor chain onto a fresh `"main"` timeline while preserving original step numbers, `prior_state` trajectories, and episodes.
 
 ---

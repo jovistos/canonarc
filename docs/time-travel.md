@@ -98,6 +98,51 @@ with World(":memory:") as world:
     # [('main', None, None), ('dark_pact_route', 'main', 20)]
 ```
 
+### 2.1 Temporary / Lookahead Branches (`ephemeral_branch`)
+
+When an agent or planner wants to simulate candidate actions ("what if Merlin accuses Mordred next turn?") without polluting the timeline tree or paying embedding costs, use the **`Timeline.ephemeral_branch(...)`** context manager:
+
+```text
+Timeline.ephemeral_branch(at_step, *, name_prefix="ephemeral", metadata=None) -> Iterator[Timeline]
+```
+
+`ephemeral_branch()` forks a uniquely named branch (`f"{name_prefix}_{uuid4().hex[:8]}"`) at `at_step` and unconditionally deletes it (`cascade=True`) in a `finally:` block on exit — even if an exception is raised inside the `with` block.
+
+Pair it with **`commit_step(..., skip_embeddings=True)`** and **`RetrievalQuery(..., skip_semantic_scoring=True)`** for **zero-embedder-call lookahead**:
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta
+
+with World(":memory:") as world:
+    main = world.timeline("main")
+    main.commit_step(
+        0,
+        delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"})]),
+        skip_embeddings=True,
+    )
+
+    with main.ephemeral_branch(at_step=0, name_prefix="lookahead") as sim:
+        sim.commit_step(
+            1,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "alarmed"})]),
+            skip_embeddings=True,
+            record_checkpoint=False,
+        )
+        ctx = sim.retrieve_context(
+            2,
+            RetrievalQuery(
+                text="Arthur",
+                pov=POVSpec.single("char_arthur"),
+                skip_semantic_scoring=True,
+            ),
+        )
+        assert ctx.entities[0].state["mood"] == "alarmed"
+
+    # Branch is unconditionally deleted on exit; main is untouched
+    assert [t.timeline_id for t in world.list_timelines()] == ["main"]
+```
+
 ### How Zero-Copy Works
 
 - `branch()` inserts exactly one row into `timelines`:

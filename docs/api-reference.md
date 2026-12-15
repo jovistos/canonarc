@@ -22,7 +22,7 @@ architecture:
 - [Layer 3 — Prompt Adapters (`canonarc.presets`)](#layer-3--prompt-adapters-canonarcpresets)
 - [Layer 3 — Series Bible (`canonarc.bible`)](#layer-3--series-bible-canonarcbible)
 - [Layer 3 — Audit (`canonarc.audit`)](#layer-3--audit-canonarcaudit)
-- [Layer 3 — Conversational Analysis (`canonarc.analysis`)](#layer-3--conversational-analysis-canonarcanalysis)
+- [Layer 3 — Conversational Analysis & Abductive Inference (`canonarc.analysis`)](#layer-3--conversational-analysis--abductive-inference-canonarcanalysis)
 - [Extension Protocols, Plugins & Adapters](#extension-protocols-plugins--adapters)
 - [CLI Reference (`canonarc`)](#cli-reference-canonarc)
 
@@ -152,10 +152,16 @@ class VoicePolicy:
     fallback_on_empty_hard_filter: bool = True
     hard_filter_mismatch_penalty: float = 0.25
     hard_filter_fallback_note: str = "[Note: different {keys}]"
+    max_similarity: float = 1.0
+    enforce_gate1_on_commit: bool = False
 ```
 
 `soft_boost_weights` also accepts a `Mapping[str, float]` and is normalized to a
-tuple of pairs. `hard_filter_keys` is normalized to a tuple.
+tuple of pairs. `hard_filter_keys` is normalized to a tuple. `max_similarity`
+(in `(0.0, 1.0]`, default `1.0` = disabled) enables Gate-1 lexical similarity
+deduplication against a speaker's existing exemplars. `enforce_gate1_on_commit`
+(default `False`) runs full Gate 1 (length, distinctiveness, and similarity) on
+direct `commit_step()` / `voice.index()` writes unless `bypass_gate=True`.
 
 ### `EpisodicPolicy` & `EpisodicScoringPolicy`
 
@@ -713,6 +719,9 @@ class SituatedIntent(BaseModel):
     voice_overrides: list[DyadicVoiceOverride] = []
 ```
 
+`canonarc.models` also exports `ContinuityWarning` (`UserWarning` subclass emitted
+by entity hygiene and normalization guards).
+
 ---
 
 ## Layer 1 — Storage (`canonarc.store`)
@@ -860,8 +869,15 @@ class SQLiteStore:
     # context manager supported
 ```
 
-`SQLiteStore` composes the SQLite repositories from a single `SQLiteSession`. It
-is the default backend constructed by `World(path)`.
+`SQLiteStore` composes the SQLite repositories (`SQLiteGraphRepo`,
+`SQLiteEpistemicRepo`, `SQLiteEpisodeRepo`, `SQLiteVoiceRepo`,
+`SQLiteTimelineRepo`, `SQLiteCheckpointRepo`, `SQLiteMetadataRepo` under
+`canonarc.store.sqlite`) from a single `SQLiteSession`. It is the default
+backend constructed by `World(path)`.
+
+`canonarc.store` also exports `assert_can_rollback(timelines, timeline_id, step, *, force=False)`
+for custom `StorageBackend` implementations validating child-branch rollback
+safety before mutating revisions.
 
 ---
 
@@ -998,6 +1014,7 @@ class Timeline:
     def commit_step(self, step: int, *, delta: StepDelta | None = None,
                     exemplars: Sequence[VoiceExemplar] = (),
                     episodes: Sequence[EpisodeInput] = (), bypass_gate: bool = False,
+                    skip_embeddings: bool = False,
                     content_hash: str | None = None,
                     checkpoint_metadata: Mapping[str, Any] | None = None,
                     record_checkpoint: bool = True) -> CommitResult: ...
@@ -1012,6 +1029,9 @@ class Timeline:
     # History & time travel
     def branch(self, at_step: int, name: str, *,
                metadata: Mapping[str, Any] | None = None) -> Timeline: ...
+    @contextmanager
+    def ephemeral_branch(self, at_step: int, *, name_prefix: str = "ephemeral",
+                         metadata: Mapping[str, Any] | None = None) -> Iterator[Timeline]: ...
     def rollback_to(self, step: int, *, force: bool = False) -> int: ...
     def get_history(self, subject_key: str, *, record_type: str | None = None) -> list[HistoryEntry]: ...
     def export_snapshot(self, target_path: str | Path, *, at_step: int) -> Path: ...
@@ -1019,7 +1039,14 @@ class Timeline:
 
 `commit_step()` merges `episodes` into `delta.episodes` before entering the
 pipeline, so a step can never apply its delta twice. It records a checkpoint by
-default; pass `record_checkpoint=False` for pure data writes.
+default; pass `record_checkpoint=False` for pure data writes, and
+`skip_embeddings=True` to bypass embedder calls (storing empty embedding bytes)
+on fast lookahead branches or offline replays.
+
+`ephemeral_branch(at_step, *, name_prefix="ephemeral", metadata=None)` is a
+context manager that forks a uniquely named temporary branch and deletes it
+unconditionally (`cascade=True`) on exit — ideal for counterfactual lookahead
+combined with `skip_embeddings=True` and `skip_semantic_scoring=True`.
 
 `apply_graph_patch()` is the Layer 3 import/sync entrypoint: the patch is already
 normalized, so tier gating and observability derivation are bypassed.
@@ -1043,6 +1070,8 @@ class RetrievalQuery:
     inclusive: bool = False
     fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only"
     voice_constraints: tuple[tuple[str, str], ...] = ()
+    voice_speakers: tuple[str, ...] | Literal["pov_only"] | None = None
+    skip_semantic_scoring: bool = False
     lang: str | None = None
 
 @dataclass(frozen=True, slots=True)
@@ -1055,6 +1084,13 @@ class StepCoordinates:
 Retrieval filters only on text/mentions/POV/edges/location. Narrative-time
 coordinates are passed separately via `coordinates=` and copied onto the
 `StepContext`; they never affect retrieval cutoffs.
+
+- `voice_speakers`: scopes Tier 5 voice exemplar retrieval to `"pov_only"` (the
+  active POV root entity) or an explicit tuple of entity IDs. Default `None`
+  preserves mention-driven speaker selection.
+- `skip_semantic_scoring`: when `True`, skips embedder calls during episode and
+  voice ranking (ranking purely on structural, salience, recency, and metadata
+  signals) for zero-embedder-call lookahead and analysis queries.
 
 ```python
 query = RetrievalQuery(
@@ -1126,6 +1162,10 @@ class TextProcessor:
     def resolve_mentions(self, text, explicit_mentions, entities, aliases, *,
                          lang=None) -> list[ResolvedMention]: ...
 ```
+
+`canonarc.engine` also exports `EmbeddingManager` (embedder metadata validation
+and batch reindexing coordinator) and `find_fuzzy_entity_match` (re-exported
+from `canonarc.resolver`).
 
 ---
 
@@ -1273,6 +1313,16 @@ def harvest(self, text: str, *, step: int, context: StepContext,
             infer_addressee: bool = True,
             extra_metadata: Mapping[str, str] | None = None) -> VoiceHarvestResult: ...
 
+def harvest_utterance(self, text: str, *, speaker_id: str, step: int,
+                      context: StepContext | None = None,
+                      addressee_id: str | None = None,
+                      source_text: str = "",
+                      staged_delta: StepDelta | None = None,
+                      scorer: VoiceQualityScorer | None = None,
+                      min_quality: float | None = None,
+                      infer_addressee: bool = False,
+                      extra_metadata: Mapping[str, str] | None = None) -> VoiceHarvestResult: ...
+
 def index(self, step: int, exemplars: Sequence[VoiceExemplar], *,
           bypass_gate: bool = False) -> list[VoiceExemplar]: ...
 
@@ -1284,8 +1334,11 @@ def rank_for_targets(self, speaker_id: str,
 ```
 
 `VoiceHarvestResult` carries `exemplars`, `candidates_extracted`,
-`gate1_rejected`, `gate2_rejected`, `requires_bypass_gate`. Harvesting is a
-zero-work no-op returning `[]` when Tier 5 is disabled.
+`gate1_rejected`, `gate2_rejected`, `requires_bypass_gate`. `harvest()` extracts
+quoted dialogue from prose; `harvest_utterance()` runs Gate 1 (length,
+distinctiveness, similarity against the speaker's existing lineage) and Gate 2
+directly on already-attributed/unquoted speech (e.g., chat turns or dialogue
+scripts). Harvesting is a zero-work no-op returning `[]` when Tier 5 is disabled.
 
 ### `CheckpointService` (`timeline.checkpoints`)
 
@@ -1563,6 +1616,61 @@ class ExtractionSchemaOptions:
 class ExtractionConfig:
     schema: ExtractionSchemaOptions = ExtractionSchemaOptions()
     fuzzy_guard: FuzzyEntityGuardConfig = FuzzyEntityGuardConfig()
+    vocabulary: VocabularyConfig = VocabularyConfig()
+```
+
+#### Causal Vocabulary Registry (`canonarc.workflows`)
+
+Opt-in controls for stabilizing extracted `entity_kinds`, `relation_types`,
+`episode_predicates`, and `state_keys` without mutating the static
+`system_prompt` (preserving prompt prefix-cache stability):
+
+```python
+VocabularyMode = Literal["off", "reuse_or_mint", "fixed"]
+
+@dataclass(frozen=True, slots=True)
+class VocabularyConfig:
+    mode: VocabularyMode = "off"
+    seed_entity_kinds: tuple[str, ...] = ()
+    seed_relation_types: tuple[str, ...] = ()
+    seed_episode_predicates: tuple[str, ...] = ()
+    seed_state_keys: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    include_state_keys: bool = True
+    include_episode_predicates: bool = False
+    max_entity_kinds: int | None = None
+    max_relation_types: int | None = None
+    max_state_keys_per_kind: int | None = 20
+    normalize_tokens: bool = True
+
+    @property
+    def enabled(self) -> bool: ...
+
+@dataclass(frozen=True, slots=True)
+class VocabularySnapshot:
+    entity_kinds: tuple[str, ...] = ()
+    relation_types: tuple[str, ...] = ()
+    episode_predicates: tuple[str, ...] = ()
+    state_keys_by_kind: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]: ...
+```
+
+- `mode="off"` *(default)*: strict no-op (no extra snapshot edge/episode loads,
+  no prompt or schema changes).
+- `mode="reuse_or_mint"`: harvests active tokens from the causal `TimelineSnapshot`
+  (ordered by `(-usage_count, token_name)` after pinned seeds), renders a terse
+  active-vocabulary block in `user_prompt` only, and canonicalizes extracted
+  tokens when `normalize_tokens=True`.
+- `mode="fixed"`: returns only `seed_*` tokens and injects static JSON-schema
+  `enum` constraints on `EntityDelta.kind`, `EdgeDelta.relation_type`, and
+  `EpisodeInput.predicate` (keeping nullable branches valid).
+
+Vocabulary helpers (exported from `canonarc.workflows`):
+
+```text
+extract_vocabulary_from_snapshot(snapshot, config, *, graph=None) -> VocabularySnapshot
+format_vocabulary_block(vocab, config, *, graph=None) -> tuple[str, str] | None
+canonicalize_vocabulary_token(raw: str, known: Sequence[str]) -> str
 ```
 
 Timeline-bound helpers (preferred; import from `canonarc.workflows.extraction`):
@@ -1576,7 +1684,8 @@ build_extraction_prompt_for_timeline(timeline, ctx, scene_text, **kwargs) -> str
 
 normalize_delta_for_timeline(timeline, delta, *, step=None,
     fuzzy_match_max_edit_distance=None, fuzzy_match_mode=None,
-    fuzzy_match_record_alias=None, matches_out=None) -> StepDelta
+    fuzzy_match_record_alias=None, matches_out=None,
+    vocabulary: VocabularyConfig | None = None) -> StepDelta
 ```
 
 Snapshot-bound low-level helpers (for custom pipelines that already hold a
@@ -1586,7 +1695,8 @@ Snapshot-bound low-level helpers (for custom pipelines that already hold a
 build_extraction_schema(graph: GraphPolicy | None = None,
                         extraction: ExtractionConfig | None = None) -> dict[str, Any]
 build_extraction_messages_impl(snapshot, policy, ctx, scene_text, *, ...) -> tuple[str, str]
-normalize_delta_impl(snapshot, delta, *, step=None, ...) -> StepDelta
+normalize_delta_impl(snapshot, delta, *, step=None, ...,
+                     vocabulary: VocabularyConfig | None = None) -> StepDelta
 format_compact_entity_roster(snapshot, ctx, *, seen_entity_ids, scope,
                              max_roster_entities=None) -> tuple[str, str] | None
 ```
@@ -1658,7 +1768,7 @@ Every adapter implements:
 | `InteractiveFictionAdapter` *(default)* | VNs, RPGs, text adventures | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
 | `TranslationAdapter` | Literary / game localization | `lexicon_only`, `show_entity_ids`, `include_kind`, `extra_attributes`, `max_attr_chars`, `max_voice_per_speaker`, `max_context_chars`, `entity_grouping`, `section_headers` |
 | `SimulationAdapter` | Multi-agent simulations | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
-| `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, epistemic-safe defaults |
+| `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, `deduplicate_voice_against_episodes=True`, epistemic-safe defaults |
 | `NarrativeToMAdapter` | Prose Theory-of-Mind | slim extraction schema (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS`) |
 | `SituatedPromptAdapter` | Composable wrapper for any `PromptAdapter` | `include_digest_when_no_intent`, `section_header`, `render_turn(ctx, *, digest=None, intent=None)` (+ `format_situated_block`, `DEFAULT_SITUATED_SECTION_HEADER`) |
 
@@ -1674,7 +1784,9 @@ narrative_tom_config(**overrides) -> WorldPolicy
 
 Custom adapters implement the `PromptAdapter` protocol
 (`ContextRenderer.render` + `extraction_instructions` + `extraction_schema`) and
-are passed to `StepRunner(timeline, adapter=...)`.
+are passed to `StepRunner(timeline, adapter=...)`. Type aliases exported from
+`canonarc.presets`: `EpisodeOrdering = Literal["relevance", "step"]`,
+`EntityGrouping = Literal["flat", "by_kind"]`.
 
 ---
 
@@ -1720,9 +1832,11 @@ The module-level functions `bootstrap_bible(timeline, sections, ...)`,
 `sync_bible(timeline, path, ...)`, and `sync_bible_if_changed(timeline, path, ...)`
 accept a `Timeline` as their first argument.
 
-Supporting types: `BibleSection`, `BibleBuilder`, `BibleDraft`, `BibleConflict`,
-`BibleBootstrapReport`, `BibleExportResult`, `BibleSyncReport`,
-`BIBLE_SCHEMA_VERSION`, `DEFAULT_ALLOWED_KINDS`.
+Supporting types & helpers: `BibleSection`, `BibleBuilder`, `BibleDraft`,
+`BibleConflict`, `BibleBootstrapReport`, `BibleExportResult`, `BibleSyncReport`,
+`BibleExportFormat`, `BibleImportFormat`, `BibleSyncMode`,
+`infer_export_format`, `infer_import_format`, `BIBLE_SCHEMA_VERSION`,
+`DEFAULT_ALLOWED_KINDS`.
 
 `sync_if_changed()` stores the source file SHA-256 plus a sync-parameter
 fingerprint in timeline metadata and short-circuits (`skipped=True`) when nothing
@@ -1769,27 +1883,68 @@ Built-in rules: `ExonymLeakRule`, `TargetTermComplianceRule`,
 `NearDuplicateEntityRule`, `UnexplainedRegisterFlipRule`,
 `RegisterVocabularyDriftRule` (`default_audit_rules()`), plus opt-in
 `ScriptConsistencyRule`, `PlaceholderPreservationRule`,
-`UntranslatedSourceRule`, `OmissionGuardRule`. Rules whose `required_tiers` are
-disabled by the active `GraphPolicy` are skipped automatically.
+`UntranslatedSourceRule`, `OmissionGuardRule`,
+`PublicEvidencePlausibilityRule`, and `PrivateEpisodeLeakRule`. Rules whose
+`required_tiers` are disabled by the active `GraphPolicy` are skipped
+automatically. `run_audit_draft()` forwards `StepContext.view`,
+`background_edges`, and (when a Tier-6 rule is active) `all_episodes` onto
+`AuditContext`.
 
-Typed reports: `AuditIssue`, `AuditReport` (with `passed`, `error_count`,
-`format_repair_instructions()`, `render()`, `export()`, `to_json()`/`to_jsonl()`/
-`to_csv()`), `DuplicateCandidate`, `AuditContext`, `CallableAuditRule`.
+Typed reports & helpers: `AuditIssue`, `AuditReport` (with `passed`,
+`error_count`, `format_repair_instructions()`, `render()`, `export()`,
+`to_json()`/`to_jsonl()`/`to_csv()`), `DuplicateCandidate`, `AuditContext`
+(including `view`, `all_episodes`, `background_edges`), `CallableAuditRule`,
+`AuditSeverity`, `AuditExportFormat`, `StepTextEntry`, `StepTextProvider`,
+`build_audit_context`, `infer_audit_export_format`.
 
 ---
 
-## Layer 3 — Conversational Analysis (`canonarc.analysis`)
+## Layer 3 — Conversational Analysis & Abductive Inference (`canonarc.analysis`)
 
-All helpers take a `Timeline` and are importable from `canonarc.analysis`:
+### Presence, absence cohorts & recap linking
+
+Importable from `canonarc.analysis` (most helpers take a `Timeline` as their
+first argument; `build_recap_overhearing_prompt` is a pure prompt builder that
+takes no `Timeline`):
 
 ```text
+PresenceSource = Literal["combined", "location", "witnesses"]
+RecapLinkerClient = JsonCompletionClient | Callable[..., Any]
+
+@dataclass(frozen=True)
+class PresenceSegment:
+    entity_id: str
+    start_step: int
+    end_step: int
+    location_id: str = "room"
+    # properties: steps -> tuple[int, ...], length -> int
+
+@dataclass(frozen=True)
+class AbsenceInterval:
+    entity_id: str
+    start_step: int
+    end_step: int
+    location_id: str = "room"
+    prior_present_step: int | None = None
+    return_step: int | None = None
+    # properties: steps -> tuple[int, ...], length -> int
+
+@dataclass(frozen=True)
+class SegmentCohort:
+    steps: tuple[int, ...]
+    location_id: str
+    always_present: tuple[str, ...]
+    partially_present: tuple[str, ...]
+    always_absent: tuple[str, ...]
+    per_step_present: dict[int, tuple[str, ...]]
+
 detect_joining_participants(timeline, step, *, location_id="room", speakers=(),
                             agent_kinds=("character", "agent")) -> list[str]
 detect_recently_joined_participants(timeline, step, *, window_steps=2, ...) -> list[str]
 find_unobserved_episodes(timeline, participant_id, *, before_step, limit=20) -> list[EpisodeRecord]
 get_presence_segments(timeline, entity_id, *, start_step=None, end_step=None,
                       location_id="room", agent_kinds=("character", "agent"),
-                      source="combined") -> list[PresenceSegment]
+                      source: PresenceSource = "combined") -> list[PresenceSegment]
 get_absence_intervals(timeline, entity_id, *, ..., include_leading=False,
                       include_trailing=True) -> list[AbsenceInterval]
 get_segment_cohort(timeline, steps, *, location_id=None, ...) -> SegmentCohort
@@ -1806,9 +1961,99 @@ link_recap_or_overhearing(timeline, step, turn_text, client, *,
     -> list[EpistemicUpdate]
 ```
 
-`ConversationalAnalysisService(timeline)` exposes the same operations as methods.
-These helpers report *physical presence/witness cohorts*; for *epistemic
-knowledge* use `timeline.epistemics.resolve_pov()` or
+### Joint-assignment factor engine & actor-goal inversion
+
+Exported from `canonarc.analysis` (`canonarc.analysis.inference`):
+
+```python
+GoalInferenceClient = RecapLinkerClient
+
+@dataclass(frozen=True)
+class SubsetCountConstraint:
+    entities: frozenset[str]
+    target_labels: frozenset[str]
+    min_count: int = 0
+    max_count: int | None = None
+    reason: str = ""
+    def count_in(self, assignment: Mapping[str, str]) -> int: ...
+    def is_satisfied(self, assignment: Mapping[str, str]) -> bool: ...
+    def violated_assignment_indices(self, assignments: Sequence[Mapping[str, str]]) -> np.ndarray: ...
+
+class JointAssignmentSpace:
+    # Exact finite NumPy distribution over hidden multi-label assignments
+    entities: tuple[str, ...]
+    labels: tuple[str, ...]
+    assignments: tuple[dict[str, str], ...]
+    log_weights: np.ndarray
+    constraints: list[SubsetCountConstraint]
+    conflict_detected: bool
+
+    @classmethod
+    def from_label_counts(cls, entities, label_counts, *,
+                          pinned_labels=None) -> JointAssignmentSpace: ...
+    @classmethod
+    def from_assignments(cls, entities, assignments, *,
+                         prior_weights=None) -> JointAssignmentSpace: ...
+    def copy(self) -> JointAssignmentSpace: ...
+    def support_size(self) -> int: ...
+    def add_constraint(self, constraint: SubsetCountConstraint, *,
+                       allow_empty_fallback: bool = True) -> bool: ...
+    def apply_world_log_likelihoods(self, log_likelihoods, *, temperature=1.0) -> bool: ...
+    def apply_world_likelihoods(self, likelihoods, *, likelihood_floor=1e-3,
+                                temperature=1.0) -> bool: ...
+    def apply_entity_likelihoods(self, entity_id, label_likelihoods, *,
+                                 likelihood_floor=1e-3, temperature=1.0) -> bool: ...
+    def marginals(self) -> dict[str, dict[str, float]]: ...
+    def group_marginals(self, target_labels) -> dict[str, float]: ...
+    def prob_subset_count(self, subset, target_labels, *, min_count=0,
+                          max_count=None) -> float: ...
+    def subset_count_bounds(self, subset, target_labels) -> tuple[int, int]: ...
+    def prob_entity_label(self, entity_id, labels) -> float: ...
+    def entropy(self, normalized: bool = True) -> float: ...
+    def map_assignment(self) -> dict[str, str]: ...
+    def to_epistemic_updates(self, observer_id, *, relation_type="inferred_role",
+                             group_labels=None) -> list[EpistemicUpdate]: ...
+
+@dataclass(frozen=True)
+class GoalInferenceResult:
+    observer_id: str
+    actor_id: str
+    hypotheses: tuple[str, ...] = ()
+    posterior: dict[str, float] = ...
+    prior: dict[str, float] = ...
+    likelihoods: dict[str, float] = ...
+    entropy: float = 0.0
+    normalized_entropy: float = 0.0
+    map_hypothesis: str = ""
+    committed: bool = False
+    updates: tuple[EpistemicUpdate, ...] = ()
+    evidence_episode_ids: tuple[str, ...] = ()
+    attributed_belief_episode_ids: tuple[str, ...] = ()
+    open_set: bool = False
+```
+
+```text
+infer_actor_goals(timeline, *, observer_id, actor_id, client,
+                  candidate_hypotheses=(), num_generated_hypotheses=4,
+                  null_hypothesis="routine behavior / no hidden agenda",
+                  max_episodes=20, prior=None, likelihood_floor=1e-3,
+                  posterior_temperature=1.0, commit_entropy_threshold=0.5,
+                  min_posterior=0.65, relation_type="inferred_goal",
+                  apply=False, max_tokens=1024, llm_temperature=0.0)
+    -> GoalInferenceResult
+```
+
+### `ConversationalAnalysisService`
+
+`ConversationalAnalysisService(timeline)` binds the timeline-taking analysis
+helpers as methods: `detect_joining_participants`,
+`detect_recently_joined_participants` *(note: defaults to `window_steps=3` on
+the service vs. `window_steps=2` on the standalone function)*,
+`find_unobserved_episodes`, `get_presence_segments`, `get_absence_intervals`,
+`get_segment_cohort`, `link_recap_or_overhearing`, and `infer_actor_goals`.
+(It does not expose the standalone `build_recap_overhearing_prompt` helper.)
+The presence/cohort helpers report *physical presence/witness cohorts*; for
+*epistemic knowledge* use `timeline.epistemics.resolve_pov()` or
 `find_unobserved_episodes()`.
 
 ---
@@ -1886,11 +2131,13 @@ exemplars, and epistemic override embeddings.
   `UsageCollector`, so concurrent misses on a shared extractor cannot observe one
   another's token counts. Custom extractors that do not emit `record_usage`
   events fall back to exactly one billed call measured by wall-clock latency.
-- `TokenUsage`, `UsageCollector`, `UsageEvent`, `record_usage`,
-  `suppress_usage_recording`, `MODEL_PRICING_PER_1M_USD`,
-  `get_model_pricing_per_1m_usd`, `load_dotenv`.
+- `TokenUsage`, `UsageCollector`, `UsageEvent`, `UsageInput`, `RawStepDelta`,
+  `CallableReturn`, `record_usage`, `suppress_usage_recording`,
+  `MODEL_PRICING_PER_1M_USD`, `get_model_pricing_per_1m_usd`, `load_dotenv`,
+  `resolve_client_model`, `resolve_lmstudio_model`,
+  `validate_json_completion_client`.
 
-### Voice quality scorers (`canonarc.voice`)
+### Voice quality scorers & Gate 1 (`canonarc.voice`)
 
 - `VoiceQualityScorer` protocol: `score_candidate(candidate, *, metadata,
   context=None) -> float | VoiceScoreResult`, optional
@@ -1901,8 +2148,21 @@ exemplars, and epistemic override embeddings.
 - `CallableVoiceQualityScorer(fn)`.
 - `VoiceScoreResult(score, reason="", metadata_updates={})`,
   `score_voice_candidates_batch(scorer, candidates, metadatas, *, context=None)`.
-- `IngestionGate.from_policy(voice: VoicePolicy, text: TextPolicy | None = None, *,
-  text_normalizer=None)`; `VoiceBank(embedder=..., gate=...)`;
+- `IngestionGate(min_words=12, max_words=60, min_distinctiveness=0.40,
+  min_quality=8.0, *, max_similarity=1.0, ignore_patterns=(),
+  text_normalizer=None)` and `IngestionGate.from_policy(voice, text=None, *,
+  text_normalizer=None)`:
+  - `text_similarity(text_a, text_b) -> float` (normalized lexical similarity in
+    `[0.0, 1.0]`).
+  - `extract_candidates(text, *, source_text="", prev_text="", next_text="",
+    existing_texts=(), speaker_resolver=None, on_rejected=None,
+    ignore_patterns=None, text_normalizer=None) -> list[DialogueCandidate]`.
+  - `evaluate_utterance(text, *, speaker_id=None, addressee_id=None,
+    source_text="", existing_texts=(), on_rejected=None, ignore_patterns=None,
+    text_normalizer=None) -> DialogueCandidate | None` (direct Gate 1 on
+    attributed/unquoted speech).
+  - `passes_quality_gate(exemplar) -> bool`.
+- `DIALOGUE_PATTERNS`, `VoiceBank(embedder=..., gate=...)`,
   `resolve_speaker_voice_targets(...)`.
 
 ### Inflections (`canonarc.inflections`)

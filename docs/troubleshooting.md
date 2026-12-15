@@ -38,7 +38,7 @@
 
 | Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
-| **`timeline.voice.harvest()` returns zero exemplars.** | 1. Tier 5 is disabled in `WorldPolicy.graph` (e.g., `state_only()` or `narrative_tom_config()`).<br/>2. Dialogue lines are shorter than `VoicePolicy.min_words` (default `12` units) or below `min_distinctiveness=0.40`.<br/>3. Speaker could not be attributed in the surrounding window (`require_speaker=True`). | Attach a `BaseEngineHooks` subclass overriding `on_gate_rejected(stage, text, reason, metadata)` to see exact Gate 1 / Gate 2 rejection reasons. Pass `prev_text`/`next_text` to widen speaker attribution windows. |
+| **`timeline.voice.harvest()` or `harvest_utterance()` returns zero exemplars.** | 1. Tier 5 is disabled in `WorldPolicy.graph` (e.g., `state_only()` or `narrative_tom_config()`).<br/>2. Dialogue lines are shorter than `VoicePolicy.min_words` (default `12` units) or below `min_distinctiveness=0.40`.<br/>3. Candidate lexical similarity exceeded `VoicePolicy.max_similarity` against an existing exemplar for that speaker.<br/>4. Speaker could not be attributed in the surrounding window (`require_speaker=True` on `harvest()`). | Attach a `BaseEngineHooks` subclass overriding `on_gate_rejected(stage, text, reason, metadata)` to see exact Gate 1 (word count, distinctiveness, similarity, unresolved speaker) and Gate 2 rejection reasons. Pass `prev_text`/`next_text` to widen speaker attribution windows, or use `harvest_utterance()` for already-attributed speech. |
 | **`TranslationAdapter` still renders moods/edges after setting `WorldPolicy.lexicon_only()`.** | `WorldPolicy` and `PromptAdapter` are decoupled; `World` never mutates adapters. | Set both `World(..., policy=WorldPolicy.lexicon_only())` **and** `TranslationAdapter(lexicon_only=True)`. |
 | **Inline HTML/markup quotes (`class="foo"`) harvested as dialogue.** | `TextPolicy.ignore_patterns` is empty by default. | Configure `WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS))`. |
 
@@ -63,8 +63,8 @@ Benchmarks across 3K–12K synthetic stories ([Benchmarks](benchmarks.md)) highl
    - *Mitigation:* Pass `known_entity_scope="characters_compact"` (or `"all_compact"`) to `StepRunner.extract_delta()` / `build_extraction_messages_for_timeline()`, enable `FuzzyEntityGuardConfig(max_edit_distance=2)`, and run periodic `canonarc duplicates` + `canonarc merge`.
 3. **Long-horizon state/mood drift across 18+ chapters:**
    - *Mitigation:* Keep `timeline.step(..., rerun_clean=True)`, compact old low-salience beats with `consolidate_chapter()`, and use `CachedDeltaExtractor` + `plan_resume()` so you can re-extract from any single bad chapter cleanly.
-4. **High token costs or schema confusion on small local models (7B–14B):**
-   - *Mitigation:* Prune unused schema fields via `ExtractionConfig(schema=ExtractionSchemaOptions(include_flashbacks=False, include_hierarchy=False, ...))` (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS` for a minimal template).
+4. **High token costs, vocabulary drift, or schema confusion on small local models (7B–14B):**
+   - *Mitigation:* Prune unused schema fields via `ExtractionConfig(schema=ExtractionSchemaOptions(include_flashbacks=False, include_hierarchy=False, ...))` (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS` for a minimal template), and enable the causal vocabulary registry via `ExtractionConfig(vocabulary=VocabularyConfig(mode="reuse_or_mint"))` (or `mode="fixed"` with seed tokens for strict schema `enum` constraints).
 
 ---
 
