@@ -27,7 +27,7 @@ from .services.entities import EntityService
 from .services.episodes import EpisodeService
 from .services.epistemics import EpistemicService
 from .services.voice import VoiceService
-from .snapshot import TimelineSnapshot
+from .snapshot import SnapshotOverlay, TimelineSnapshot
 from .transaction import StepTransaction
 
 
@@ -204,6 +204,21 @@ class Timeline:
             include_edges=include_edges,
             include_episodes=include_episodes,
         )
+
+    def overlay(
+        self,
+        at_step: int | None = None,
+        *,
+        include_edges: bool = True,
+        include_episodes: bool = True,
+    ) -> SnapshotOverlay:
+        """Returns an in-memory, copy-on-write overlay for hypothetical rollouts."""
+        snapshot = self.snapshot(
+            at_step,
+            include_edges=include_edges,
+            include_episodes=include_episodes,
+        )
+        return SnapshotOverlay.from_snapshot(snapshot)
 
     # --- Timeline-Local History & Time-Travel ---
 
