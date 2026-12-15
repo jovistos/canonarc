@@ -18,6 +18,7 @@ from .inference import (
     GoalInferenceClient,
     GoalInferenceResult,
     infer_actor_goals,
+    revise_edge_credence,
 )
 from .presence import (
     detect_joining_participants,
@@ -211,6 +212,38 @@ class ConversationalAnalysisService:
             actor_id=actor_id,
             client=client,
             **kwargs,
+        )
+
+    def revise_edge_credence(
+        self,
+        *,
+        observer_id: str,
+        target_id: str,
+        relation_type: str = "credence",
+        likelihood_ratio: float = 1.0,
+        default_credence: float | None = None,
+        min_credence: float = 0.05,
+        max_credence: float = 1.0,
+        reason: str = "",
+        apply: bool = False,
+        at_step: int | None = None,
+        step: int | None = None,
+        metadata: Any = None,
+    ) -> float:
+        return revise_edge_credence(
+            self.timeline,
+            observer_id=observer_id,
+            target_id=target_id,
+            relation_type=relation_type,
+            likelihood_ratio=likelihood_ratio,
+            default_credence=default_credence,
+            min_credence=min_credence,
+            max_credence=max_credence,
+            reason=reason,
+            apply=apply,
+            at_step=at_step,
+            step=step,
+            metadata=metadata,
         )
 
     def detect_contradictions(
