@@ -24,6 +24,7 @@ __all__ = [
     "interactive_fiction_config",
     "narrative_tom_config",
     "simulation_config",
+    "social_deduction_config",
     "translation_config",
 ]
 
@@ -57,6 +58,18 @@ def conversational_config(**overrides: Any) -> WorldPolicy:
         voice=VoicePolicy(
             hard_filter_keys=(),
             soft_boost_weights=(("tone", 0.10),),
+        ),
+    )
+    return replace(base, **overrides)
+
+
+def social_deduction_config(**overrides: Any) -> WorldPolicy:
+    """Pure ``WorldPolicy`` factory for hidden-role / social-deduction domains."""
+    base = WorldPolicy(
+        graph=GraphPolicy.full(),
+        voice=VoicePolicy(
+            hard_filter_keys=(),
+            soft_boost_weights=(("tone", 0.10), ("stance", 0.08)),
         ),
     )
     return replace(base, **overrides)

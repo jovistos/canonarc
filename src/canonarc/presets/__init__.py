@@ -17,6 +17,7 @@ from .configs import (
     interactive_fiction_config,
     narrative_tom_config,
     simulation_config,
+    social_deduction_config,
     translation_config,
 )
 from .conversational import ConversationalAdapter
@@ -36,6 +37,7 @@ from .intent_adapter import (
 from .interactive_fiction import InteractiveFictionAdapter
 from .narrative_tom import NarrativeToMAdapter
 from .simulation import SimulationAdapter
+from .social_deduction import SocialDeductionAdapter
 from .translation import (
     DEFAULT_TRANSLATION_SECTION_HEADERS,
     EntityGrouping,
@@ -61,6 +63,7 @@ __all__ = [
     "PromptAdapter",
     "SimulationAdapter",
     "SituatedPromptAdapter",
+    "SocialDeductionAdapter",
     "TierProfile",
     "TranslationAdapter",
     "VoicePolicy",
@@ -76,5 +79,6 @@ __all__ = [
     "interactive_fiction_config",
     "narrative_tom_config",
     "simulation_config",
+    "social_deduction_config",
     "translation_config",
 ]
