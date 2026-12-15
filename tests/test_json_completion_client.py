@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 from pathlib import Path
 from typing import Any, Self
@@ -358,3 +359,41 @@ def test_openai_compatible_extractor_on_usage_callback() -> None:
     assert usage.total_tokens == 22
     assert len(usage_events) == 1
     assert usage_events[0].total_tokens == 22
+
+
+def test_openai_compatible_extractor_retries_dropped_connection() -> None:
+    class _FakeResp:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "model": "test-model",
+                    "choices": [{"message": {"content": '{"ok": true}'}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+                }
+            ).encode("utf-8")
+
+    attempts: list[int] = []
+
+    def fake_urlopen(*args: object, **kwargs: object) -> _FakeResp:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise http.client.RemoteDisconnected("dropped keep-alive connection")
+        return _FakeResp()
+
+    ext = OpenAICompatibleExtractor(model="test-model")
+    with (
+        patch("urllib.request.urlopen", side_effect=fake_urlopen),
+        patch("canonarc.extractors.openai_compat.time.sleep") as sleep,
+    ):
+        content, usage = ext.call_json_api("Return JSON")
+
+    assert json.loads(content) == {"ok": True}
+    assert usage.total_tokens == 5
+    assert len(attempts) == 3
+    assert sleep.call_count == 2

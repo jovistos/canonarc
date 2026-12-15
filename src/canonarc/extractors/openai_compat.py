@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -304,6 +305,19 @@ class OpenAICompatibleExtractor:
                 raise RuntimeError(
                     f"HTTP {exc.code} from {self.base_url}/chat/completions: {err_text}"
                 ) from exc
+            except (
+                urllib.error.URLError,
+                OSError,
+                TimeoutError,
+                http.client.HTTPException,
+            ):
+                # DeepSeek and other gateways occasionally drop a keep-alive
+                # connection mid-response (RemoteDisconnected).  Treat that like
+                # the retryable HTTP codes above instead of aborting the run.
+                if http_attempt + 1 < max_http_attempts:
+                    time.sleep(2.0 * (2 ** http_attempt))
+                    continue
+                raise
 
         if body.get("model") and self.model in ("", "auto", "default", "local-model"):
             self.model = str(body["model"])
