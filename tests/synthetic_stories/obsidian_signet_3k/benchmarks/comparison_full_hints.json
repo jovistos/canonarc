@@ -900,14 +900,14 @@
         "validation_errors": 0,
         "latency_ms": 20061.677,
         "cost_estimate": {
-          "input_cost_usd": 0.000465,
-          "cached_input_cost_usd": 0.000199,
-          "output_cost_usd": 0.001191,
-          "total_cost_usd": 0.001855,
+          "input_cost_usd": 0.000498,
+          "cached_input_cost_usd": 4.3e-05,
+          "output_cost_usd": 0.002553,
+          "total_cost_usd": 0.003093,
           "rates_per_1m_usd": {
-            "input_uncached": 0.14,
-            "input_cached": 0.014,
-            "output": 0.28
+            "input_uncached": 0.15,
+            "input_cached": 0.003,
+            "output": 0.6
           }
         }
       }
