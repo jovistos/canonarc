@@ -156,6 +156,8 @@ class VoicePolicy:
     fallback_on_empty_hard_filter: bool = True
     hard_filter_mismatch_penalty: float = 0.25
     hard_filter_fallback_note: str = "[Note: different {keys}]"
+    max_similarity: float = 1.0
+    enforce_gate1_on_commit: bool = False
 
     def __post_init__(self) -> None:
         raw = self.soft_boost_weights
@@ -165,6 +167,13 @@ class VoicePolicy:
             normalized = tuple((str(k), float(v)) for k, v in raw)
         object.__setattr__(self, "soft_boost_weights", normalized)
         object.__setattr__(self, "hard_filter_keys", tuple(self.hard_filter_keys))
+        max_sim = float(self.max_similarity)
+        if not (0.0 < max_sim <= 1.0):
+            raise ValueError(
+                f"max_similarity must be in (0.0, 1.0], got {self.max_similarity!r}."
+            )
+        object.__setattr__(self, "max_similarity", max_sim)
+        object.__setattr__(self, "enforce_gate1_on_commit", bool(self.enforce_gate1_on_commit))
 
     @property
     def soft_boost_weight_map(self) -> dict[str, float]:

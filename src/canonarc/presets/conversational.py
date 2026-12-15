@@ -12,6 +12,10 @@ from .formatting import (
 )
 
 
+def _normalize_dedup_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
 class ConversationalAdapter(BasePromptAdapter):
     """Preset for multi-party dialogues, meetings, and Theory-of-Mind transcripts (e.g., FANToM).
 
@@ -39,6 +43,7 @@ class ConversationalAdapter(BasePromptAdapter):
         show_ignorant: bool = False,
         default_location_id: str = "room",
         away_location_id: str = "away",
+        deduplicate_voice_against_episodes: bool = True,
     ) -> None:
         self.include_background_edges: bool = include_background_edges
         self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
@@ -46,6 +51,7 @@ class ConversationalAdapter(BasePromptAdapter):
         self.show_ignorant: bool = show_ignorant
         self.default_location_id: str = default_location_id
         self.away_location_id: str = away_location_id
+        self.deduplicate_voice_against_episodes: bool = deduplicate_voice_against_episodes
 
     def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Conversation Context (Turn {ctx.step})"]
@@ -114,9 +120,26 @@ class ConversationalAdapter(BasePromptAdapter):
                 )
             )
 
-        if ctx.voice_exemplars:
+        voice_exemplars = ctx.voice_exemplars
+        if voice_exemplars and self.deduplicate_voice_against_episodes and ctx.episodes:
+            episode_summaries = [
+                norm
+                for ep in ctx.episodes
+                if (norm := _normalize_dedup_text(ep.summary))
+            ]
+            if episode_summaries:
+                voice_exemplars = [
+                    ex
+                    for ex in voice_exemplars
+                    if not (
+                        (norm_ex := _normalize_dedup_text(ex.text))
+                        and any(norm_ex in summary for summary in episode_summaries)
+                    )
+                ]
+
+        if voice_exemplars:
             lines.append("\n#### Prior Utterances:")
-            for ex in ctx.voice_exemplars:
+            for ex in voice_exemplars:
                 lines.append(f'- {ex.speaker_id}: "{ex.text}"')
 
         return "\n".join(lines)

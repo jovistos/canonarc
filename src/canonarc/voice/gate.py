@@ -60,13 +60,20 @@ class IngestionGate:
         min_distinctiveness: float = 0.40,
         min_quality: float = 8.0,
         *,
+        max_similarity: float = 1.0,
         ignore_patterns: Sequence[str | re.Pattern[str]] = (),
         text_normalizer: TextNormalizer | None = None,
     ) -> None:
+        max_sim = float(max_similarity)
+        if not (0.0 < max_sim <= 1.0):
+            raise ValueError(
+                f"max_similarity must be in (0.0, 1.0], got {max_similarity!r}."
+            )
         self.min_words = min_words
         self.max_words = max_words
         self.min_distinctiveness = min_distinctiveness
         self.min_quality = min_quality
+        self.max_similarity = max_sim
         self.ignore_patterns: tuple[re.Pattern[str], ...] = compile_ignore_patterns(ignore_patterns)
         self.text_normalizer: TextNormalizer | None = text_normalizer
 
@@ -85,9 +92,35 @@ class IngestionGate:
             max_words=voice.max_words,
             min_distinctiveness=voice.min_distinctiveness,
             min_quality=voice.min_quality,
+            max_similarity=voice.max_similarity,
             ignore_patterns=eff_text.ignore_patterns,
             text_normalizer=text_normalizer,
         )
+
+    @staticmethod
+    def text_similarity(text_a: str, text_b: str) -> float:
+        """Computes normalized lexical similarity in [0.0, 1.0] between two utterances."""
+        units_a, _ = _tokenize_units(text_a)
+        units_b, _ = _tokenize_units(text_b)
+        if not units_a or not units_b:
+            return 0.0
+        norm_a = " ".join(units_a)
+        norm_b = " ".join(units_b)
+        if norm_a == norm_b:
+            return 1.0
+        try:
+            from rapidfuzz import fuzz
+
+            return float(fuzz.token_set_ratio(norm_a, norm_b)) / 100.0
+        except ImportError:
+            pass
+        set_a, set_b = set(units_a), set(units_b)
+        unigram_jaccard = len(set_a & set_b) / len(set_a | set_b)
+        bg_a, bg_b = set(pairwise(units_a)), set(pairwise(units_b))
+        bigram_jaccard = (
+            len(bg_a & bg_b) / len(bg_a | bg_b) if (bg_a and bg_b) else 0.0
+        )
+        return max(unigram_jaccard, bigram_jaccard)
 
     @staticmethod
     def _attribution_windows(
@@ -273,6 +306,90 @@ class IngestionGate:
             )
         return speaker_resolver(before_win, after_win)
 
+    def _check_similarity(
+        self,
+        span: str,
+        existing_texts: Sequence[str],
+        on_rejected: Callable[[str, str, dict[str, Any]], None] | None,
+    ) -> bool:
+        if self.max_similarity >= 1.0 or not existing_texts:
+            return True
+        max_sim = max(self.text_similarity(span, prev) for prev in existing_texts)
+        if max_sim > self.max_similarity:
+            self._reject(
+                on_rejected,
+                span,
+                f"similarity {max_sim:.3f} > {self.max_similarity}",
+                {
+                    "similarity": round(max_sim, 3),
+                    "max_similarity": self.max_similarity,
+                },
+            )
+            return False
+        return True
+
+    def evaluate_utterance(
+        self,
+        text: str,
+        *,
+        speaker_id: str | None = None,
+        addressee_id: str | None = None,
+        source_text: str = "",
+        existing_texts: Sequence[str] = (),
+        on_rejected: Callable[[str, str, dict[str, Any]], None] | None = None,
+        ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
+        text_normalizer: TextNormalizer | None = None,
+    ) -> DialogueCandidate | None:
+        """Applies Gate 1 (length + distinctiveness + similarity) directly to an attributed utterance."""
+        eff_patterns, eff_normalizer = self._effective_filters(ignore_patterns, text_normalizer)
+        if eff_patterns or eff_normalizer is not None:
+            text = strip_ignored_spans(text, eff_patterns, normalizer=eff_normalizer)
+            if source_text:
+                source_text = strip_ignored_spans(
+                    source_text, eff_patterns, normalizer=eff_normalizer
+                )
+
+        span = text.strip()
+        if not span:
+            return None
+
+        units, is_cjk = _tokenize_units(span)
+        unit_count = len(units)
+        effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
+        if not (self.min_words <= unit_count <= effective_max):
+            self._reject(
+                on_rejected,
+                span,
+                f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
+                {"unit_count": unit_count, "min_words": self.min_words, "max_words": effective_max},
+            )
+            return None
+
+        distinctiveness, lexical_diversity = self._score_distinctiveness(units, is_cjk)
+        if distinctiveness < self.min_distinctiveness:
+            self._reject(
+                on_rejected,
+                span,
+                f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
+                {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
+            )
+            return None
+
+        if not self._check_similarity(span, existing_texts, on_rejected):
+            return None
+
+        return DialogueCandidate(
+            candidate_id=str(uuid.uuid4())[:8],
+            text=span,
+            source_text=source_text,
+            word_count=unit_count,
+            distinctiveness_score=round(distinctiveness, 3),
+            lexical_diversity=round(lexical_diversity, 3),
+            speaker_id=speaker_id,
+            addressee_id=addressee_id,
+            speaker_surface=None,
+        )
+
     def extract_candidates(
         self,
         text: str,
@@ -280,12 +397,13 @@ class IngestionGate:
         source_text: str = "",
         prev_text: str = "",
         next_text: str = "",
+        existing_texts: Sequence[str] = (),
         speaker_resolver: Callable[[str, str], tuple[str | None, str | None, str | None]] | None = None,
         on_rejected: Callable[[str, str, dict[str, Any]], None] | None = None,
         ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
         text_normalizer: TextNormalizer | None = None,
     ) -> list[DialogueCandidate]:
-        """Extracts quoted dialogue spans and applies Gate 1 (length + distinctiveness pre-filter)."""
+        """Extracts quoted dialogue spans and applies Gate 1 (length + distinctiveness + similarity pre-filter)."""
         eff_patterns, eff_normalizer = self._effective_filters(ignore_patterns, text_normalizer)
         text, source_text, prev_text, next_text = self._strip_context(
             text,
@@ -298,6 +416,7 @@ class IngestionGate:
 
         candidates: list[DialogueCandidate] = []
         seen_spans: set[str] = set()
+        prior_texts: list[str] = list(existing_texts)
 
         for span, inline_attribution, is_dash_pattern, start, end in self._iter_dialogue_matches(text):
             if not span or span in seen_spans:
@@ -327,6 +446,9 @@ class IngestionGate:
                 )
                 continue
 
+            if not self._check_similarity(span, prior_texts, on_rejected):
+                continue
+
             speaker_id, addressee_id, speaker_surface = self._resolve_speaker(
                 text,
                 start,
@@ -337,6 +459,7 @@ class IngestionGate:
                 next_text=next_text,
                 speaker_resolver=speaker_resolver,
             )
+            prior_texts.append(span)
             candidates.append(
                 DialogueCandidate(
                     candidate_id=str(uuid.uuid4())[:8],
