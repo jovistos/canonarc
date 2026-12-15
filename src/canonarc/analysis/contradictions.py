@@ -795,10 +795,16 @@ class ContradictionDetector:
             ]
 
         if commitment.kind == "endorse" and action.polarity == "oppose":
-            if not overlap:
+            # Endorsing a player and then opposing a whole team that still
+            # contains an endorsed non-self player is an ordinary disagreement:
+            # only opposing *every* endorsed non-self teammate contradicts the
+            # endorsement.  Single-player ``accuse_then_support`` keeps its
+            # stricter any-overlap rule below.
+            required_targets = action.target_ids - {commitment.actor_id}
+            if not required_targets or not required_targets.issubset(candidate_targets):
                 return []
             if self._intervening(
-                episodes, sorted(overlap), commitment.step, action.step
+                episodes, sorted(required_targets), commitment.step, action.step
             ):
                 return []
             return [
@@ -810,12 +816,13 @@ class ContradictionDetector:
                     action=action,
                     severity=0.65,
                     summary=(
-                        f"{commitment.actor_id} endorsed {', '.join(sorted(overlap))} "
-                        f"but opposed [{', '.join(sorted(action.target_ids))}]"
+                        f"{commitment.actor_id} endorsed "
+                        f"{', '.join(sorted(required_targets))} but opposed "
+                        f"[{', '.join(sorted(action.target_ids))}]"
                     ),
                     metadata={
-                        "commitment_target_ids": sorted(overlap),
-                        "matched_target_ids": sorted(overlap),
+                        "commitment_target_ids": sorted(required_targets),
+                        "matched_target_ids": sorted(required_targets),
                     },
                 )
             ]
