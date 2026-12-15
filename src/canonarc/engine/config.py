@@ -44,4 +44,6 @@ class RetrievalQuery:
     inclusive: bool = False
     fallback_on_empty_mentions: Literal["all", "pov_only", "none"] = "pov_only"
     voice_constraints: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    voice_speakers: tuple[str, ...] | Literal["pov_only"] | None = None
+    skip_semantic_scoring: bool = False
     lang: str | None = None

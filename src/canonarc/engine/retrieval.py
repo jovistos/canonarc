@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal  # noqa: F401  (re-exported for backward compatibility)
+from typing import Literal
 
 from ..epistemics.projector import (
     EpistemicProjector,
@@ -217,7 +217,10 @@ def _retrieve_scene_voice(
         graph=setup.graph,
         voice=setup.voice,
         voice_constraints=query.voice_constraints,
+        voice_speakers=query.voice_speakers,
+        pov_root_ids=setup.pov.pov_root_ids,
         top_k_voice=setup.eff_top_k_voice,
+        skip_semantic_scoring=query.skip_semantic_scoring,
     )
 
 
@@ -239,6 +242,7 @@ def _retrieve_scene_episodes(
         active_location_ids=scene.active_location_ids,
         top_k_episodes=setup.eff_top_k_episodes,
         episodic=setup.episodic,
+        skip_semantic_scoring=query.skip_semantic_scoring,
     )
 
 
@@ -344,19 +348,40 @@ def _retrieve_voice_exemplars(
     voice: VoicePolicy,
     voice_constraints: tuple[tuple[str, str], ...],
     top_k_voice: int,
+    voice_speakers: tuple[str, ...] | Literal["pov_only"] | None = None,
+    pov_root_ids: frozenset[str] = frozenset(),
+    skip_semantic_scoring: bool = False,
 ) -> list[VoiceExemplar]:
-    speaker_ids = resolved_entity_ids | {masked_entity_id(rid) for rid in masked_real_ids}
-    speakers = (
-        [e for e in projected_entities if e.entity_id in speaker_ids]
-        if speaker_ids
-        else list(projected_entities)
-    )
+    if voice_speakers == "pov_only":
+        target_speaker_ids: set[str] | None = set(pov_root_ids)
+    elif voice_speakers is not None:
+        target_speaker_ids = {sid for sid in voice_speakers if sid}
+    else:
+        target_speaker_ids = None
+
+    if target_speaker_ids is not None:
+        speakers = [
+            e
+            for e in projected_entities
+            if e.entity_id in target_speaker_ids
+            or (
+                e.masked_real_entity_id is not None
+                and e.masked_real_entity_id in target_speaker_ids
+            )
+        ]
+    else:
+        speaker_ids = resolved_entity_ids | {masked_entity_id(rid) for rid in masked_real_ids}
+        speakers = (
+            [e for e in projected_entities if e.entity_id in speaker_ids]
+            if speaker_ids
+            else list(projected_entities)
+        )
     if top_k_voice <= 0 or not speakers:
         return []
 
     voice_exemplars: list[VoiceExemplar] = []
     in_scene_ids = resolved_entity_ids or {e.entity_id for e in projected_entities}
-    clean_query = runtime.text.strip(text)
+    clean_query = "" if skip_semantic_scoring else runtime.text.strip(text)
     constraint_map = dict(voice_constraints)
 
     for speaker in speakers:
@@ -417,6 +442,7 @@ def _retrieve_episodes(
     active_location_ids: set[str],
     top_k_episodes: int,
     episodic: EpisodicPolicy,
+    skip_semantic_scoring: bool = False,
 ) -> tuple[list[EpisodeRecord], dict[str, ProjectedEpisode]]:
     if top_k_episodes <= 0:
         return [], {}
@@ -466,7 +492,7 @@ def _retrieve_episodes(
 
     ranked = runtime.episode_ranker.rank_episodes(
         current_step=step,
-        query_text=clean_query,
+        query_text="" if skip_semantic_scoring else clean_query,
         candidates=projected,
         scene_entity_ids=cue_entity_ids,
         pinned_episode_ids=pinned_episode_ids,

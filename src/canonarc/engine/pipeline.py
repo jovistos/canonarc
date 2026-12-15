@@ -35,6 +35,7 @@ class StepCommitBatch:
     delta: StepDelta = field(default_factory=StepDelta)
     exemplars: tuple[VoiceExemplar, ...] = ()
     bypass_gate: bool = False
+    skip_embeddings: bool = False
     record_checkpoint: bool = False
     content_hash: str | None = None
     checkpoint_metadata: Mapping[str, object] | None = None
@@ -116,9 +117,13 @@ def prepare_episode_record(
 def embed_prepared_episodes(
     runtime: EngineContext,
     episodes: Sequence[EpisodeRecord],
+    *,
+    skip_embeddings: bool = False,
 ) -> list[tuple[EpisodeRecord, bytes]]:
     if not episodes:
         return []
+    if skip_embeddings:
+        return [(ep, b"") for ep in episodes]
     vectors = runtime.embeddings.embed_texts([ep.summary for ep in episodes])
     return [(ep, vec.tobytes()) for ep, vec in zip(episodes, vectors)]
 
@@ -126,6 +131,8 @@ def embed_prepared_episodes(
 def embed_epistemic_updates(
     runtime: EngineContext,
     updates: Sequence[EpistemicUpdate],
+    *,
+    skip_embeddings: bool = False,
 ) -> dict[int, bytes]:
     """Batch-embeds episode summary overrides (deceptive or relayed testimony) for zero-leak vector isolation."""
     to_embed_indices: list[int] = []
@@ -139,6 +146,8 @@ def embed_epistemic_updates(
             to_embed_texts.append(summary)
     if not to_embed_texts:
         return {}
+    if skip_embeddings:
+        return {idx: b"" for idx in to_embed_indices}
     vectors = runtime.embeddings.embed_texts(to_embed_texts)
     return {idx: vec.tobytes() for idx, vec in zip(to_embed_indices, vectors)}
 
@@ -217,21 +226,92 @@ def prepare_voice_exemplars(
     exemplars: Sequence[VoiceExemplar],
     *,
     bypass_gate: bool = False,
+    skip_embeddings: bool = False,
 ) -> list[tuple[VoiceExemplar, bytes]]:
     """Gate-filters and batch-embeds voice exemplars outside the DB transaction."""
     if not exemplars or not runtime.policy.graph.has_tier(5):
         return []
+    gate = runtime.voice_bank.gate
+    voice_policy = runtime.policy.voice
+    enforce_gate1 = voice_policy.enforce_gate1_on_commit
+    check_similarity = voice_policy.max_similarity < 1.0 or gate.max_similarity < 1.0
+    eff_max_sim = min(voice_policy.max_similarity, gate.max_similarity)
+    lineage_cache: dict[str, list[str]] = {}
+    cutoff_step = max(0, step - 1)
+
+    def _existing_texts_for(speaker_id: str) -> list[str]:
+        cached = lineage_cache.get(speaker_id)
+        if cached is None:
+            cached = [
+                prev.text
+                for prev, _ in runtime.store.voice.get_lineage(
+                    timeline_id, cutoff_step, speaker_id
+                )
+            ]
+            lineage_cache[speaker_id] = cached
+        return cached
+
+    def _emit_gate1_rejected(
+        speaker_id: str,
+    ) -> Callable[[str, str, dict[str, object]], None] | None:
+        if not runtime.hooks:
+            return None
+
+        def _cb(span: str, reason: str, meta: dict[str, object]) -> None:
+            payload = {"speaker_id": speaker_id, **meta}
+            for hook in runtime.hooks:
+                hook.on_gate_rejected("gate1", span, reason, payload)
+
+        return _cb
+
     indexed: list[VoiceExemplar] = []
     for ex in exemplars:
-        if not bypass_gate and not runtime.voice_bank.gate.passes_quality_gate(ex):
-            for hook in runtime.hooks:
-                hook.on_gate_rejected(
-                    "gate2",
+        if not bypass_gate:
+            if enforce_gate1:
+                existing_texts = _existing_texts_for(ex.speaker_id) if check_similarity else ()
+                cand = gate.evaluate_utterance(
                     ex.text,
-                    f"quality_score {ex.quality_score} < {runtime.voice_bank.gate.min_quality}",
-                    {"speaker_id": ex.speaker_id, "quality_score": ex.quality_score},
+                    speaker_id=ex.speaker_id,
+                    addressee_id=ex.addressee_id,
+                    source_text=ex.source_text,
+                    existing_texts=existing_texts,
+                    on_rejected=_emit_gate1_rejected(ex.speaker_id),
+                    ignore_patterns=runtime.text.ignore_patterns,
+                    text_normalizer=runtime.text.normalizer,
                 )
-            continue
+                if cand is None:
+                    continue
+            elif check_similarity:
+                existing_texts = _existing_texts_for(ex.speaker_id)
+                if existing_texts:
+                    max_sim = max(gate.text_similarity(ex.text, prev) for prev in existing_texts)
+                    if max_sim > eff_max_sim:
+                        for hook in runtime.hooks:
+                            hook.on_gate_rejected(
+                                "gate1",
+                                ex.text,
+                                f"similarity {max_sim:.3f} > {eff_max_sim}",
+                                {
+                                    "speaker_id": ex.speaker_id,
+                                    "similarity": round(max_sim, 3),
+                                    "max_similarity": eff_max_sim,
+                                },
+                            )
+                        continue
+
+            if not gate.passes_quality_gate(ex):
+                for hook in runtime.hooks:
+                    hook.on_gate_rejected(
+                        "gate2",
+                        ex.text,
+                        f"quality_score {ex.quality_score} < {gate.min_quality}",
+                        {"speaker_id": ex.speaker_id, "quality_score": ex.quality_score},
+                    )
+                continue
+
+            if check_similarity:
+                _existing_texts_for(ex.speaker_id).append(ex.text)
+
         ex_id = ex.exemplar_id or str(uuid.uuid4())
         indexed.append(
             ex.model_copy(update={"exemplar_id": ex_id, "step": step, "timeline_id": timeline_id})
@@ -239,6 +319,8 @@ def prepare_voice_exemplars(
 
     if not indexed:
         return []
+    if skip_embeddings:
+        return [(item, b"") for item in indexed]
     vectors = runtime.embeddings.embed_texts([ex.text for ex in indexed])
     return [(item, vec.tobytes()) for item, vec in zip(indexed, vectors)]
 
@@ -262,6 +344,7 @@ def _prepare_graph_patch_batch(
                 step,
                 batch.exemplars,
                 bypass_gate=batch.bypass_gate,
+                skip_embeddings=batch.skip_embeddings,
             )
         ),
         record_checkpoint=batch.record_checkpoint,
@@ -277,6 +360,7 @@ def _prepare_episodes(
     gated: StepDelta,
     *,
     has_episodes: bool,
+    skip_embeddings: bool = False,
 ) -> tuple[list[EpisodeRecord], tuple[tuple[EpisodeRecord, bytes], ...]]:
     """Promotes gated episodes and embeds them outside the transaction."""
     prepared_episodes: list[EpisodeRecord] = []
@@ -298,7 +382,11 @@ def _prepare_episodes(
                     ),
                 )
             )
-    return prepared_episodes, tuple(embed_prepared_episodes(runtime, prepared_episodes))
+    return prepared_episodes, tuple(
+        embed_prepared_episodes(
+            runtime, prepared_episodes, skip_embeddings=skip_embeddings
+        )
+    )
 
 
 def _derive_observation_delta(
@@ -384,7 +472,12 @@ class WritePipeline:
         gated = gate_delta(runtime, tl, step, delta, cutoff_step=cutoff)
 
         prepared_episodes, prepared_episode_pairs = _prepare_episodes(
-            runtime, tl, step, gated, has_episodes=has_episodes
+            runtime,
+            tl,
+            step,
+            gated,
+            has_episodes=has_episodes,
+            skip_embeddings=batch.skip_embeddings,
         )
 
         observation_delta = _derive_observation_delta(
@@ -399,7 +492,9 @@ class WritePipeline:
         )
 
         epistemic_embeddings = embed_epistemic_updates(
-            runtime, observation_delta.epistemic_updates
+            runtime,
+            observation_delta.epistemic_updates,
+            skip_embeddings=batch.skip_embeddings,
         )
         graph_patch = observation_delta.to_graph_patch()
         prepared_exemplars = tuple(
@@ -409,6 +504,7 @@ class WritePipeline:
                 step,
                 batch.exemplars,
                 bypass_gate=batch.bypass_gate,
+                skip_embeddings=batch.skip_embeddings,
             )
         )
 

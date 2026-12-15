@@ -14,7 +14,7 @@ from ...models import (
 )
 from ...voice import VoiceQualityScorer, score_voice_candidates_batch
 from ..runtime import EngineContext
-from ._voice_extraction import extract_dialogue_candidates_with_delta
+from ._voice_extraction import _make_gate1_rejector, extract_dialogue_candidates_with_delta
 
 
 def _build_harvest_entity_index(
@@ -516,6 +516,87 @@ class VoiceService:
             exemplars=passing,
             candidates_extracted=candidates_extracted,
             gate1_rejected=gate1_rejected,
+            gate2_rejected=gate2_rejected,
+            requires_bypass_gate=requires_bypass_gate,
+        )
+
+    def harvest_utterance(
+        self,
+        text: str,
+        *,
+        speaker_id: str,
+        step: int,
+        context: StepContext | None = None,
+        addressee_id: str | None = None,
+        source_text: str = "",
+        staged_delta: StepDelta | None = None,
+        scorer: VoiceQualityScorer | None = None,
+        min_quality: float | None = None,
+        infer_addressee: bool = False,
+        extra_metadata: Mapping[str, str] | None = None,
+    ) -> VoiceHarvestResult:
+        """Runs Gate-1/2 harvesting directly on an already-attributed raw speech utterance."""
+        if not self._runtime.policy.graph.has_tier(5) or not text.strip():
+            return VoiceHarvestResult(exemplars=[])
+
+        cutoff_step = max(0, step - 1)
+        existing_texts = [
+            ex.text
+            for ex, _ in self._runtime.store.voice.get_lineage(
+                self._timeline_id, cutoff_step, speaker_id
+            )
+        ]
+        candidate = self._runtime.voice_bank.gate.evaluate_utterance(
+            text,
+            speaker_id=speaker_id,
+            addressee_id=addressee_id,
+            source_text=source_text,
+            existing_texts=existing_texts,
+            on_rejected=_make_gate1_rejector(self._runtime),
+            ignore_patterns=self._runtime.text.ignore_patterns,
+            text_normalizer=self._runtime.text.normalizer,
+        )
+        if candidate is None:
+            return VoiceHarvestResult(
+                exemplars=[],
+                candidates_extracted=1,
+                gate1_rejected=1,
+            )
+
+        meta_context = context or StepContext(timeline_id=self._timeline_id, step=step)
+        scored_candidates, base_metadatas = self._prepare_scored_candidates(
+            [candidate],
+            context=meta_context,
+            staged_delta=staged_delta,
+            cutoff_step=cutoff_step,
+            infer_addressee=infer_addressee,
+            extra_metadata=extra_metadata,
+        )
+
+        active_scorer = scorer or self._runtime.voice_scorer
+        score_results = score_voice_candidates_batch(
+            active_scorer,
+            scored_candidates,
+            base_metadatas,
+            context=context,
+        )
+
+        gate_min = self._runtime.voice_bank.gate.min_quality
+        effective_min_quality = gate_min if min_quality is None else float(min_quality)
+
+        passing, gate2_rejected = self._build_passing_exemplars(
+            scored_candidates,
+            base_metadatas,
+            score_results,
+            step=step,
+            effective_min_quality=effective_min_quality,
+            extra_metadata=extra_metadata,
+        )
+        requires_bypass_gate = any(ex.quality_score < gate_min for ex in passing)
+        return VoiceHarvestResult(
+            exemplars=passing,
+            candidates_extracted=1,
+            gate1_rejected=0,
             gate2_rejected=gate2_rejected,
             requires_bypass_gate=requires_bypass_gate,
         )

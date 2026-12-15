@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +140,7 @@ class Timeline:
         exemplars: Sequence[VoiceExemplar] = (),
         episodes: Sequence[EpisodeInput] = (),
         bypass_gate: bool = False,
+        skip_embeddings: bool = False,
         content_hash: str | None = None,
         checkpoint_metadata: Mapping[str, Any] | None = None,
         record_checkpoint: bool = True,
@@ -150,6 +153,7 @@ class Timeline:
             exemplars=exemplars,
             episodes=episodes,
             bypass_gate=bypass_gate,
+            skip_embeddings=skip_embeddings,
             content_hash=content_hash,
             checkpoint_metadata=checkpoint_metadata,
             record_checkpoint=record_checkpoint,
@@ -219,6 +223,22 @@ class Timeline:
         for hook in self._runtime.hooks:
             hook.on_branch(info)
         return Timeline(self._runtime, info.timeline_id)
+
+    @contextmanager
+    def ephemeral_branch(
+        self,
+        at_step: int,
+        *,
+        name_prefix: str = "ephemeral",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Iterator[Timeline]:
+        """Forks a temporary branch at ``at_step`` and deletes it unconditionally on exit."""
+        branch_name = f"{name_prefix}_{uuid.uuid4().hex[:8]}"
+        branch = self.branch(at_step, branch_name, metadata=metadata)
+        try:
+            yield branch
+        finally:
+            self._runtime.store.timelines.delete(branch.timeline_id, cascade=True)
 
     def rollback_to(self, step: int, *, force: bool = False) -> int:
         return rollback_timeline(self._runtime, self.timeline_id, step, force=force)
