@@ -37,6 +37,7 @@ from .inference import (
     JointAssignmentSpace,
     SubsetCountConstraint,
     infer_actor_goals,
+    revise_edge_credence,
 )
 
 __all__ = [
@@ -72,4 +73,5 @@ __all__ = [
     "get_segment_cohort",
     "infer_actor_goals",
     "link_recap_or_overhearing",
+    "revise_edge_credence",
 ]
