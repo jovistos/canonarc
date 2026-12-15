@@ -9,10 +9,13 @@ from .projector import (
     resolve_epistemic_disguises,
 )
 from .resolver import (
+    PrefixSupport,
+    PrefixSupportTrace,
     collect_omniscient_beliefs,
     epistemic_diff,
     query_awareness,
     resolve_pov,
+    trace_prefixes,
 )
 
 __all__ = [
@@ -20,6 +23,8 @@ __all__ = [
     "GraphProjection",
     "MentionProjection",
     "POVSpec",
+    "PrefixSupport",
+    "PrefixSupportTrace",
     "ResolvedPOV",
     "collect_omniscient_beliefs",
     "epistemic_diff",
@@ -27,4 +32,5 @@ __all__ = [
     "query_awareness",
     "resolve_epistemic_disguises",
     "resolve_pov",
+    "trace_prefixes",
 ]

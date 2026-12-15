@@ -3,7 +3,13 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
-from ...epistemics.resolver import epistemic_diff, query_awareness, resolve_pov
+from ...epistemics.resolver import (
+    PrefixSupportTrace,
+    epistemic_diff,
+    query_awareness,
+    resolve_pov,
+)
+from ...epistemics.resolver import trace_prefixes as trace_prefixes_impl
 from ...models import (
     EpistemicDiffReport,
     EpistemicRepresentation,
@@ -314,6 +320,25 @@ class EpistemicService:
             observer_chain,
             epistemic_default=eff_default,
             include_ground_truth=include_ground_truth,
+            include_episodes=self._runtime.policy.graph.has_tier(6),
+        )
+
+    def trace_prefixes(
+        self,
+        observer_chain: Sequence[str],
+        *,
+        at_step: int | None = None,
+        target_type: TargetType | None = None,
+        target_key: str | None = None,
+    ) -> PrefixSupportTrace:
+        """Resolves every prefix of ``observer_chain`` plus lower-order shortcuts."""
+        return trace_prefixes_impl(
+            self._runtime.store,
+            self._timeline_id,
+            self._resolve_step(at_step),
+            observer_chain,
+            target_type=target_type,
+            target_key=target_key,
             include_episodes=self._runtime.policy.graph.has_tier(6),
         )
 
