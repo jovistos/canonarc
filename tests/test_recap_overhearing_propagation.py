@@ -365,10 +365,19 @@ def test_link_recap_or_overhearing_secret_vs_acknowledged_overhearing() -> None:
         speakers=["charlie"],
         apply=True,
     )
-    assert len(updates_secret) == 1
+    assert len(updates_secret) == 3
     assert updates_secret[0].scope == "chain"
     assert updates_secret[0].observer_chain == ["charlie"]
     assert updates_secret[0].source == "perception"
+    # Charlie also knows that the room witnesses (Alice and Bob) heard the
+    # overheard episode, while their own Order-1 beliefs stay untouched.
+    assert [sorted(update.observer_chain) for update in updates_secret[1:]] == [
+        ["alice", "charlie"],
+        ["bob", "charlie"],
+    ]
+    assert {
+        update.observer_chain[0] for update in updates_secret[1:]
+    } == {"charlie"}
 
     # Charlie knows ep_vault, Alice does NOT know Charlie knows it
     assert {
