@@ -6,6 +6,14 @@ from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..models import EpisodeRecord, EpistemicUpdate
+from .contradictions import (
+    ActionExtractor,
+    CommitmentExtractor,
+    ContradictionDetector,
+    ContradictionRecord,
+    InterveningEvidencePredicate,
+    detect_contradictions,
+)
 from .inference import (
     GoalInferenceClient,
     GoalInferenceResult,
@@ -203,6 +211,58 @@ class ConversationalAnalysisService:
             actor_id=actor_id,
             client=client,
             **kwargs,
+        )
+
+    def detect_contradictions(
+        self,
+        *,
+        at_step: int | None = None,
+        observer_id: str | None = None,
+        actor_ids: Sequence[str] | None = None,
+        detector: ContradictionDetector | None = None,
+        commitment_extractor: CommitmentExtractor | None = None,
+        action_extractor: ActionExtractor | None = None,
+        intervening_evidence_predicate: InterveningEvidencePredicate | None = None,
+        max_step_window: int = 3,
+        flip_threshold: float = 0.60,
+    ) -> list[ContradictionRecord]:
+        """Detects say-vs-do and stance-reversal contradictions on this timeline.
+
+        When ``observer_id`` is supplied, episodes are restricted to that
+        observer's epistemic visibility; otherwise all episodes up to the cutoff
+        are inspected.  Facade edges come from the timeline snapshot.
+        """
+        cutoff = (
+            int(self.timeline.info().head_step)
+            if at_step is None
+            else int(at_step)
+        )
+        if observer_id is not None:
+            episodes = self.timeline.episodes.query(
+                cutoff_step=cutoff, known_to=(observer_id,)
+            )
+        else:
+            episodes = list(
+                self.timeline.snapshot(cutoff, include_episodes=True).episodes
+            )
+        edges = list(self.timeline.snapshot(cutoff).edges)
+        if detector is not None:
+            return detector.detect(
+                episodes,
+                edges,
+                actor_ids=actor_ids,
+                observer_id=observer_id,
+            )
+        return detect_contradictions(
+            episodes,
+            edges,
+            observer_id=observer_id,
+            actor_ids=actor_ids,
+            commitment_extractor=commitment_extractor,
+            action_extractor=action_extractor,
+            intervening_evidence_predicate=intervening_evidence_predicate,
+            max_step_window=max_step_window,
+            flip_threshold=flip_threshold,
         )
 
 
