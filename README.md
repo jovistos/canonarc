@@ -358,16 +358,28 @@ jupyter lab examples/
 
 ## Documentation
 
-- [**The `canonarc` Handbook**](https://github.com/jovistos/canonarc/blob/main/docs/handbook.md) — End-to-end tutorial covering ontology, recursive CTE lineage, anti-drift gates, POV projection, and live LLM extraction.
+See the full [**Documentation Hub**](https://github.com/jovistos/canonarc/blob/main/docs/index.md) for role-based reading paths and glossary, or jump directly to a guide:
+
+- [**Quickstart (5 Minutes)**](https://github.com/jovistos/canonarc/blob/main/docs/quickstart.md) — Zero-infrastructure offline runnable example covering all 6 tiers.
+- [**Textbook: *Stateful Narrative Intelligence***](https://github.com/jovistos/canonarc/blob/main/docs/textbook/index.md) — 12-chapter conceptual textbook with 60 solved exercises.
+- [**The `canonarc` Handbook**](https://github.com/jovistos/canonarc/blob/main/docs/handbook.md) — End-to-end practitioner's manual covering ontology, recursive CTE lineage, anti-drift gates, POV projection, situated intent, and live LLM extraction.
 - [**Architecture Guide**](https://github.com/jovistos/canonarc/blob/main/docs/architecture.md) — Deep dive into the 6-tier state superset, `StorageBackend` boundary, default SQLite schema, and windowed recursive CTE.
-- [**Epistemics & POV Projection**](https://github.com/jovistos/canonarc/blob/main/docs/epistemics-and-pov.md) — Anti-metagaming, higher-order `pov_chain`, stale watermarks, deception isolation, and disguise piercing.
-- [**Causal Time Travel**](https://github.com/jovistos/canonarc/blob/main/docs/time-travel.md) — Lineage trees, copy-on-write branching, atomic rollback, flashbacks, and save-slot exports.
-- [**Voice Bank & Anti-Drift**](https://github.com/jovistos/canonarc/blob/main/docs/voice-bank.md) — 2-stage ingestion gate, dyadic register resolution, and embedder migration.
-- [**Prompt Adapters & Policies**](https://github.com/jovistos/canonarc/blob/main/docs/presets.md) — `PromptAdapter` renderers and `WorldPolicy` factories per domain.
+- [**Epistemics & POV Projection**](https://github.com/jovistos/canonarc/blob/main/docs/epistemics-and-pov.md) — Anti-metagaming, higher-order `pov_chain`, stale watermarks, deception isolation, disguise piercing, recap/cohort helpers, and abductive goal / joint-assignment inference.
+- [**Causal Time Travel**](https://github.com/jovistos/canonarc/blob/main/docs/time-travel.md) — Lineage trees, copy-on-write branching, `ephemeral_branch()` lookahead, atomic rollback, flashbacks, and save-slot exports.
+- [**Voice Bank & Anti-Drift**](https://github.com/jovistos/canonarc/blob/main/docs/voice-bank.md) — 2-stage ingestion gate (distinctiveness + similarity deduplication + quality scorer), direct utterance harvesting, dyadic register resolution, and embedder migration.
+- [**Episodic Memory & Consolidation**](https://github.com/jovistos/canonarc/blob/main/docs/episodic-memory.md) — N-ary events, FTS5 pre-filtering, 4-signal hybrid ranker math, and safe automated consolidation.
+- [**Prompt Adapters & Policies**](https://github.com/jovistos/canonarc/blob/main/docs/presets.md) — `PromptAdapter` renderers, `WorldPolicy` factories per domain, and the causal vocabulary registry.
+- [**Situated Intent Synthesis**](https://github.com/jovistos/canonarc/blob/main/docs/situated-intent.md) — Optional pre-generation Mind layer (`StepRunner.prepare_turn`, `LLMIntentSynthesizer`, `SituatedPromptAdapter`) and dyadic voice overrides.
+- [**Series Bible**](https://github.com/jovistos/canonarc/blob/main/docs/series-bible.md) — Sequential LLM bootstrapping, CSV/JSON/Markdown export, and idempotent `sync_if_changed()`.
+- [**Auditing & Entity Hygiene**](https://github.com/jovistos/canonarc/blob/main/docs/auditing-and-entity-hygiene.md) — 11 deterministic QA rules (5 default + 6 opt-in, including epistemic plausibility & private-leak rules), pre-commit repair loops, fuzzy guard, and atomic entity merging.
+- [**Extending `canonarc`**](https://github.com/jovistos/canonarc/blob/main/docs/extending-canonarc.md) — `WorldPlugins`, `TextProcessor` masking vs. stripping, `prev_text` halo, and custom plugin recipes.
+- [**Troubleshooting & Pitfalls**](https://github.com/jovistos/canonarc/blob/main/docs/troubleshooting.md) — Exception reference, symptom → cause → fix tables, and extraction failure mitigations.
 - [**Domains of Application**](https://github.com/jovistos/canonarc/blob/main/docs/domains-of-application.md) — Use cases, capability matrix, and scope boundaries.
 - [**Benchmarks**](https://github.com/jovistos/canonarc/blob/main/docs/benchmarks.md) — Multi-model extraction accuracy, epistemic leak metrics, and engine scaling benchmarks.
 - [**Technical Report (PDF)**](https://github.com/jovistos/fantom-canonarc/blob/main/canonarc/report/_output/canonarc_fantom_report.pdf) — Paper and technical report evaluating `canonarc` on the FANToM Theory-of-Mind benchmark.
-- [**API Reference**](https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md) — Classes, methods, extractors, embedders, CLI commands, and Pydantic schemas.
+- [**API Reference**](https://github.com/jovistos/canonarc/blob/main/docs/api-reference.md) — Complete Layer 0–3 signatures, storage protocols, extension hooks, and CLI reference.
+- [**Migration Guide**](https://github.com/jovistos/canonarc/blob/main/docs/migration.md) — Upgrading from the pre-refactor `CanonArcEngine` API.
+- [**Example Notebooks**](https://github.com/jovistos/canonarc/blob/main/examples/README.md) — 4 self-contained Jupyter notebooks covering IF/RPG, Literary Translation, Multi-Agent Simulation, and Mystery/Social Deduction.
 
 ---
 
