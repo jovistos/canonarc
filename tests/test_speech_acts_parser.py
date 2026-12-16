@@ -238,3 +238,34 @@ def test_speech_acts_bridge_to_contradiction_commitments() -> None:
         commitment.actor_id == "player_0" and commitment.step == 4 and commitment.episode_id == "ep_speech"
         for commitment in commitments
     )
+
+
+def test_bare_without_does_not_turn_roster_phrase_into_exclusion() -> None:
+    parser = CanonicalSpeechActParser(num_players=5)
+    acts = parser.parse(
+        "I'm proposing myself and Player 1 — the two seats that have taken "
+        "heat without anchoring a self-serving team.",
+        actor_id="player_3",
+    )
+    rosters = [act for act in acts if act.kind == "intend_include"]
+    assert len(rosters) == 1
+    assert rosters[0].candidate_target_sets == (("player_1", "player_3"),)
+    assert not any(act.kind == "intend_exclude" for act in acts)
+
+
+def test_without_only_excludes_when_it_governs_a_player_reference() -> None:
+    acts = _acts("Without Player 2 we cannot trust this team.")
+    exclusion = next(act for act in acts if act.kind == "intend_exclude")
+    assert exclusion.targets == ("player_2",)
+
+
+def test_third_party_roster_description_is_not_speaker_intent() -> None:
+    assert _acts("Player 2 pushing to be included.") == []
+    acts = _acts(
+        "Player 2, proposing yourself after pushing to be included twice is "
+        "exactly the pattern you criticized. Put me and Player 1 on this quest "
+        "instead — two seats with no self-serving push."
+    )
+    rosters = [act for act in acts if act.kind == "intend_include"]
+    assert len(rosters) == 1
+    assert rosters[0].candidate_target_sets == (("player_0", "player_1"),)
