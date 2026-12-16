@@ -836,20 +836,77 @@ class SelfContradictionRule:
         )
 
     @staticmethod
-    def _episode_involves_target(episode: EpisodeRecord, target_id: str) -> bool:
+    def _indexed_entity_id(ctx: AuditContext, index: int) -> str:
+        for entity in ctx.entities:
+            entity_id = str(getattr(entity, "entity_id", "") or "")
+            match = re.fullmatch(
+                r"(?:player|p)[_#\-\s]*(\d+)", entity_id, re.IGNORECASE
+            )
+            if match and int(match.group(1)) == int(index):
+                return entity_id
+        return f"player_{int(index)}"
+
+    @classmethod
+    def _resolve_entity_reference(
+        cls, ctx: AuditContext, value: Any
+    ) -> str | None:
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)) and float(value).is_integer():
+            return cls._indexed_entity_id(ctx, int(value))
+        text = str(value).strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return cls._indexed_entity_id(ctx, int(text))
+        match = re.fullmatch(r"(?:player|p)[_#\-\s]*(\d+)", text, re.IGNORECASE)
+        if match:
+            return cls._indexed_entity_id(ctx, int(match.group(1)))
+        return text
+
+    @classmethod
+    def _episode_involves_target(
+        cls, ctx: AuditContext, episode: EpisodeRecord, target_id: str
+    ) -> bool:
         participants = getattr(episode, "participants", {}) or {}
         role = str(participants.get(target_id, "") or "").lower()
-        if role not in {
-            "voter",
+        if target_id in participants and role not in {
             "witness",
             "observer",
             "bystander",
             "reporter",
             "informant",
-        } and target_id in participants:
+        }:
             return True
         metadata = getattr(episode, "metadata", {}) or {}
-        return any(_contains_entity(value, target_id) for value in metadata.values())
+        if any(_contains_entity(value, target_id) for value in metadata.values()):
+            return True
+        # Public ballots often record players as integer indices, either in
+        # explicit approver/rejecter lists or as a per-seat ``votes`` array.
+        for key in (
+            "approvers",
+            "rejecters",
+            "team",
+            "members",
+            "roster",
+            "selected_targets",
+        ):
+            value = metadata.get(key)
+            if not isinstance(value, (list, tuple, set, frozenset)):
+                continue
+            for item in value:
+                if cls._resolve_entity_reference(ctx, item) == target_id:
+                    return True
+        votes = metadata.get("votes")
+        if isinstance(votes, Mapping):
+            for raw_actor in votes:
+                if cls._resolve_entity_reference(ctx, raw_actor) == target_id:
+                    return True
+        elif isinstance(votes, (list, tuple)):
+            for index in range(len(votes)):
+                if cls._resolve_entity_reference(ctx, index) == target_id:
+                    return True
+        return False
 
     def _has_intervening_evidence(
         self,
@@ -867,7 +924,7 @@ class SelfContradictionRule:
                 continue
             if not self._is_common_knowledge(ctx, episode):
                 continue
-            if self._episode_involves_target(episode, target_id):
+            if self._episode_involves_target(ctx, episode, target_id):
                 return True
         return False
 
