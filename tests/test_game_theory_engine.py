@@ -170,3 +170,34 @@ def test_level2_commitment_breach_and_exposure_rent() -> None:
     assert compliant.breach is False
     assert breach.exposure_rent == pytest.approx(-1.0)  # -weight 2 * delta 0.5
     assert breach.total_value == pytest.approx(1.0 - 1.0 - 3.0)
+
+    # Approving a team is a vote, not a fresh roster selection: it must not
+    # enforce a stale intend_include commitment against the submitted team.
+    approve = engine.valuate_action(
+        "vote_on_team",
+        True,
+        {"team": ["a"]},
+        "a",
+        commitments=[commitment],
+    )
+    assert approve.breach is False
+
+    accuse = SpeechAct(
+        kind="accuse",
+        actor_id="a",
+        candidate_target_sets=(("b",),),
+    )
+    assert engine.valuate_action(
+        "vote_on_team",
+        True,
+        {"team": ["a", "b"]},
+        "a",
+        commitments=[accuse],
+    ).breach is True
+    assert engine.valuate_action(
+        "vote_on_team",
+        False,
+        {"team": ["a", "b"]},
+        "a",
+        commitments=[accuse],
+    ).breach is False

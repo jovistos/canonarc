@@ -881,9 +881,17 @@ class QuantalBestResponseEngine:
         )
         if polarity is None:
             return False
-        selection_action = polarity == "select" or (
-            _normalize_decision_kind(decision_kind) == "vote_on_team" and polarity == "support"
-        )
+        kind = _normalize_decision_kind(decision_kind)
+        # Roster commitments bind a *selection*: the actor promised to submit
+        # a roster containing/omitting certain seats.  A later team vote is a
+        # different speech act on an already-submitted roster.  Treating
+        # Approve as a fresh selection made the engine enforce every stale
+        # intend_include/intend_exclude conjunctively (including third-party
+        # discussion language) and penalize a leader for approving their own
+        # team.  On a team vote, only the vote-specific commitments matter:
+        # approving an accused seat or rejecting an endorsed team.
+        selection_action = polarity == "select"
+        team_vote = kind == "vote_on_team"
         for act in commitments:
             candidate_sets = [set(group) for group in act.candidate_target_sets if group]
             if not candidate_sets and act.targets:
@@ -896,12 +904,12 @@ class QuantalBestResponseEngine:
             elif act.kind == "intend_exclude" and selection_action:
                 if any(candidate & selection_ids for candidate in candidate_sets):
                     return True
-            elif act.kind == "endorse" and polarity == "oppose":
+            elif team_vote and act.kind == "endorse" and polarity == "oppose":
                 targets = set().union(*candidate_sets)
                 required = selection_ids - {actor_id}
                 if required and required.issubset(targets):
                     return True
-            elif act.kind == "accuse" and polarity == "support":
+            elif team_vote and act.kind == "accuse" and polarity == "support":
                 targets = set().union(*candidate_sets)
                 if targets & selection_ids:
                     return True
