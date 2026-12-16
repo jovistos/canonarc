@@ -104,7 +104,15 @@ _ROSTER_CUE_RE = re.compile(
 _EXCLUSION_RE = re.compile(
     r"\b(?:exclude[ds]?|exclud(?:e|ing)|drop(?:s|ped|ping)?|omit(?:s|ted|ting)?|"
     r"remove[ds]?|remov(?:e|ing)|leave\s+out|leaving\s+out|keep\s+off|"
-    r"keeping\s+off|without|never\s+include|not\s+include)\b",
+    r"keeping\s+off|never\s+include|not\s+include)\b",
+    re.IGNORECASE,
+)
+# "without" is only an exclusion commitment when it governs a player
+# reference ("without Player 2", "without [1, 2]").  Bare "without" is
+# ordinary prose ("without anchoring a self-serving team") and must not turn
+# a roster sentence into an exclusion act.
+_WITHOUT_PLAYER_RE = re.compile(
+    r"\bwithout\s+(?:(?:player|p)\s*[_#-]?\s*\d+|\[[^\]]*\])",
     re.IGNORECASE,
 )
 _NEGATION_RE = re.compile(
@@ -1066,7 +1074,7 @@ class CanonicalSpeechActParser:
         return False
 
     def _is_exclusion_clause(self, clause: str) -> bool:
-        if _EXCLUSION_RE.search(clause):
+        if _EXCLUSION_RE.search(clause) or _WITHOUT_PLAYER_RE.search(clause):
             return True
         return self._roster_cue_negated(clause)
 
@@ -1118,7 +1126,13 @@ class CanonicalSpeechActParser:
             return clean_claims
 
         acts: list[SpeechAct] = []
-        if _ROSTER_CUE_RE.search(stripped):
+        is_exclusion = self._is_exclusion_clause(stripped)
+        # intend_include is a first-person commitment to put seats on the
+        # speaker's own roster.  Third-party descriptions such as "Player 2
+        # pushing to be included" are not speaker intent, and used to create
+        # impossible roster acts that later looked like contradictions.
+        first_person_agency = bool(_FIRST_PERSON_RE.search(stripped))
+        if _ROSTER_CUE_RE.search(stripped) and (is_exclusion or first_person_agency):
             alternatives = [part.strip() for part in _ALTERNATIVE_SPLIT_RE.split(stripped) if part and part.strip()]
             if len(alternatives) <= 1:
                 alternatives = [stripped]
@@ -1139,7 +1153,7 @@ class CanonicalSpeechActParser:
                 if candidate and candidate not in candidate_sets:
                     candidate_sets.append(candidate)
             if candidate_sets:
-                kind: SpeechActKind = "intend_exclude" if self._is_exclusion_clause(stripped) else "intend_include"
+                kind: SpeechActKind = "intend_exclude" if is_exclusion else "intend_include"
                 acts.append(
                     SpeechAct(
                         kind=kind,
