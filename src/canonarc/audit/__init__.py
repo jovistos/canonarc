@@ -19,6 +19,7 @@ from .rules_continuity import (
     UnexplainedRegisterFlipRule,
 )
 from .rules_epistemic import (
+    CounterfactualInformationLeakRule,
     PrivateEpisodeLeakRule,
     PublicEvidencePlausibilityRule,
     SelfContradictionRule,
@@ -55,6 +56,7 @@ __all__ = [
     "AuditService",
     "AuditSeverity",
     "CallableAuditRule",
+    "CounterfactualInformationLeakRule",
     "DuplicateCandidate",
     "ExonymLeakRule",
     "NearDuplicateEntityRule",
