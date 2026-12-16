@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import urllib.request
 from pathlib import Path
 from typing import Self
 
@@ -553,6 +555,26 @@ def test_gemini_hydrogen_from_env_configuration(monkeypatch: pytest.MonkeyPatch)
     assert ext.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
 
 
+def _lmstudio_model_is_loaded(model: str) -> bool:
+    """Returns True only when ``model`` is actually loaded in local LM Studio."""
+
+    clean_base = (
+        os.environ.get("LMSTUDIO_BASE_URL") or "http://localhost:1234/v1"
+    ).rstrip("/")
+    host_root = clean_base.removesuffix("/v1")
+    try:
+        with urllib.request.urlopen(
+            f"{host_root}/api/v0/models", timeout=5.0
+        ) as response:
+            data = json.loads(response.read().decode("utf-8")).get("data") or []
+    except Exception:  # noqa: BLE001 - LM Studio is optional for this live test
+        return False
+    return any(
+        str(item.get("id")) == model and item.get("state") == "loaded"
+        for item in data
+    )
+
+
 def test_gemini_hydrogen_and_model_comparison_3k_e2e() -> None:
     """Live E2E benchmark & comparison for Gemini 4 Hydrogen (`gemini-4-hydrogen`) vs DeepSeek & local Qwen models."""
     load_dotenv()
@@ -571,7 +593,10 @@ def test_gemini_hydrogen_and_model_comparison_3k_e2e() -> None:
     story_dir = mgr.story_subfolder("obsidian_signet_3k")
     for qwen_model in ("qwen/qwen3.8-27b", "qwen/qwen3.5-9b"):
         safe_name = qwen_model.replace("/", "_")
-        if (story_dir / "benchmarks" / f"benchmark_{safe_name}_none.json").is_file():
+        if (
+            (story_dir / "benchmarks" / f"benchmark_{safe_name}_none.json").is_file()
+            and _lmstudio_model_is_loaded(qwen_model)
+        ):
             extractors.append(OpenAICompatibleExtractor.from_lmstudio(model=qwen_model))
 
     for mode in ("full_hints", "none"):
