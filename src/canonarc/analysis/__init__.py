@@ -41,11 +41,21 @@ from .inference import (
     infer_actor_goals,
     revise_edge_credence,
 )
+from .speech_acts import (
+    CanonicalSpeechActParser,
+    SpeechAct,
+    SpeechActKind,
+    coerce_candidate_target_sets,
+    normalize_action_name,
+    normalize_scope_ref,
+    speech_acts_to_commitments,
+)
 
 __all__ = [
     "AbsenceInterval",
     "ActionExtractor",
     "ActionPolarity",
+    "CanonicalSpeechActParser",
     "CommitmentExtractor",
     "CommitmentKind",
     "ContradictionDetector",
@@ -63,9 +73,12 @@ __all__ = [
     "RecapLinkerClient",
     "RoundEvidenceAccumulator",
     "SegmentCohort",
+    "SpeechAct",
+    "SpeechActKind",
     "StatedCommitment",
     "SubsetCountConstraint",
     "build_recap_overhearing_prompt",
+    "coerce_candidate_target_sets",
     "contradictions_to_edge_deltas",
     "contradictions_to_epistemic_updates",
     "detect_contradictions",
@@ -77,5 +90,8 @@ __all__ = [
     "get_segment_cohort",
     "infer_actor_goals",
     "link_recap_or_overhearing",
+    "normalize_action_name",
+    "normalize_scope_ref",
     "revise_edge_credence",
+    "speech_acts_to_commitments",
 ]
