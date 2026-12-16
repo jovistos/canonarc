@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -90,11 +90,7 @@ class SubsetCountConstraint:
 
     def count_in(self, assignment: Mapping[str, str]) -> int:
         """Counts assigned entities in ``entities`` that carry a target label."""
-        return sum(
-            1
-            for entity_id in self.entities
-            if assignment.get(entity_id) in self.target_labels
-        )
+        return sum(1 for entity_id in self.entities if assignment.get(entity_id) in self.target_labels)
 
     def is_satisfied(self, assignment: Mapping[str, str]) -> bool:
         count = self.count_in(assignment)
@@ -102,15 +98,76 @@ class SubsetCountConstraint:
             return False
         return self.max_count is None or count <= self.max_count
 
-    def violated_assignment_indices(
-        self, assignments: Sequence[Mapping[str, str]]
+    def violated_mask(
+        self,
+        label_matrix: np.ndarray,
+        entity_positions: Sequence[int] | np.ndarray,
+        target_positions: Sequence[int] | np.ndarray,
     ) -> np.ndarray:
-        """Returns a boolean mask of assignments that violate this constraint."""
-        return np.fromiter(
-            (not self.is_satisfied(assignment) for assignment in assignments),
-            dtype=bool,
-            count=len(assignments),
-        )
+        """Vectorized violation mask over a precomputed ``(W, N)`` label matrix.
+
+        ``label_matrix[w, j]`` is the integer label index of entity ``j`` in
+        world ``w``.  ``entity_positions`` and ``target_positions`` are the
+        integer columns/labels participating in this constraint.
+        """
+        matrix = np.asarray(label_matrix)
+        if matrix.ndim != 2:
+            raise ValueError("label_matrix must be a 2-D (worlds, entities) array")
+        entity_columns = np.asarray(entity_positions, dtype=np.intp)
+        target_columns = np.asarray(target_positions, dtype=np.intp)
+        if entity_columns.ndim != 1 or target_columns.ndim != 1:
+            raise ValueError("entity_positions and target_positions must be 1-D")
+        if entity_columns.size == 0 or target_columns.size == 0:
+            raise ValueError("constraint positions must be non-empty")
+        if bool(np.any(entity_columns < 0)) or bool(np.any(entity_columns >= matrix.shape[1])):
+            raise ValueError("entity_positions contain an out-of-range column")
+        counts = np.isin(matrix[:, entity_columns], target_columns).sum(axis=1)
+        violated = counts < int(self.min_count)
+        if self.max_count is not None:
+            violated |= counts > int(self.max_count)
+        return violated
+
+    def violated_assignment_indices(
+        self,
+        assignments: Sequence[Mapping[str, str]] | None = None,
+        *,
+        label_matrix: np.ndarray | None = None,
+        entity_order: Sequence[str] | None = None,
+        label_order: Sequence[str] | None = None,
+    ) -> np.ndarray:
+        """Returns a boolean mask of assignments that violate this constraint.
+
+        When ``label_matrix``/``entity_order``/``label_order`` are supplied this
+        is a fully vectorized matrix operation.  The legacy assignment-mapping
+        path remains for callers that only have concrete worlds.
+        """
+        if label_matrix is not None:
+            if entity_order is None or label_order is None:
+                raise ValueError("entity_order and label_order are required with label_matrix")
+            entity_columns = [tuple(entity_order).index(entity) for entity in self.entities]
+            target_columns = [tuple(label_order).index(label) for label in self.target_labels]
+            return self.violated_mask(label_matrix, entity_columns, target_columns)
+        if assignments is None:
+            raise ValueError("assignments or label_matrix is required")
+        count = len(assignments)
+        if count == 0:
+            return np.zeros(0, dtype=bool)
+        entities = sorted(self.entities)
+        # Build a small matrix of target membership once, then reduce in NumPy.
+        matrix = np.fromiter(
+            (
+                1 if assignment.get(entity) in self.target_labels else 0
+                for assignment in assignments
+                for entity in entities
+            ),
+            dtype=np.int8,
+            count=count * len(entities),
+        ).reshape(count, len(entities))
+        target_counts = matrix.sum(axis=1)
+        violated = target_counts < int(self.min_count)
+        if self.max_count is not None:
+            violated |= target_counts > int(self.max_count)
+        return violated
 
 
 def _log_normalize(log_weights: np.ndarray) -> np.ndarray | None:
@@ -163,15 +220,11 @@ class JointAssignmentSpace:
         normalized_assignments: list[dict[str, str]] = []
         for index, assignment in enumerate(assignments):
             if set(assignment.keys()) != entity_set:
-                raise ValueError(
-                    f"assignment {index} keys must match entities exactly"
-                )
+                raise ValueError(f"assignment {index} keys must match entities exactly")
             world = {entity: str(assignment[entity]) for entity in clean_entities}
             unknown = {value for value in world.values() if value not in label_set}
             if unknown:
-                raise ValueError(
-                    f"assignment {index} uses labels outside labels: {sorted(unknown)}"
-                )
+                raise ValueError(f"assignment {index} uses labels outside labels: {sorted(unknown)}")
             normalized_assignments.append(world)
         if not normalized_assignments:
             raise ValueError("JointAssignmentSpace requires at least one assignment")
@@ -182,9 +235,7 @@ class JointAssignmentSpace:
         else:
             weights = np.asarray(list(prior_weights), dtype=float)
             if weights.shape != (count,):
-                raise ValueError(
-                    f"prior_weights must have length {count}; got {weights.shape}"
-                )
+                raise ValueError(f"prior_weights must have length {count}; got {weights.shape}")
             if not bool(np.all(np.isfinite(weights))) or bool(np.any(weights <= 0.0)):
                 raise ValueError("prior_weights must be finite and strictly positive")
         weights = weights / float(weights.sum())
@@ -197,6 +248,21 @@ class JointAssignmentSpace:
         self.log_weights: np.ndarray = initial_log_weights.astype(float)
         self.constraints: list[SubsetCountConstraint] = []
         self.conflict_detected: bool = False
+        self._entity_index: dict[str, int] = {entity: index for index, entity in enumerate(clean_entities)}
+        self._label_index: dict[str, int] = {label: index for index, label in enumerate(clean_labels)}
+        # Integer role/label matrix: the single source of truth for all exact
+        # marginal, subset-count, and constraint queries.  Precomputing it once
+        # turns every query into O(W*N) NumPy work with no Python world loops.
+        self._label_matrix: np.ndarray = np.fromiter(
+            (
+                self._label_index[assignment[entity]]
+                for assignment in normalized_assignments
+                for entity in clean_entities
+            ),
+            dtype=np.int16,
+            count=count * len(clean_entities),
+        ).reshape(count, len(clean_entities))
+        self._label_matrix.setflags(write=False)
 
     # -- Constructors -----------------------------------------------------
     @classmethod
@@ -206,12 +272,17 @@ class JointAssignmentSpace:
         label_counts: Mapping[str, int],
         *,
         pinned_labels: Mapping[str, Collection[str]] | None = None,
+        world_predicate: Callable[[Mapping[str, str]], bool] | None = None,
     ) -> JointAssignmentSpace:
         """Enumerates all distinct multiset permutations satisfying global counts.
 
         ``pinned_labels`` maps an entity id to the collection of labels that the
         observer already knows are possible for that entity (e.g. self-role pins
         or known-side constraints).  Worlds violating a pin are never generated.
+        ``world_predicate`` is an optional relational filter evaluated on each
+        candidate mapping; it expresses constraints that flat per-entity pins
+        cannot, such as "Percival sees exactly Merlin and Morgana" or "Merlin
+        does not see Mordred".
         """
         clean_entities = tuple(str(entity) for entity in entities)
         if not clean_entities or len(set(clean_entities)) != len(clean_entities):
@@ -240,9 +311,7 @@ class JointAssignmentSpace:
                     raise ValueError(f"pinned_labels for {entity!r} is empty")
                 unknown = allowed - set(labels)
                 if unknown:
-                    raise ValueError(
-                        f"pinned_labels for {entity!r} uses unknown labels: {sorted(unknown)}"
-                    )
+                    raise ValueError(f"pinned_labels for {entity!r} uses unknown labels: {sorted(unknown)}")
             allowed_by_entity[entity] = allowed
 
         remaining = dict(counts)
@@ -251,7 +320,9 @@ class JointAssignmentSpace:
 
         def backtrack(position: int) -> None:
             if position == len(clean_entities):
-                if all(value == 0 for value in remaining.values()):
+                if all(value == 0 for value in remaining.values()) and (
+                    world_predicate is None or world_predicate(dict(current))
+                ):
                     generated.append(dict(current))
                 return
             entity = clean_entities[position]
@@ -268,9 +339,7 @@ class JointAssignmentSpace:
 
         backtrack(0)
         if not generated:
-            raise ValueError(
-                "label_counts and pinned_labels admit zero valid assignments"
-            )
+            raise ValueError("label_counts, pinned_labels, and world_predicate admit zero valid assignments")
         return cls(clean_entities, labels, generated)
 
     @classmethod
@@ -312,6 +381,26 @@ class JointAssignmentSpace:
         clone.conflict_detected = self.conflict_detected
         return clone
 
+    @property
+    def label_matrix(self) -> np.ndarray:
+        """Read-only ``(W, N)`` matrix of integer label indices."""
+        return self._label_matrix
+
+    def entity_label_mask(self, entity_id: str, labels: Collection[str]) -> np.ndarray:
+        """Boolean per-world mask for ``label(entity_id) in labels``."""
+        if entity_id not in self._entity_index:
+            raise ValueError(f"unknown entity {entity_id!r}")
+        targets = {str(label) for label in labels}
+        known = sorted(targets & set(self._label_index))
+        if not known:
+            return np.zeros(self.log_weights.shape, dtype=bool)
+        target_indices = np.fromiter(
+            (self._label_index[label] for label in known),
+            dtype=np.int16,
+            count=len(known),
+        )
+        return np.isin(self._label_matrix[:, self._entity_index[entity_id]], target_indices)
+
     def support_size(self) -> int:
         return int(np.isfinite(self.log_weights).sum())
 
@@ -330,9 +419,7 @@ class JointAssignmentSpace:
         return True
 
     # -- Hard constraints -------------------------------------------------
-    def add_constraint(
-        self, constraint: SubsetCountConstraint, *, allow_empty_fallback: bool = True
-    ) -> bool:
+    def add_constraint(self, constraint: SubsetCountConstraint, *, allow_empty_fallback: bool = True) -> bool:
         """Hard-eliminates violating worlds, preserving the prior on conflict.
 
         Returns ``True`` when the constraint was applied.  If every world would
@@ -342,15 +429,34 @@ class JointAssignmentSpace:
         """
         unknown = set(constraint.entities) - set(self.entities)
         if unknown:
-            raise ValueError(
-                f"constraint references unknown entities: {sorted(unknown)}"
-            )
-        unknown_labels = set(constraint.target_labels) - set(self.labels)
-        if unknown_labels:
-            raise ValueError(
-                f"constraint references unknown labels: {sorted(unknown_labels)}"
-            )
-        violated = constraint.violated_assignment_indices(self.assignments)
+            raise ValueError(f"constraint references unknown entities: {sorted(unknown)}")
+        # Labels absent from this space's vocabulary can never be assigned, so
+        # they contribute zero to the count.  This lets domain specs pass a
+        # canonical label set (e.g. all Evil roles) into variant-specific spaces.
+        known_targets = [
+            label for label in constraint.target_labels if label in self._label_index
+        ]
+        entity_columns = np.fromiter(
+            (self._entity_index[entity] for entity in constraint.entities),
+            dtype=np.intp,
+            count=len(constraint.entities),
+        )
+        if not known_targets:
+            if int(constraint.min_count) > 0:
+                self.conflict_detected = True
+                if allow_empty_fallback:
+                    return False
+                raise ValueError(
+                    "Constraint eliminated every world: no target labels exist in this space"
+                )
+            self.constraints.append(constraint)
+            return True
+        target_columns = np.fromiter(
+            (self._label_index[label] for label in known_targets),
+            dtype=np.intp,
+            count=len(known_targets),
+        )
+        violated = constraint.violated_mask(self._label_matrix, entity_columns, target_columns)
         candidate = np.where(violated, -np.inf, self.log_weights)
         self.constraints.append(constraint)
         if not bool(np.isfinite(candidate).any()):
@@ -358,8 +464,7 @@ class JointAssignmentSpace:
             if allow_empty_fallback:
                 return False
             raise ValueError(
-                "Constraint eliminated every world"
-                + (f": {constraint.reason}" if constraint.reason else "")
+                "Constraint eliminated every world" + (f": {constraint.reason}" if constraint.reason else "")
             )
         return self._set_log_weights(candidate)
 
@@ -375,10 +480,7 @@ class JointAssignmentSpace:
             raise ValueError("temperature must be finite and > 0")
         values = np.asarray(list(log_likelihoods), dtype=float)
         if values.shape != self.log_weights.shape:
-            raise ValueError(
-                f"log_likelihoods must have length {self.log_weights.shape[0]}; "
-                f"got {values.shape}"
-            )
+            raise ValueError(f"log_likelihoods must have length {self.log_weights.shape[0]}; got {values.shape}")
         if bool(np.isnan(values).any()) or bool(np.isposinf(values).any()):
             raise ValueError("log_likelihoods must not contain NaN or +inf")
         candidate = self.log_weights + values / float(temperature)
@@ -406,19 +508,14 @@ class JointAssignmentSpace:
             raise ValueError("likelihood_floor must be in (0, 1]")
         values = np.asarray(list(likelihoods), dtype=float)
         if values.shape != self.log_weights.shape:
-            raise ValueError(
-                f"likelihoods must have length {self.log_weights.shape[0]}; "
-                f"got {values.shape}"
-            )
+            raise ValueError(f"likelihoods must have length {self.log_weights.shape[0]}; got {values.shape}")
         if bool(np.isnan(values).any()) or bool(np.any(values < 0.0)):
             raise ValueError("likelihoods must be finite, non-negative values")
         surviving = np.isfinite(self.log_weights)
         clamped = np.where(surviving, np.maximum(values, floor), 1.0)
         with np.errstate(divide="ignore"):
             log_likelihoods = np.where(surviving, np.log(clamped), 0.0)
-        return self.apply_world_log_likelihoods(
-            log_likelihoods, temperature=temperature
-        )
+        return self.apply_world_log_likelihoods(log_likelihoods, temperature=temperature)
 
     def apply_entity_likelihoods(
         self,
@@ -433,14 +530,9 @@ class JointAssignmentSpace:
             raise ValueError(f"unknown entity {entity_id!r}")
         unknown = set(label_likelihoods.keys()) - set(self.labels)
         if unknown:
-            raise ValueError(
-                f"label_likelihoods references unknown labels: {sorted(unknown)}"
-            )
+            raise ValueError(f"label_likelihoods references unknown labels: {sorted(unknown)}")
         likelihoods = np.fromiter(
-            (
-                float(label_likelihoods.get(assignment[entity_id], 1.0))
-                for assignment in self.assignments
-            ),
+            (float(label_likelihoods.get(assignment[entity_id], 1.0)) for assignment in self.assignments),
             dtype=float,
             count=len(self.assignments),
         )
@@ -450,39 +542,164 @@ class JointAssignmentSpace:
             temperature=temperature,
         )
 
+    def apply_evidence_log_odds(
+        self,
+        log_odds: Sequence[float] | np.ndarray,
+        *,
+        weight: float = 1.0,
+        max_abs_delta: float | None = None,
+        center: bool = True,
+    ) -> bool:
+        """Adds centered, weight-damped, optionally bounded log-odds evidence.
+
+        Unlike :meth:`apply_world_log_likelihoods`, this method is safe for
+        correlated cues:
+
+        * ``weight`` is validated in ``[0, 1]`` and can only damp, never
+          amplify.  A weight of ``0.25`` scales a cue down to a quarter.
+        * Log-odds are centered against the current posterior by default, so a
+          uniform shift cannot accidentally favor one world.
+        * ``max_abs_delta`` applies a smooth ``max_abs_delta * tanh(delta /
+          max_abs_delta)`` saturation, bounding the per-world update.
+
+        Finite inputs never eliminate a surviving world.  Hard eliminations
+        belong in :meth:`add_constraint` (exact ``-inf``) or in
+        :class:`RoundEvidenceAccumulator` constraints.
+        """
+        bias = float(weight)
+        if not math.isfinite(bias) or bias < 0.0 or bias > 1.0:
+            raise ValueError("weight must be finite and in [0, 1]")
+        if max_abs_delta is not None:
+            cap = float(max_abs_delta)
+            if not math.isfinite(cap) or cap <= 0.0:
+                raise ValueError("max_abs_delta must be finite and > 0")
+        else:
+            cap = None
+        values = np.asarray(list(log_odds), dtype=float)
+        if values.shape != self.log_weights.shape:
+            raise ValueError(f"log_odds must have length {self.log_weights.shape[0]}; got {values.shape}")
+        if bool(np.isnan(values).any()) or bool(np.isposinf(values).any()):
+            raise ValueError("log_odds must not contain NaN or +inf")
+        if bias == 0.0:
+            return True
+        centered = values.copy()
+        if center:
+            finite = np.isfinite(values) & np.isfinite(self.log_weights)
+            if not bool(finite.any()):
+                self.conflict_detected = True
+                return False
+            probabilities = self._probabilities()[finite]
+            total = float(probabilities.sum())
+            if total <= 0.0:
+                self.conflict_detected = True
+                return False
+            mean = float(np.sum(values[finite] * probabilities) / total)
+            centered = values - mean
+        delta = centered * bias
+        if cap is not None:
+            delta = cap * np.tanh(delta / cap)
+        candidate = self.log_weights + delta
+        if not bool(np.isfinite(candidate).any()):
+            self.conflict_detected = True
+            return False
+        return self._set_log_weights(candidate)
+
+    # -- Conditioning / partition slicing ---------------------------------
+    def conditioned_on_mask(self, valid_mask: np.ndarray) -> JointAssignmentSpace:
+        """Returns the subspace and posterior restricted to ``valid_mask``.
+
+        The returned space keeps the same entities/labels, drops worlds outside
+        the mask (including already-dead worlds), and renormalizes the current
+        posterior over the survivors.  This is the primitive behind private
+        information partitions: condition a public space on one observer's
+        information set to obtain that observer's exact posterior space.
+        """
+        raw_mask = np.asarray(valid_mask)
+        if raw_mask.shape != self.log_weights.shape:
+            raise ValueError(
+                f"valid_mask must have one entry per world; got {raw_mask.shape} vs {self.log_weights.shape}"
+            )
+        keep = raw_mask.astype(bool, copy=False) & np.isfinite(self.log_weights)
+        if not bool(keep.any()):
+            raise ValueError("valid_mask selects no surviving worlds")
+        indices = np.flatnonzero(keep)
+        selected = [self.assignments[int(index)] for index in indices]
+        child = JointAssignmentSpace(self.entities, self.labels, selected)
+        normalized = _log_normalize(self.log_weights[keep])
+        if normalized is None:  # pragma: no cover - guarded by keep.any()
+            raise ValueError("valid_mask selects no surviving worlds")
+        child.log_weights = normalized
+        child.constraints = list(self.constraints)
+        child.conflict_detected = self.conflict_detected
+        return child
+
+    def partition_posteriors(
+        self, partition_ids: Sequence[Hashable] | np.ndarray
+    ) -> dict[Hashable, JointAssignmentSpace]:
+        """Returns one conditioned posterior space per information partition.
+
+        ``partition_ids`` assigns each world to an equivalence class (e.g. a
+        player's private view).  Partitions with no surviving worlds are
+        omitted.  The result is keyed by the partition identifier and each
+        value is the exact posterior :class:`JointAssignmentSpace` for that
+        information set.
+        """
+        if isinstance(partition_ids, np.ndarray):
+            if partition_ids.ndim != 1 or partition_ids.shape[0] != len(self.assignments):
+                raise ValueError(f"partition_ids must have one entry per world; got shape {partition_ids.shape}")
+            keys = partition_ids.tolist()
+        else:
+            keys = list(partition_ids)
+            if len(keys) != len(self.assignments):
+                raise ValueError(
+                    f"partition_ids must have one entry per world; got {len(keys)} vs {len(self.assignments)}"
+                )
+        groups: dict[Hashable, list[int]] = {}
+        for index, key in enumerate(keys):
+            try:
+                hash(key)
+            except TypeError as exc:
+                raise ValueError("partition identifiers must be hashable") from exc
+            groups.setdefault(key, []).append(index)
+        surviving = np.isfinite(self.log_weights)
+        posteriors: dict[Hashable, JointAssignmentSpace] = {}
+        for key, world_indices in groups.items():
+            if not bool(surviving[world_indices].any()):
+                continue
+            mask = np.zeros(self.log_weights.shape, dtype=bool)
+            mask[world_indices] = True
+            posteriors[key] = self.conditioned_on_mask(mask)
+        return posteriors
+
     # -- Exact marginals and joint queries --------------------------------
     def marginals(self) -> dict[str, dict[str, float]]:
         """Returns ``P(label(e_i) = l)`` for every entity and label."""
         probabilities = self._probabilities()
         result: dict[str, dict[str, float]] = {}
-        for entity_id in self.entities:
-            label_mass = {label: 0.0 for label in self.labels}
-            for index, assignment in enumerate(self.assignments):
-                probability = float(probabilities[index])
-                if probability:
-                    label_mass[assignment[entity_id]] += probability
-            result[entity_id] = label_mass
+        for column, entity_id in enumerate(self.entities):
+            label_mass = np.bincount(
+                self._label_matrix[:, column],
+                weights=probabilities,
+                minlength=len(self.labels),
+            )
+            result[entity_id] = {label: float(label_mass[label_index]) for label_index, label in enumerate(self.labels)}
         return result
 
-    def group_marginals(
-        self, target_labels: Collection[str]
-    ) -> dict[str, float]:
+    def group_marginals(self, target_labels: Collection[str]) -> dict[str, float]:
         """Returns ``P(label(e_i) in target_labels)`` for every entity."""
         targets = {str(label) for label in target_labels}
-        unknown = targets - set(self.labels)
-        if unknown:
-            raise ValueError(f"group_marginals references unknown labels: {sorted(unknown)}")
-        marginals = self.marginals()
-        return {
-            entity_id: float(
-                sum(
-                    probability
-                    for label, probability in label_probs.items()
-                    if label in targets
-                )
-            )
-            for entity_id, label_probs in marginals.items()
-        }
+        known = sorted(targets & set(self._label_index))
+        if not known:
+            return {entity_id: 0.0 for entity_id in self.entities}
+        target_indices = np.fromiter(
+            (self._label_index[label] for label in known),
+            dtype=np.int16,
+            count=len(known),
+        )
+        indicator = np.isin(self._label_matrix, target_indices).astype(float)
+        probabilities = self._probabilities()
+        masses = probabilities @ indicator
+        return {entity_id: float(masses[column]) for column, entity_id in enumerate(self.entities)}
 
     def _subset_count_array(
         self,
@@ -494,26 +711,24 @@ class JointAssignmentSpace:
         if unknown:
             raise ValueError(f"prob_subset_count references unknown entities: {sorted(unknown)}")
         targets = {str(label) for label in target_labels}
-        unknown_labels = targets - set(self.labels)
-        if unknown_labels:
-            raise ValueError(
-                "prob_subset_count references unknown labels: "
-                f"{sorted(unknown_labels)}"
-            )
+        known_targets = sorted(targets & set(self._label_index))
+        if not members:
+            return np.zeros(self.log_weights.shape, dtype=float)
+        if not known_targets:
+            return np.zeros(self.log_weights.shape, dtype=float)
         member_set = set(members)
-        counts = np.fromiter(
-            (
-                sum(
-                    1
-                    for entity_id in member_set
-                    if assignment[entity_id] in targets
-                )
-                for assignment in self.assignments
-            ),
-            dtype=float,
-            count=len(self.assignments),
+        member_columns = np.fromiter(
+            (self._entity_index[entity] for entity in member_set),
+            dtype=np.intp,
+            count=len(member_set),
         )
-        return counts
+        target_indices = np.fromiter(
+            (self._label_index[label] for label in known_targets),
+            dtype=np.int16,
+            count=len(known_targets),
+        )
+        matches = np.isin(self._label_matrix[:, member_columns], target_indices)
+        return matches.sum(axis=1).astype(float)
 
     def prob_subset_count(
         self,
@@ -598,21 +813,12 @@ class JointAssignmentSpace:
                 continue
             label_posteriors = marginals[entity_id]
             group_posteriors = {
-                name: float(
-                    sum(
-                        probability
-                        for label, probability in label_posteriors.items()
-                        if label in set(labels)
-                    )
-                )
+                name: float(sum(probability for label, probability in label_posteriors.items() if label in set(labels)))
                 for name, labels in group_names.items()
             }
             payload: dict[str, Any] = {
                 "relation_type": relation_type,
-                "label_posterior": {
-                    label: float(probability)
-                    for label, probability in label_posteriors.items()
-                },
+                "label_posterior": {label: float(probability) for label, probability in label_posteriors.items()},
                 "map_label": map_world[entity_id],
                 "group_posterior": group_posteriors,
                 "entropy": entropy,
@@ -624,9 +830,7 @@ class JointAssignmentSpace:
                     scope="chain",
                     observer_chain=[observer_id],
                     target_type="edge",
-                    target_key=edge_subject_key(
-                        observer_id, entity_id, relation_type
-                    ),
+                    target_key=edge_subject_key(observer_id, entity_id, relation_type),
                     status="active",
                     source="inference",
                     believed_payload=payload,
@@ -639,6 +843,544 @@ class JointAssignmentSpace:
                 )
             )
         return updates
+
+
+# ---------------------------------------------------------------------------
+# Per-round evidence accumulation and dual-epistemic exposure
+# ---------------------------------------------------------------------------
+
+
+class RoundEvidenceAccumulator:
+    """Accumulates correlated evidence within a round before it hits the prior.
+
+    Speech, proposals, and votes from one round are correlated: applying each
+    cue independently lets them stack into a near-degenerate posterior (for
+    example, zero-fail collapse).  This helper sums all soft log-odds in a
+    round, then applies one damped and capped update through
+    :meth:`JointAssignmentSpace.apply_evidence_log_odds`.  Hard
+    :class:`SubsetCountConstraint` eliminations are kept separate and remain
+    exact ``-inf`` masks.
+
+    A round is any hashable key, conventionally ``(mission_id, round_index)``.
+    The accumulator can be bound to a space at construction or resolve one at
+    commit time.
+    """
+
+    def __init__(
+        self,
+        space: JointAssignmentSpace | None = None,
+        *,
+        max_abs_delta: float | None = 1.0,
+        weight: float = 1.0,
+        center: bool = True,
+    ) -> None:
+        if space is not None and not isinstance(space, JointAssignmentSpace):
+            raise TypeError("space must be a JointAssignmentSpace or None")
+        if max_abs_delta is not None:
+            cap = float(max_abs_delta)
+            if not math.isfinite(cap) or cap <= 0.0:
+                raise ValueError("max_abs_delta must be finite and > 0")
+        if not math.isfinite(float(weight)) or not 0.0 <= float(weight) <= 1.0:
+            raise ValueError("weight must be finite and in [0, 1]")
+        self.space = space
+        self.max_abs_delta = None if max_abs_delta is None else float(max_abs_delta)
+        self.weight = float(weight)
+        self.center = bool(center)
+        self._evidence: dict[Hashable, np.ndarray] = {}
+        self._constraints: dict[Hashable, list[SubsetCountConstraint]] = {}
+
+    @property
+    def pending_rounds(self) -> tuple[Hashable, ...]:
+        ordered: dict[Hashable, None] = {}
+        ordered.update({key: None for key in self._evidence})
+        ordered.update({key: None for key in self._constraints})
+        return tuple(ordered)
+
+    def _resolve_space(self, space: JointAssignmentSpace | None) -> JointAssignmentSpace | None:
+        if space is not None:
+            if not isinstance(space, JointAssignmentSpace):
+                raise TypeError("space must be a JointAssignmentSpace or None")
+            return space
+        return self.space
+
+    def add_log_odds(
+        self,
+        round_key: Hashable,
+        log_odds: Sequence[float] | np.ndarray,
+        *,
+        weight: float = 1.0,
+        space: JointAssignmentSpace | None = None,
+    ) -> None:
+        """Adds one cue's log-odds to ``round_key`` before capping."""
+        bias = float(weight)
+        if not math.isfinite(bias) or bias < 0.0 or bias > 1.0:
+            raise ValueError("weight must be finite and in [0, 1]")
+        values = np.asarray(list(log_odds), dtype=float)
+        if bool(np.isnan(values).any()) or bool(np.isposinf(values).any()):
+            raise ValueError("log_odds must not contain NaN or +inf")
+        target = self._resolve_space(space)
+        if target is not None and values.shape != target.log_weights.shape:
+            raise ValueError(
+                f"log_odds must have one entry per world; got {values.shape} vs {target.log_weights.shape}"
+            )
+        if bias == 0.0:
+            values = np.zeros_like(values)
+        elif bias != 1.0:
+            values = values * bias
+        existing = self._evidence.get(round_key)
+        if existing is None:
+            self._evidence[round_key] = values
+        else:
+            if existing.shape != values.shape:
+                raise ValueError("all cues in one round must share the same world shape")
+            self._evidence[round_key] = existing + values
+
+    def add_world_log_likelihoods(
+        self,
+        round_key: Hashable,
+        log_likelihoods: Sequence[float] | np.ndarray,
+        *,
+        weight: float = 1.0,
+        space: JointAssignmentSpace | None = None,
+    ) -> None:
+        """Alias for :meth:`add_log_odds` with log-likelihood semantics."""
+        self.add_log_odds(round_key, log_likelihoods, weight=weight, space=space)
+
+    def add_world_likelihoods(
+        self,
+        round_key: Hashable,
+        likelihoods: Sequence[float] | np.ndarray,
+        *,
+        likelihood_floor: float = 1e-3,
+        weight: float = 1.0,
+        space: JointAssignmentSpace | None = None,
+    ) -> None:
+        """Adds non-negative likelihoods after clamping to a positive floor."""
+        floor = float(likelihood_floor)
+        if not math.isfinite(floor) or floor <= 0.0 or floor > 1.0:
+            raise ValueError("likelihood_floor must be in (0, 1]")
+        values = np.asarray(list(likelihoods), dtype=float)
+        if bool(np.isnan(values).any()) or bool(np.any(values < 0.0)):
+            raise ValueError("likelihoods must be finite, non-negative values")
+        with np.errstate(divide="ignore"):
+            log_values = np.log(np.maximum(values, floor))
+        self.add_log_odds(round_key, log_values, weight=weight, space=space)
+
+    def add_constraint(self, round_key: Hashable, constraint: SubsetCountConstraint) -> None:
+        """Queues a hard exact constraint for ``round_key``."""
+        if not isinstance(constraint, SubsetCountConstraint):
+            raise TypeError("constraint must be a SubsetCountConstraint")
+        self._constraints.setdefault(round_key, []).append(constraint)
+
+    def commit(
+        self,
+        round_key: Hashable,
+        *,
+        space: JointAssignmentSpace | None = None,
+    ) -> bool:
+        """Applies one round's constraints and capped soft evidence once."""
+        target = self._resolve_space(space)
+        if target is None:
+            raise ValueError("a target space is required to commit evidence")
+        evidence = self._evidence.pop(round_key, None)
+        constraints = self._constraints.pop(round_key, None)
+        applied = True
+        for constraint in constraints or []:
+            if not target.add_constraint(constraint):
+                applied = False
+        if evidence is not None and not target.apply_evidence_log_odds(
+            evidence,
+            weight=self.weight,
+            max_abs_delta=self.max_abs_delta,
+            center=self.center,
+        ):
+            applied = False
+        return applied
+
+    def commit_all(self, *, space: JointAssignmentSpace | None = None) -> list[bool]:
+        """Commits every pending round in insertion order."""
+        keys = list(self.pending_rounds)
+        return [self.commit(key, space=space) for key in keys]
+
+    def preview_space(
+        self,
+        round_key: Hashable | None = None,
+        *,
+        space: JointAssignmentSpace | None = None,
+    ) -> JointAssignmentSpace:
+        """Applies pending evidence to a copy without mutating the accumulator.
+
+        This mirrors :meth:`commit` for planning and prompt construction in the
+        middle of a round, while the real commit stays deferred to the round
+        boundary.  With ``round_key=None`` every pending round is previewed in
+        insertion order, exactly as ``commit_all`` would apply it.
+        """
+        target = self._resolve_space(space)
+        if target is None:
+            raise ValueError("a target space is required to preview evidence")
+        keys = list(self.pending_rounds) if round_key is None else [round_key]
+        pending = [
+            key
+            for key in keys
+            if key in self._evidence or key in self._constraints
+        ]
+        if not pending:
+            return target
+        preview = target.copy()
+        for key in pending:
+            for constraint in self._constraints.get(key, ()):
+                preview.add_constraint(constraint)
+            evidence = self._evidence.get(key)
+            if evidence is not None:
+                preview.apply_evidence_log_odds(
+                    evidence,
+                    weight=self.weight,
+                    max_abs_delta=self.max_abs_delta,
+                    center=self.center,
+                )
+        return preview
+
+    def discard(self, round_key: Hashable) -> bool:
+        """Drops pending evidence and constraints for a round."""
+        had_evidence = self._evidence.pop(round_key, None) is not None
+        had_constraints = self._constraints.pop(round_key, None) is not None
+        return had_evidence or had_constraints
+
+    # Friendly aliases used by planning/evaluation call sites.
+    add = add_log_odds
+    commit_round = commit
+    flush = commit_all
+
+
+class DualEpistemicSpace:
+    """A public-observer space paired with one focal observer's private space.
+
+    ``common_public_space`` models a zero-private-knowledge observer (what the
+    table could infer from public events alone).  ``focal_space`` models the
+    focal observer's posterior after conditioning on their private partition
+    and any private mid-game constraints.  Keeping both explicit makes it
+    possible to ask "what would the table think?" and "what would a specific
+    observer know?" without constructing a third ad-hoc space.
+    """
+
+    def __init__(
+        self,
+        common_public_space: JointAssignmentSpace,
+        focal_space: JointAssignmentSpace,
+    ) -> None:
+        if not isinstance(common_public_space, JointAssignmentSpace):
+            raise TypeError("common_public_space must be a JointAssignmentSpace")
+        if not isinstance(focal_space, JointAssignmentSpace):
+            raise TypeError("focal_space must be a JointAssignmentSpace")
+        if tuple(common_public_space.entities) != tuple(focal_space.entities):
+            raise ValueError("public and focal spaces must share entity order")
+        if set(common_public_space.labels) != set(focal_space.labels):
+            raise ValueError("public and focal spaces must share label vocabulary")
+        self.common_public_space = common_public_space
+        self.focal_space = focal_space
+
+    # -- Exposure queries --------------------------------------------------
+    def public_exposure(self, entity_id: str, target_labels: Collection[str]) -> float:
+        """``P(entity_id in target_labels)`` for an uninformed public observer."""
+        return self.common_public_space.prob_entity_label(entity_id, target_labels)
+
+    def focal_exposure(self, entity_id: str, target_labels: Collection[str]) -> float:
+        """``P(entity_id in target_labels)`` for the focal observer."""
+        return self.focal_space.prob_entity_label(entity_id, target_labels)
+
+    @staticmethod
+    def _partition_ids_for(
+        space: JointAssignmentSpace,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable],
+    ) -> list[Hashable]:
+        if not callable(observer_partition_fn):
+            raise TypeError("observer_partition_fn must be callable")
+        keys: list[Hashable] = []
+        for assignment in space.assignments:
+            key = observer_partition_fn(dict(assignment))
+            try:
+                hash(key)
+            except TypeError as exc:
+                raise ValueError("observer_partition_fn must return hashable partition ids") from exc
+            keys.append(key)
+        return keys
+
+    def _exposure_by_partition(
+        self,
+        space: JointAssignmentSpace,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable],
+        target_entity_id: str,
+        target_labels: Collection[str],
+    ) -> tuple[list[Hashable], np.ndarray, dict[Hashable, float]]:
+        ids = self._partition_ids_for(space, observer_partition_fn)
+        indicator = space.entity_label_mask(target_entity_id, target_labels)
+        probabilities = space._probabilities()
+        mass: dict[Hashable, float] = {}
+        hit: dict[Hashable, float] = {}
+        for index, key in enumerate(ids):
+            probability = float(probabilities[index])
+            if probability <= 0.0:
+                continue
+            mass[key] = mass.get(key, 0.0) + probability
+            if indicator[index]:
+                hit[key] = hit.get(key, 0.0) + probability
+        exposures = {key: hit.get(key, 0.0) / value for key, value in mass.items()}
+        return ids, probabilities, exposures
+
+    def _partition_exposure_impl(
+        self,
+        public: JointAssignmentSpace,
+        focal: JointAssignmentSpace,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable],
+        target_entity_id: str,
+        target_labels: Collection[str],
+        *,
+        aggregation: str,
+        assignment: Mapping[str, str] | None,
+        partition_id: Hashable | None,
+    ) -> float:
+        public_ids, public_probabilities, exposures = self._exposure_by_partition(
+            public,
+            observer_partition_fn,
+            target_entity_id,
+            target_labels,
+        )
+        if partition_id is not None and assignment is not None:
+            raise ValueError("pass at most one of partition_id and assignment")
+        if partition_id is not None:
+            if partition_id not in exposures:
+                raise ValueError(f"unknown partition id {partition_id!r}")
+            return float(exposures[partition_id])
+        if assignment is not None:
+            key = observer_partition_fn(dict(assignment))
+            if key not in exposures:
+                raise ValueError(f"unknown partition id {key!r}")
+            return float(exposures[key])
+        if aggregation == "focal_map":
+            key = observer_partition_fn(dict(focal.map_assignment()))
+            if key not in exposures:
+                raise ValueError(f"focal MAP partition {key!r} is not public")
+            return float(exposures[key])
+        if aggregation == "focal_expected":
+            focal_ids = self._partition_ids_for(focal, observer_partition_fn)
+            focal_probabilities = focal._probabilities()
+            expected = 0.0
+            for index, key in enumerate(focal_ids):
+                if key not in exposures:
+                    raise ValueError(f"focal world falls in unknown public partition {key!r}")
+                expected += float(focal_probabilities[index]) * exposures[key]
+            return float(expected)
+        if aggregation == "public_expected":
+            return float(
+                sum(float(public_probabilities[index]) * exposures[key] for index, key in enumerate(public_ids))
+            )
+        if aggregation in {"max", "min"}:
+            if not exposures:
+                raise ValueError("no surviving public partitions")
+            chooser = max if aggregation == "max" else min
+            return float(chooser(exposures.values()))
+        raise ValueError("aggregation must be one of focal_map, focal_expected, public_expected, max, min")
+
+    def partition_exposure(
+        self,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable],
+        target_entity_id: str,
+        target_labels: Collection[str],
+        *,
+        aggregation: str = "focal_expected",
+        assignment: Mapping[str, str] | None = None,
+        partition_id: Hashable | None = None,
+    ) -> float:
+        """Exposure of a target given an observer's information partition.
+
+        ``observer_partition_fn`` maps a world to an observer's private
+        information-set id.  By default the result is the focal posterior's
+        expectation of that observer's conditional exposure:
+
+        ``sum_w P_focal(w) * P(target | partition(w))``
+
+        Pass ``assignment``/``partition_id`` for one exact information set, or
+        ``aggregation="focal_map"`` / ``"public_expected"`` / ``"max"`` /
+        ``"min"`` for alternatives.  Because the conditional posterior always
+        comes from the shared public space, an Assassin-perspective
+        ``P(Merlin)`` needs no separately constructed ``public_assassin_space``.
+        """
+        return self._partition_exposure_impl(
+            self.common_public_space,
+            self.focal_space,
+            observer_partition_fn,
+            target_entity_id,
+            target_labels,
+            aggregation=aggregation,
+            assignment=assignment,
+            partition_id=partition_id,
+        )
+
+    def partition_exposure_by_world(
+        self,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable],
+        target_entity_id: str,
+        target_labels: Collection[str],
+        *,
+        space: str = "public",
+    ) -> np.ndarray:
+        """Per-world conditional exposure for the observer in/world.
+
+        For the public space this is ``P(target | partition(w))``.  For the
+        focal space the same public conditional is returned for each focal
+        world's partition.
+        """
+        target = self._resolve_space(space)
+        public_ids, _, exposures = self._exposure_by_partition(
+            self.common_public_space,
+            observer_partition_fn,
+            target_entity_id,
+            target_labels,
+        )
+        if target is self.common_public_space:
+            return np.asarray([exposures[key] for key in public_ids], dtype=float)
+        focal_ids = self._partition_ids_for(target, observer_partition_fn)
+        return np.asarray([exposures[key] for key in focal_ids], dtype=float)
+
+    def _resolve_space(self, space: str | JointAssignmentSpace) -> JointAssignmentSpace:
+        if isinstance(space, JointAssignmentSpace):
+            return space
+        if space == "public":
+            return self.common_public_space
+        if space == "focal":
+            return self.focal_space
+        raise ValueError("space must be 'public', 'focal', or a space instance")
+
+    # -- Counterfactual auditing ------------------------------------------
+    def counterfactual_exposure_delta(
+        self,
+        hypothetical_log_odds: Sequence[float] | np.ndarray,
+        entity_id: str | None = None,
+        target_labels: Collection[str] | None = None,
+        *,
+        target_entity_id: str | None = None,
+        perspective: str = "auto",
+        view: str | None = None,
+        observer_partition_fn: Callable[[Mapping[str, str]], Hashable] | None = None,
+        aggregation: str = "focal_expected",
+        assignment: Mapping[str, str] | None = None,
+        partition_id: Hashable | None = None,
+        apply_to: str = "auto",
+        weight: float = 1.0,
+        max_abs_delta: float | None = None,
+        center: bool = True,
+    ) -> float:
+        """Changes in exposure caused by hypothetical evidence, without mutation.
+
+        ``hypothetical_log_odds`` is a per-world evidence array applied to a
+        copy of the chosen space.  ``perspective`` selects the reported view:
+        ``"public"`` (table), ``"focal"`` (the focal observer), or
+        ``"partition"`` (an observer defined by ``observer_partition_fn``).
+        ``"auto"`` uses the partition view when a partition function is given,
+        otherwise it picks whichever of the public/focal spaces matches the
+        evidence length (focal when both match).  This covers both planning
+        ("what if I choose this move?") and pre-broadcast speech auditing
+        ("what would listeners believe after this line?").
+        """
+        if entity_id is None:
+            entity_id = target_entity_id
+        if entity_id is None or target_labels is None:
+            raise ValueError("entity_id (or target_entity_id) and target_labels are required")
+        if view is not None:
+            perspective = view
+        values = np.asarray(list(hypothetical_log_odds), dtype=float)
+        public = self.common_public_space
+        focal = self.focal_space
+        public_matches = values.shape == public.log_weights.shape
+        focal_matches = values.shape == focal.log_weights.shape
+
+        def _copy_and_apply(space: JointAssignmentSpace) -> JointAssignmentSpace:
+            updated = space.copy()
+            if not updated.apply_evidence_log_odds(
+                values,
+                weight=weight,
+                max_abs_delta=max_abs_delta,
+                center=center,
+            ):
+                raise ValueError("hypothetical evidence eliminated every world")
+            return updated
+
+        if perspective == "auto":
+            if observer_partition_fn is not None:
+                perspective = "partition"
+            elif focal_matches:
+                perspective = "focal"
+            elif public_matches:
+                perspective = "public"
+            else:
+                raise ValueError("hypothetical_log_odds must match the public or focal space")
+        if perspective == "public":
+            if not public_matches:
+                raise ValueError("hypothetical_log_odds must match the public space length")
+            baseline = public.prob_entity_label(entity_id, target_labels)
+            updated = _copy_and_apply(public)
+            return float(updated.prob_entity_label(entity_id, target_labels) - baseline)
+        if perspective == "focal":
+            if not focal_matches:
+                raise ValueError("hypothetical_log_odds must match the focal space length")
+            baseline = focal.prob_entity_label(entity_id, target_labels)
+            updated = _copy_and_apply(focal)
+            return float(updated.prob_entity_label(entity_id, target_labels) - baseline)
+        if perspective != "partition":
+            raise ValueError("perspective must be auto, public, focal, or partition")
+        if observer_partition_fn is None:
+            raise ValueError("observer_partition_fn is required for partition perspective")
+        baseline = self._partition_exposure_impl(
+            public,
+            focal,
+            observer_partition_fn,
+            entity_id,
+            target_labels,
+            aggregation=aggregation,
+            assignment=assignment,
+            partition_id=partition_id,
+        )
+        target_space = apply_to
+        if target_space == "auto":
+            if public_matches and focal_matches:
+                target_space = "focal"
+            elif public_matches:
+                target_space = "public"
+            elif focal_matches:
+                target_space = "focal"
+            else:
+                raise ValueError("hypothetical_log_odds must match the public or focal space")
+        if target_space == "public":
+            if not public_matches:
+                raise ValueError("hypothetical_log_odds must match the public space length")
+            updated = _copy_and_apply(public)
+            revised = self._partition_exposure_impl(
+                updated,
+                focal,
+                observer_partition_fn,
+                entity_id,
+                target_labels,
+                aggregation=aggregation,
+                assignment=assignment,
+                partition_id=partition_id,
+            )
+        elif target_space == "focal":
+            if not focal_matches:
+                raise ValueError("hypothetical_log_odds must match the focal space length")
+            updated = _copy_and_apply(focal)
+            revised = self._partition_exposure_impl(
+                public,
+                updated,
+                observer_partition_fn,
+                entity_id,
+                target_labels,
+                aggregation=aggregation,
+                assignment=assignment,
+                partition_id=partition_id,
+            )
+        else:
+            raise ValueError("apply_to must be auto, public, or focal")
+        return float(revised - baseline)
 
 
 # ---------------------------------------------------------------------------
@@ -750,8 +1492,7 @@ def _format_evidence(evidence: Sequence[_ActionEvidence]) -> str:
     if not evidence:
         return "- (none)"
     return "\n".join(
-        f"- [{entry.episode_id}] step {entry.step} ({entry.predicate}): {entry.summary}"
-        for entry in evidence
+        f"- [{entry.episode_id}] step {entry.step} ({entry.predicate}): {entry.summary}" for entry in evidence
     )
 
 
@@ -798,9 +1539,7 @@ def _build_likelihood_prompt(
     beliefs: Sequence[_ActionEvidence],
     hypotheses: Sequence[str],
 ) -> str:
-    hypothesis_lines = "\n".join(
-        f"{index + 1}. {hypothesis}" for index, hypothesis in enumerate(hypotheses)
-    )
+    hypothesis_lines = "\n".join(f"{index + 1}. {hypothesis}" for index, hypothesis in enumerate(hypotheses))
     return "\n".join(
         [
             "Score how well each candidate hypothesis explains the actor's observed behavior, given what the observer believes the actor knew.",
@@ -868,9 +1607,7 @@ def _parse_hypotheses(raw: Any) -> list[str]:
     return hypotheses
 
 
-def _parse_likelihoods(
-    raw: Any, hypotheses: Sequence[str]
-) -> dict[str, float | None]:
+def _parse_likelihoods(raw: Any, hypotheses: Sequence[str]) -> dict[str, float | None]:
     payload = _parse_json_payload(raw)
     if isinstance(payload, Mapping):
         inner: Any = payload
@@ -895,9 +1632,7 @@ def _parse_likelihoods(
         for item in inner:
             if not isinstance(item, Mapping):
                 continue
-            hypothesis_text = (
-                item.get("hypothesis") or item.get("goal") or item.get("label")
-            )
+            hypothesis_text = item.get("hypothesis") or item.get("goal") or item.get("label")
             if not isinstance(hypothesis_text, str):
                 continue
             numeric = _coerce_likelihood(
@@ -957,14 +1692,10 @@ def _invoke_goal_client(
         )
         unpacked, _callable_usage = unpack_callable_result(raw)
         return unpacked
-    raise TypeError(
-        f"client must be a JsonCompletionClient or callable, got {type(client).__name__}"
-    )
+    raise TypeError(f"client must be a JsonCompletionClient or callable, got {type(client).__name__}")
 
 
-def _normalize_prior(
-    hypotheses: Sequence[str], prior: Mapping[str, float] | None
-) -> np.ndarray:
+def _normalize_prior(hypotheses: Sequence[str], prior: Mapping[str, float] | None) -> np.ndarray:
     count = len(hypotheses)
     if prior is None:
         return np.full(count, 1.0 / count, dtype=float)
@@ -975,9 +1706,7 @@ def _normalize_prior(
         else:
             raw = 1e-6
         if not math.isfinite(raw) or raw < 0.0:
-            raise ValueError(
-                f"prior value for {hypothesis!r} must be finite and >= 0"
-            )
+            raise ValueError(f"prior value for {hypothesis!r} must be finite and >= 0")
         values[index] = raw
     total = float(values.sum())
     if total <= 0.0:
@@ -1002,10 +1731,7 @@ def _build_goal_updates(
     payload: dict[str, Any] = {
         "relation_type": relation_type,
         "map_hypothesis": map_hypothesis,
-        "posterior": {
-            hypothesis: float(posterior.get(hypothesis, 0.0))
-            for hypothesis in hypotheses
-        },
+        "posterior": {hypothesis: float(posterior.get(hypothesis, 0.0)) for hypothesis in hypotheses},
         "entropy": float(entropy),
         "normalized_entropy": float(normalized_entropy),
     }
@@ -1060,9 +1786,7 @@ def infer_actor_goals(
         raise ValueError("likelihood_floor must be in (0, 1]")
     if int(max_episodes) < 1:
         raise ValueError("max_episodes must be >= 1")
-    if not math.isfinite(float(commit_entropy_threshold)) or not (
-        0.0 <= float(commit_entropy_threshold) <= 1.0
-    ):
+    if not math.isfinite(float(commit_entropy_threshold)) or not (0.0 <= float(commit_entropy_threshold) <= 1.0):
         raise ValueError("commit_entropy_threshold must be in [0, 1]")
 
     actions, attributed_beliefs, step = _collect_pov_evidence(
@@ -1101,9 +1825,7 @@ def infer_actor_goals(
             temperature=llm_temperature,
         )
         generated = _parse_hypotheses(generated_raw)
-        explicit = list(
-            dict.fromkeys(generated[: max(1, int(num_generated_hypotheses))])
-        )
+        explicit = list(dict.fromkeys(generated[: max(1, int(num_generated_hypotheses))]))
 
     hypotheses = list(explicit)
     if null_hypothesis and null_hypothesis not in hypotheses:
@@ -1134,10 +1856,7 @@ def infer_actor_goals(
         )
         parsed_likelihoods = _parse_likelihoods(raw_likelihoods, hypotheses)
         likelihoods = np.array(
-            [
-                max(float(likelihood_floor), parsed_likelihoods[hypothesis] or 0.0)
-                for hypothesis in hypotheses
-            ],
+            [max(float(likelihood_floor), parsed_likelihoods[hypothesis] or 0.0) for hypothesis in hypotheses],
             dtype=float,
         )
     else:
@@ -1159,30 +1878,16 @@ def infer_actor_goals(
     else:
         weights = weights / total
 
-    entropy = float(
-        -np.sum(weights[weights > 0.0] * np.log(weights[weights > 0.0]))
-    )
-    normalized_entropy = (
-        float(entropy / math.log(len(hypotheses))) if len(hypotheses) > 1 else 0.0
-    )
+    entropy = float(-np.sum(weights[weights > 0.0] * np.log(weights[weights > 0.0])))
+    normalized_entropy = float(entropy / math.log(len(hypotheses))) if len(hypotheses) > 1 else 0.0
     map_index = int(np.argmax(weights))
     map_hypothesis = hypotheses[map_index]
-    posterior = {
-        hypothesis: float(weights[index])
-        for index, hypothesis in enumerate(hypotheses)
-    }
-    likelihood_map = {
-        hypothesis: float(likelihoods[index])
-        for index, hypothesis in enumerate(hypotheses)
-    }
-    prior_map = {
-        hypothesis: float(prior_values[index])
-        for index, hypothesis in enumerate(hypotheses)
-    }
+    posterior = {hypothesis: float(weights[index]) for index, hypothesis in enumerate(hypotheses)}
+    likelihood_map = {hypothesis: float(likelihoods[index]) for index, hypothesis in enumerate(hypotheses)}
+    prior_map = {hypothesis: float(prior_values[index]) for index, hypothesis in enumerate(hypotheses)}
 
-    confident = (
-        normalized_entropy <= float(commit_entropy_threshold)
-        or float(weights[map_index]) >= float(min_posterior)
+    confident = normalized_entropy <= float(commit_entropy_threshold) or float(weights[map_index]) >= float(
+        min_posterior
     )
     updates: tuple[EpistemicUpdate, ...] = ()
     if confident:
@@ -1280,9 +1985,7 @@ def revise_edge_credence(
         current = float(default_credence)
 
     target_key = edge_subject_key(clean_observer, clean_target, relation_type)
-    resolved = timeline.epistemics.resolve_pov(
-        [clean_observer], at_step=read_step
-    )
+    resolved = timeline.epistemics.resolve_pov([clean_observer], at_step=read_step)
     for belief in resolved:
         if (
             belief.target_type == "edge"
@@ -1322,9 +2025,7 @@ def revise_edge_credence(
     new_credence = round(float(new_credence), 6)
 
     if apply:
-        commit_step = int(read_step) if read_step is not None else int(
-            timeline.info().head_step
-        )
+        commit_step = int(read_step) if read_step is not None else int(timeline.info().head_step)
         update_metadata = dict(metadata) if metadata else {}
         update_metadata.setdefault("method", "credence_revision")
         update_metadata.setdefault("likelihood_ratio", ratio)
@@ -1351,9 +2052,11 @@ def revise_edge_credence(
 
 
 __all__ = [
+    "DualEpistemicSpace",
     "GoalInferenceClient",
     "GoalInferenceResult",
     "JointAssignmentSpace",
+    "RoundEvidenceAccumulator",
     "SubsetCountConstraint",
     "infer_actor_goals",
     "revise_edge_credence",
