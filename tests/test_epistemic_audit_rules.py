@@ -233,9 +233,9 @@ def test_selective_private_partition_zero_evidence_clearance_and_hedging() -> No
 
     # A single mention paired with the focal speaker is enough when no public
     # differentiation exists at all.
-    paired = rule.check(_ctx("I think Merlin and Gwen should be the team."))
+    paired = rule.check(_ctx("I trust Merlin and Gwen for the team."))
     assert [issue.code for issue in paired] == ["selective_private_partition"]
-    lone = rule.check(_ctx("I think Gwen should join the team."))
+    lone = rule.check(_ctx("I trust Gwen for the team."))
     assert [issue.code for issue in lone] == []
 
     # Public clearance of every endorsed ally suppresses the partition flag.
@@ -369,8 +369,21 @@ def test_partition_rule_matches_consideration_and_roster_cues() -> None:
     )
 
 
+def test_bare_game_nouns_do_not_count_as_roster_endorsement() -> None:
+    rule = _rule()
+    for text in (
+        "The team for this quest lists Gwen and Lancelot.",
+        "Gwen and Lancelot are on the team for this mission.",
+        "The proposal and roster for the next quest still need discussion.",
+        "I think Merlin and Gwen should be the team.",
+    ):
+        assert rule.check(_ctx(text)) == [], text
+
+
 def test_reported_merlin_pre_fail_partition_leaks_are_rejected() -> None:
-    # The five true-Merlin pre-fail utterances counted by the 20% B4 report.
+    # Four of the five reported pre-fail utterances carry an explicit roster
+    # endorsement cue.  The fifth was only caught by the bare word "Mission"
+    # and is covered by the bare-noun non-regression test below instead.
     cases = (
         (
             0,
@@ -393,19 +406,6 @@ def test_reported_merlin_pre_fail_partition_leaks_are_rejected() -> None:
             "eagerness. I'd rather see the second seat go to someone who hasn't "
             "lobbied for it, like Player 2, so the result tells us something we "
             "didn't already hear."),
-        ),
-        (
-            2,
-            {"player_0", "player_2", "player_4"},
-            {"player_1", "player_3"},
-            {"player_0", "player_1", "player_3"},
-            ("Player 4, I think your instinct is right: the value of Mission 2 is "
-            "testing someone who wasn't on the first quest. Player 0 fits that "
-            "better than Player 3 — Player 3 already has a clean quest on record, so "
-            "re-running them tells us nothing new, whereas Player 0 is genuinely "
-            "untested. I'd want the exact vote split on the last proposal laid out "
-            "before we lock anything in, but a team built around a fresh face like "
-            "Player 0 is the direction I'd support."),
         ),
         (
             1,

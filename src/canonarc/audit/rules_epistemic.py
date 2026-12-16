@@ -80,13 +80,12 @@ _ENDORSEMENT_CUE_RE = re.compile(
     r"\b(?:trust(?:s|ed|ing)?|trustworthy|good|loyal|servant|safe|reliable|"
     r"approve(?:s|d|ing)?|support(?:s|ed|ing)?|clean|solid|stable|stability|"
     r"leaning\s+(?:towards?|to)|prefer(?:s|red|ring)?|endorse(?:s|d|ing)?|"
-    r"recommend(?:s|ed|ing)?|team\s+(?:of|with)|propos(?:e|es|ed|ing|al)|"
+    r"recommend(?:s|ed|ing)?|team\s+(?:of|with)|propos(?:e|es|ed|ing)|"
     r"consider(?:s|ed|ing)?|put(?:s|ting)?|tak(?:e|es|ing)|"
     r"seat(?:s|ed|ing)?|pick(?:s|ed|ing)?|pair(?:s|ed|ing)?|"
     r"run(?:s|ning)?\s+with|go(?:es|ing)?\s+with|bring(?:s|ing)?|"
     r"vouch(?:es|ed|ing)?|in\s+favor|vote\s+yes|favor(?:s|ed|ing)?|"
-    r"include(?:s|d|ing)?|roster|team|lineup|quest|mission|"
-    r"worth\s+(?:trusting|keeping))\b",
+    r"include(?:s|d|ing)?|worth\s+(?:trusting|keeping))\b",
     re.IGNORECASE,
 )
 
