@@ -50,17 +50,21 @@ def _normalize_dedup_text(text: str) -> str:
 class SocialDeductionAdapter(BasePromptAdapter):
     """Structured prompt adapter for hidden-role, courtroom, and negotiation games.
 
-    The rendered prompt has five stable blocks:
+    The rendered prompt is ordered for prefix-cache reuse:
 
-    1. Focal identity, private state, private episodes, and private stance edges.
-    2. Public facade stances and accumulated contradiction flags.
-    3. A complete chronological ledger of mechanical action episodes (never
-       truncated by ``max_discussion_episodes``).
-    4. A bounded chronological tail of recent public discussion.
-    5. Deduplicated voice anchors for the focal participant.
+    1. Focal identity, private state, and static private reveal episodes
+       (for example a Step-0 night reveal).
+    2. A complete chronological ledger of mechanical action episodes (never
+       truncated by ``max_discussion_episodes`` and append-only).
+    3. Volatile per-step blocks: private stance edges, public facade stances
+       and contradiction flags, recent public discussion, voice anchors,
+       optional tentative plan / board invariants, and finally the current-step
+       marker.
 
-    It composes cleanly with :class:`SituatedPromptAdapter`, which appends its
-    situated subtext / response directives after the five blocks.
+    The current step number is deliberately *not* at the top: it changes every
+    turn and would invalidate the cached prefix.  It composes cleanly with
+    :class:`SituatedPromptAdapter`, which appends its situated subtext /
+    response directives after the blocks.
     """
 
     def __init__(
@@ -254,18 +258,14 @@ class SocialDeductionAdapter(BasePromptAdapter):
             all_edges.extend(ctx.background_edges)
         private_episode_ids = self._private_episode_ids(ctx, focal_id)
 
-        lines: list[str] = [f"### Social Deduction Context (Step {ctx.step})"]
-        lines.extend(
-            _format_nested_pov_banner(
-                ctx,
-                direct_ck_ids=direct_ck_ids,
-                item_plural="turns",
-                witness_verb="heard",
-            )
-        )
+        # Prefix-cache contract: only the stable focal identity and the
+        # append-only mechanical ledger are above the volatile per-step blocks.
+        # The current-step header belongs at the bottom; putting it first (as
+        # this adapter once did) invalidated the cached prefix on every turn.
+        lines: list[str] = []
 
-        # 1. Focal identity & private knowledge
-        lines.append("\n#### Focal Identity & Private Knowledge:")
+        # 1. Focal identity (static for the episode)
+        lines.append("#### Focal Identity & Private Knowledge:")
         focal_entity = next(
             (
                 entity
@@ -305,25 +305,65 @@ class SocialDeductionAdapter(BasePromptAdapter):
             for episode in ctx.episodes
             if str(episode.episode_id or "") in private_episode_ids
         ]
-        if private_episodes:
-            lines.append("- Private episodes [PRIVATE — never reveal directly]:")
-            for episode in sorted(
-                private_episodes, key=lambda ep: (ep.step, ep.seq, ep.episode_id)
-            ):
-                lines.append(
-                    f"  - [Step {episode.step} | {episode.predicate}] "
-                    f"{episode.summary}"
-                )
-        else:
-            lines.append("- Private episodes: (none)")
-
         private_stance_edges = [
             edge
             for edge in all_edges
             if edge.relation_type == "stance" and edge.source_id == focal_id
         ]
+
+        # 2. Public action, vote & outcome ledger (append-only, never truncated)
+        action_episodes = [
+            episode
+            for episode in ctx.episodes
+            if str(episode.predicate or "").lower() in self.action_predicates
+            and str(episode.episode_id or "") not in private_episode_ids
+        ]
+        action_episodes.sort(
+            key=lambda ep: (ep.step, ep.seq, ep.episode_id)
+        )
+        lines.append("\n#### Public Action, Vote & Outcome Ledger:")
+        if action_episodes:
+            lines.extend(
+                self._episode_line(ctx, episode, view=view)
+                for episode in action_episodes
+            )
+        else:
+            lines.append("(none)")
+
+        # 2b. Static private reveal episodes (e.g. the Step-0 night phase).
+        # They stay above the step marker so they remain in the cached prefix.
+        if private_episodes:
+            lines.append("\n#### Private Episodes:")
+            lines.append("- Private episodes [PRIVATE — never reveal directly]:")
+            for episode in sorted(
+                private_episodes,
+                key=lambda ep: (ep.step, ep.seq, ep.episode_id),
+            ):
+                lines.append(
+                    f"  - [Step {episode.step} | {episode.predicate}] "
+                    f"{episode.summary}"
+                )
+
+        # 3. Volatile per-step context starts below the cacheable prefix.
+        banner = _format_nested_pov_banner(
+            ctx,
+            direct_ck_ids=direct_ck_ids,
+            item_plural="turns",
+            witness_verb="heard",
+        )
+        if banner:
+            lines.append("")
+            lines.extend(banner)
+
+        # The current-step marker opens the volatile tail; it is never above
+        # the static identity or the append-only ledger.
+        lines.append(f"\n### Social Deduction Context (Step {ctx.step})")
+
         if private_stance_edges:
-            lines.append("- Private stance edges [PRIVATE — never reveal directly]:")
+            lines.append("\n#### Private Stance Edges:")
+            lines.append(
+                "- Private stance edges [PRIVATE — never reveal directly]:"
+            )
             for edge in private_stance_edges:
                 detail = self._format_edge_state(
                     edge, ("suspicion", "confidence", "known_side", "evidence")
@@ -334,7 +374,7 @@ class SocialDeductionAdapter(BasePromptAdapter):
                     f"{self._label(ctx, edge.target_id)}{suffix}"
                 )
 
-        # 2. Public stances & credibility
+        # 4. Public stances & credibility
         lines.append("\n#### Public Stances & Credibility:")
         public_facades = [
             edge
@@ -375,39 +415,7 @@ class SocialDeductionAdapter(BasePromptAdapter):
         else:
             lines.append("- Contradiction flags: (none)")
 
-        # 3. Public action, vote & outcome ledger (never truncated)
-        action_episodes = [
-            episode
-            for episode in ctx.episodes
-            if str(episode.predicate or "").lower() in self.action_predicates
-            and str(episode.episode_id or "") not in private_episode_ids
-        ]
-        action_episodes.sort(
-            key=lambda ep: (ep.step, ep.seq, ep.episode_id)
-        )
-        lines.append("\n#### Public Action, Vote & Outcome Ledger:")
-        if action_episodes:
-            lines.extend(
-                self._episode_line(ctx, episode, view=view)
-                for episode in action_episodes
-            )
-        else:
-            lines.append("(none)")
-
-        if self.include_tentative_turn_plan:
-            plan_text = self._tentative_turn_plan_text(ctx, focal_id)
-            lines.append("\n#### Pre-Computed Tentative Turn Plan:")
-            lines.append(plan_text if plan_text else "(none)")
-
-        if self.include_board_invariants:
-            invariants = self._board_invariants_list(ctx, focal_id)
-            lines.append("\n#### Active Board Invariants:")
-            if invariants:
-                lines.extend(f"- {item}" for item in invariants)
-            else:
-                lines.append("(none)")
-
-        # 4. Recent public discussion (bounded tail)
+        # 5. Recent public discussion (bounded tail)
         discussion_episodes = [
             episode
             for episode in ctx.episodes
@@ -430,7 +438,7 @@ class SocialDeductionAdapter(BasePromptAdapter):
         else:
             lines.append("(none)")
 
-        # 5. Voice anchors
+        # 6. Voice anchors
         voice_exemplars = list(ctx.voice_exemplars)
         if (
             voice_exemplars
@@ -459,6 +467,20 @@ class SocialDeductionAdapter(BasePromptAdapter):
                 )
         else:
             lines.append("(none)")
+
+        # 7. Per-turn plan / board material, then the current-step marker.
+        if self.include_tentative_turn_plan:
+            plan_text = self._tentative_turn_plan_text(ctx, focal_id)
+            lines.append("\n#### Pre-Computed Tentative Turn Plan:")
+            lines.append(plan_text if plan_text else "(none)")
+
+        if self.include_board_invariants:
+            invariants = self._board_invariants_list(ctx, focal_id)
+            lines.append("\n#### Active Board Invariants:")
+            if invariants:
+                lines.extend(f"- {item}" for item in invariants)
+            else:
+                lines.append("(none)")
 
         return "\n".join(lines)
 

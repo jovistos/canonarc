@@ -137,13 +137,30 @@ def test_social_deduction_adapter_five_blocks_and_closed_pov_separation() -> Non
 
     headings = [
         "#### Focal Identity & Private Knowledge:",
-        "#### Public Stances & Credibility:",
         "#### Public Action, Vote & Outcome Ledger:",
+        "#### Private Episodes:",
+        "#### Private Stance Edges:",
+        "#### Public Stances & Credibility:",
         "#### Recent Public Discussion:",
         "#### Voice Anchors:",
     ]
     assert [rendered.index(heading) for heading in headings] == sorted(
         rendered.index(heading) for heading in headings
+    )
+    # Prefix-cache layout: the stable identity and append-only ledger come
+    # first, and the volatile current-step marker is below them.
+    assert rendered.startswith("#### Focal Identity & Private Knowledge:")
+    assert not rendered.startswith("### Social Deduction Context")
+    step_header = f"### Social Deduction Context (Step {ctx.step})"
+    assert rendered.index(step_header) > rendered.index(
+        "#### Public Action, Vote & Outcome Ledger:"
+    )
+    # Static private reveal episodes stay in the cacheable prefix.
+    assert rendered.index(step_header) > rendered.index(
+        "#### Private Episodes:"
+    )
+    assert rendered.index(step_header) < rendered.index(
+        "#### Recent Public Discussion:"
     )
 
     private_block = rendered.split("#### Public Stances & Credibility:")[0]
@@ -204,3 +221,4 @@ def test_social_deduction_config_is_exported() -> None:
     config = social_deduction_config()
     assert config.graph.has_tier(1)
     assert config.graph.has_tier(6)
+
