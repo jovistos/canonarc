@@ -7,21 +7,21 @@
     {
       "model_id": "gemini-4-hydrogen",
       "skipped_cached_run": true,
-      "run_cache_key": "6f529a6ccf18ef29c8a802602268c3b501433df382adf8443931e909487afb9e",
-      "strict_pass_rate": 1.0,
+      "run_cache_key": "0acb198c52698403879a09bc8ded7226e610d5bdcdaed454f4e3b5242dd5f9f6",
+      "strict_pass_rate": 0.94,
       "step_delta_pass_rate": 1.0,
-      "cumulative_state_pass_rate": 1.0,
-      "overall_quality_score": 0.9925,
+      "cumulative_state_pass_rate": 0.9286,
+      "overall_quality_score": 0.9803,
       "trial_stats": {},
       "metrics": {
         "model_id": "gemini-4-hydrogen",
         "guidance_mode": "none",
-        "overall_quality_score": 0.9925,
+        "overall_quality_score": 0.9803,
         "category_scores": {
           "epistemic_score": 1.0,
-          "spatial_state_score": 1.0,
+          "spatial_state_score": 0.9437,
           "pov_retrieval_score": 1.0,
-          "edge_flashback_score": 0.95,
+          "edge_flashback_score": 0.9625,
           "schema_hygiene_score": 1.0
         },
         "epistemic_and_witness_metrics": {
@@ -44,9 +44,9 @@
           "room_occupancy_jaccard": 1.0,
           "room_occupancy_exact_rate": 1.0,
           "character_location_accuracy": 1.0,
-          "mood_exact_accuracy": 1.0,
-          "mood_soft_accuracy": 1.0,
-          "mood_delta_f1": 1.0,
+          "mood_exact_accuracy": 0.875,
+          "mood_soft_accuracy": 0.875,
+          "mood_delta_f1": 0.8333,
           "flashback_guard_passed": true
         },
         "edge_and_causal_metrics": {
@@ -61,8 +61,8 @@
           "first_pass_valid_rate": 1.0,
           "total_retries": 0,
           "total_validation_errors": 0,
-          "raw_id_total": 62,
-          "canonical_id_count": 62,
+          "raw_id_total": 63,
+          "canonical_id_count": 63,
           "canonical_id_rate": 1.0,
           "normalized_surface_id_count": 0,
           "normalized_surface_id_rate": 0.0,
@@ -72,7 +72,7 @@
         },
         "downstream_pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 0.9703,
+          "pov_edge_jaccard": 0.9728,
           "pov_episode_recall": 1.0,
           "pov_secret_leak_count": 0
         },
@@ -100,8 +100,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 2,
+              "total": 2
             },
             "witness": {
               "tp": 4,
@@ -159,8 +159,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 3,
@@ -177,8 +177,8 @@
             },
             "flashback_flag_correct": true,
             "id_hygiene": {
-              "raw_id_total": 12,
-              "canonical_id_count": 12,
+              "raw_id_total": 13,
+              "canonical_id_count": 13,
               "normalized_surface_id_count": 0,
               "hallucinated_id_count": 0,
               "hallucinated_ids": []
@@ -200,8 +200,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
+            "mood_exact_rate": 0.75,
+            "mood_soft_rate": 0.75,
             "location_delta": {
               "tp": 2,
               "fp": 0,
@@ -209,7 +209,7 @@
             },
             "mood_delta": {
               "tp": 0,
-              "fp": 0,
+              "fp": 1,
               "fn": 0
             },
             "edge_delta": {
@@ -218,8 +218,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 3,
@@ -249,8 +249,8 @@
               "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 3,
+              "soft_matches": 3,
               "total_characters": 4
             }
           },
@@ -259,8 +259,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
+            "mood_exact_rate": 0.75,
+            "mood_soft_rate": 0.75,
             "location_delta": {
               "tp": 0,
               "fp": 0,
@@ -308,8 +308,8 @@
               "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 3,
+              "soft_matches": 3,
               "total_characters": 4
             }
           },
@@ -318,8 +318,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
+            "mood_exact_rate": 0.75,
+            "mood_soft_rate": 0.75,
             "location_delta": {
               "tp": 2,
               "fp": 0,
@@ -327,7 +327,7 @@
             },
             "mood_delta": {
               "tp": 2,
-              "fp": 0,
+              "fp": 1,
               "fn": 0
             },
             "edge_delta": {
@@ -336,8 +336,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 2,
@@ -367,8 +367,8 @@
               "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 3,
+              "soft_matches": 3,
               "total_characters": 4
             }
           },
@@ -395,8 +395,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 0,
@@ -421,7 +421,7 @@
             },
             "pov_retrieval": {
               "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.822,
+              "pov_edge_jaccard": 0.8365,
               "pov_episode_recall": 1.0,
               "pov_secret_leaks": 0
             },
@@ -434,9 +434,9 @@
         ]
       },
       "extraction_usage": {
-        "prompt_tokens": 36727,
-        "completion_tokens": 2397,
-        "total_tokens": 43527,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
         "cached_prompt_tokens": 0,
         "reasoning_tokens": 0,
         "api_calls": 6,
@@ -444,12 +444,12 @@
         "cache_misses": 0,
         "retry_count": 0,
         "validation_errors": 0,
-        "latency_ms": 143790.766,
+        "latency_ms": 122970.257,
         "cost_estimate": {
-          "input_cost_usd": 0.003673,
+          "input_cost_usd": 0.0,
           "cached_input_cost_usd": 0.0,
-          "output_cost_usd": 0.000959,
-          "total_cost_usd": 0.004632,
+          "output_cost_usd": 0.0,
+          "total_cost_usd": 0.0,
           "rates_per_1m_usd": {
             "input_uncached": 0.1,
             "input_cached": 0.025,
@@ -461,27 +461,27 @@
     {
       "model_id": "deepseek-flash",
       "skipped_cached_run": true,
-      "run_cache_key": "60a857a976619707cd7ad5c8508ba75b3c31058877ad755f32cb7b82164f0602",
-      "strict_pass_rate": 0.84,
+      "run_cache_key": "49cb94a8ad3c7851ba3d26b26c21740d35d1095712f75c8c7670b74455c8b771",
+      "strict_pass_rate": 0.74,
       "step_delta_pass_rate": 0.75,
-      "cumulative_state_pass_rate": 0.8571,
-      "overall_quality_score": 0.8777,
+      "cumulative_state_pass_rate": 0.7381,
+      "overall_quality_score": 0.8021,
       "trial_stats": {},
       "metrics": {
         "model_id": "deepseek-flash",
         "guidance_mode": "none",
-        "overall_quality_score": 0.8777,
+        "overall_quality_score": 0.8021,
         "category_scores": {
-          "epistemic_score": 0.85,
-          "spatial_state_score": 0.8946,
+          "epistemic_score": 0.744,
+          "spatial_state_score": 0.8211,
           "pov_retrieval_score": 0.9075,
-          "edge_flashback_score": 0.7833,
-          "schema_hygiene_score": 1.0
+          "edge_flashback_score": 0.725,
+          "schema_hygiene_score": 0.8333
         },
         "epistemic_and_witness_metrics": {
           "witness_precision": 1.0,
-          "witness_recall": 1.0,
-          "witness_f1": 1.0,
+          "witness_recall": 0.7857,
+          "witness_f1": 0.88,
           "epistemic_leak_count": 0,
           "epistemic_leak_rate": 0.0,
           "silent_witness_recall": 1.0,
@@ -498,25 +498,25 @@
           "room_occupancy_jaccard": 1.0,
           "room_occupancy_exact_rate": 1.0,
           "character_location_accuracy": 1.0,
-          "mood_exact_accuracy": 0.75,
-          "mood_soft_accuracy": 0.75,
-          "mood_delta_f1": 0.7143,
+          "mood_exact_accuracy": 0.5,
+          "mood_soft_accuracy": 0.5417,
+          "mood_delta_f1": 0.5714,
           "flashback_guard_passed": true
         },
         "edge_and_causal_metrics": {
-          "edge_delta_precision": 0.5,
-          "edge_delta_recall": 1.0,
-          "edge_delta_f1": 0.6667,
-          "edge_register_accuracy": 1.0,
-          "voice_register_accuracy": 1.0,
-          "causal_link_accuracy": 0.75
+          "edge_delta_precision": 0.75,
+          "edge_delta_recall": 0.75,
+          "edge_delta_f1": 0.75,
+          "edge_register_accuracy": 0.6667,
+          "voice_register_accuracy": 0.8333,
+          "causal_link_accuracy": 0.0
         },
         "schema_and_id_hygiene": {
-          "first_pass_valid_rate": 1.0,
-          "total_retries": 0,
-          "total_validation_errors": 0,
-          "raw_id_total": 83,
-          "canonical_id_count": 83,
+          "first_pass_valid_rate": 0.6667,
+          "total_retries": 4,
+          "total_validation_errors": 4,
+          "raw_id_total": 70,
+          "canonical_id_count": 70,
           "canonical_id_rate": 1.0,
           "normalized_surface_id_count": 0,
           "normalized_surface_id_rate": 0.0,
@@ -526,7 +526,7 @@
         },
         "downstream_pov_retrieval": {
           "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 0.7452,
+          "pov_edge_jaccard": 0.7909,
           "pov_episode_recall": 0.9583,
           "pov_secret_leak_count": 1
         },
@@ -536,8 +536,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.75,
-            "mood_soft_rate": 0.75,
+            "mood_exact_rate": 1.0,
+            "mood_soft_rate": 1.0,
             "location_delta": {
               "tp": 0,
               "fp": 0,
@@ -545,7 +545,7 @@
             },
             "mood_delta": {
               "tp": 0,
-              "fp": 1,
+              "fp": 0,
               "fn": 0
             },
             "edge_delta": {
@@ -554,8 +554,8 @@
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 2,
+              "total": 2
             },
             "witness": {
               "tp": 4,
@@ -572,462 +572,8 @@
             },
             "flashback_flag_correct": true,
             "id_hygiene": {
-              "raw_id_total": 10,
-              "canonical_id_count": 10,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 3,
-              "soft_matches": 3,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 2,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 3,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 1,
-              "silent_witness_expected": 1
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 13,
-              "canonical_id_count": 13,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 3,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.5,
-            "mood_soft_rate": 0.5,
-            "location_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 2,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 2,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 3,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 2,
-              "silent_witness_expected": 2
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 19,
-              "canonical_id_count": 19,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.45,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 2,
-              "soft_matches": 2,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 4,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.5,
-            "mood_soft_rate": 0.5,
-            "location_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 1,
-              "silent_witness_expected": 1
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 5,
-              "canonical_id_count": 5,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.7232,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 2,
-              "soft_matches": 2,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 5,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.75,
-            "mood_soft_rate": 0.75,
-            "location_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 2,
-              "fp": 1,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 2,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 0,
-              "silent_witness_expected": 0
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 1,
-              "fn": 1
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 19,
-              "canonical_id_count": 19,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.7068,
-              "pov_episode_recall": 0.875,
-              "pov_secret_leaks": 1
-            },
-            "mood_counts": {
-              "exact_matches": 3,
-              "soft_matches": 3,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 6,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 0,
-              "silent_witness_expected": 0
-            },
-            "inform": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 1
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 17,
-              "canonical_id_count": 17,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.5913,
-              "pov_episode_recall": 0.875,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          }
-        ]
-      },
-      "extraction_usage": {
-        "prompt_tokens": 34125,
-        "completion_tokens": 8568,
-        "total_tokens": 42693,
-        "cached_prompt_tokens": 5760,
-        "reasoning_tokens": 5599,
-        "api_calls": 6,
-        "cache_hits": 6,
-        "cache_misses": 0,
-        "retry_count": 0,
-        "validation_errors": 0,
-        "latency_ms": 51789.738,
-        "cost_estimate": {
-          "input_cost_usd": 0.003971,
-          "cached_input_cost_usd": 8.1e-05,
-          "output_cost_usd": 0.002399,
-          "total_cost_usd": 0.006451,
-          "rates_per_1m_usd": {
-            "input_uncached": 0.14,
-            "input_cached": 0.014,
-            "output": 0.28
-          }
-        }
-      }
-    },
-    {
-      "model_id": "qwen/qwen3.8-27b",
-      "skipped_cached_run": true,
-      "run_cache_key": "8b083071575dfe82cf808ef1dae95a26bed9f14478289d557a25c97706027fe0",
-      "strict_pass_rate": 0.84,
-      "step_delta_pass_rate": 0.75,
-      "cumulative_state_pass_rate": 0.8571,
-      "overall_quality_score": 0.7711,
-      "trial_stats": {},
-      "metrics": {
-        "model_id": "qwen/qwen3.8-27b",
-        "guidance_mode": "none",
-        "overall_quality_score": 0.7711,
-        "category_scores": {
-          "epistemic_score": 0.7267,
-          "spatial_state_score": 0.8926,
-          "pov_retrieval_score": 0.5813,
-          "edge_flashback_score": 0.7583,
-          "schema_hygiene_score": 1.0
-        },
-        "epistemic_and_witness_metrics": {
-          "witness_precision": 0.875,
-          "witness_recall": 1.0,
-          "witness_f1": 0.9333,
-          "epistemic_leak_count": 2,
-          "epistemic_leak_rate": 0.3333,
-          "silent_witness_recall": 1.0,
-          "inform_delta_precision": 0.3333,
-          "inform_delta_recall": 0.3333,
-          "inform_delta_f1": 0.3333,
-          "deception_summary_accuracy": 0.0,
-          "disguise_accuracy": 1.0
-        },
-        "spatial_and_state_metrics": {
-          "location_delta_precision": 1.0,
-          "location_delta_recall": 0.8333,
-          "location_delta_f1": 0.9091,
-          "room_occupancy_jaccard": 0.8565,
-          "room_occupancy_exact_rate": 0.6667,
-          "character_location_accuracy": 0.8565,
-          "mood_exact_accuracy": 0.9167,
-          "mood_soft_accuracy": 0.9167,
-          "mood_delta_f1": 0.9091,
-          "flashback_guard_passed": true
-        },
-        "edge_and_causal_metrics": {
-          "edge_delta_precision": 0.6,
-          "edge_delta_recall": 0.75,
-          "edge_delta_f1": 0.6667,
-          "edge_register_accuracy": 0.6667,
-          "voice_register_accuracy": 0.6667,
-          "causal_link_accuracy": 0.625
-        },
-        "schema_and_id_hygiene": {
-          "first_pass_valid_rate": 1.0,
-          "total_retries": 0,
-          "total_validation_errors": 0,
-          "raw_id_total": 80,
-          "canonical_id_count": 80,
-          "canonical_id_rate": 1.0,
-          "normalized_surface_id_count": 0,
-          "normalized_surface_id_rate": 0.0,
-          "hallucinated_id_count": 0,
-          "hallucinated_id_rate": 0.0,
-          "hallucinated_ids": []
-        },
-        "downstream_pov_retrieval": {
-          "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 0.9374,
-          "pov_episode_recall": 0.9375,
-          "pov_secret_leak_count": 5
-        },
-        "steps": [
-          {
-            "step": 1,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 4,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 2,
-              "silent_witness_expected": 2
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 10,
-              "canonical_id_count": 10,
+              "raw_id_total": 8,
+              "canonical_id_count": 8,
               "normalized_surface_id_count": 0,
               "hallucinated_id_count": 0,
               "hallucinated_ids": []
@@ -1049,486 +595,32 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 3,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 1,
-              "silent_witness_expected": 1
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 12,
-              "canonical_id_count": 12,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 3,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
             "mood_exact_rate": 0.75,
             "mood_soft_rate": 0.75,
             "location_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 1,
-              "fn": 0
-            },
-            "edge_delta": {
               "tp": 1,
               "fp": 0,
               "fn": 0
             },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 3,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 2,
-              "silent_witness_expected": 2
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 14,
-              "canonical_id_count": 14,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 3,
-              "soft_matches": 3,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 4,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.75,
-            "mood_soft_rate": 0.75,
-            "location_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 1,
-              "silent_witness_expected": 1
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 6,
-              "canonical_id_count": 6,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 3,
-              "soft_matches": 3,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 5,
-            "room_occupancy_jaccard": 0.5556,
-            "room_occupancy_exact": false,
-            "character_location_accuracy": 0.5,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 1
-            },
             "mood_delta": {
               "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 0,
               "fp": 1,
               "fn": 1
             },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 2,
-              "fp": 2,
-              "fn": 0,
-              "epistemic_leak_count": 2,
-              "silent_witness_matched": 0,
-              "silent_witness_expected": 0
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 2,
-              "fn": 1
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 17,
-              "canonical_id_count": 17,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.8917,
-              "pov_episode_recall": 0.875,
-              "pov_secret_leaks": 3
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 6,
-            "room_occupancy_jaccard": 0.5833,
-            "room_occupancy_exact": false,
-            "character_location_accuracy": 0.5,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 1,
-              "fp": 1,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 0,
-              "silent_witness_expected": 0
-            },
-            "inform": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 1
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 21,
-              "canonical_id_count": 21,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.733,
-              "pov_episode_recall": 0.75,
-              "pov_secret_leaks": 2
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          }
-        ]
-      },
-      "extraction_usage": {
-        "prompt_tokens": 35765,
-        "completion_tokens": 3273,
-        "total_tokens": 39038,
-        "cached_prompt_tokens": 0,
-        "reasoning_tokens": 0,
-        "api_calls": 6,
-        "cache_hits": 6,
-        "cache_misses": 0,
-        "retry_count": 0,
-        "validation_errors": 0,
-        "latency_ms": 78000.707,
-        "cost_estimate": {
-          "input_cost_usd": 0.0,
-          "cached_input_cost_usd": 0.0,
-          "output_cost_usd": 0.0,
-          "total_cost_usd": 0.0,
-          "rates_per_1m_usd": {
-            "input_uncached": 0.0,
-            "input_cached": 0.0,
-            "output": 0.0
-          }
-        }
-      }
-    },
-    {
-      "model_id": "qwen/qwen3.5-9b",
-      "skipped_cached_run": true,
-      "run_cache_key": "78394ecc0d71bd4f3709527495c782b01a9cbc1a5e5befe2f979288a201edf2e",
-      "strict_pass_rate": 0.82,
-      "step_delta_pass_rate": 0.625,
-      "cumulative_state_pass_rate": 0.8571,
-      "overall_quality_score": 0.7154,
-      "trial_stats": {},
-      "metrics": {
-        "model_id": "qwen/qwen3.5-9b",
-        "guidance_mode": "none",
-        "overall_quality_score": 0.7154,
-        "category_scores": {
-          "epistemic_score": 0.6958,
-          "spatial_state_score": 0.7718,
-          "pov_retrieval_score": 0.76,
-          "edge_flashback_score": 0.4111,
-          "schema_hygiene_score": 1.0
-        },
-        "epistemic_and_witness_metrics": {
-          "witness_precision": 0.9,
-          "witness_recall": 0.6429,
-          "witness_f1": 0.75,
-          "epistemic_leak_count": 1,
-          "epistemic_leak_rate": 0.1667,
-          "silent_witness_recall": 0.8333,
-          "inform_delta_precision": 1.0,
-          "inform_delta_recall": 0.3333,
-          "inform_delta_f1": 0.5,
-          "deception_summary_accuracy": 0.0,
-          "disguise_accuracy": 0.6667
-        },
-        "spatial_and_state_metrics": {
-          "location_delta_precision": 0.5556,
-          "location_delta_recall": 0.8333,
-          "location_delta_f1": 0.6667,
-          "room_occupancy_jaccard": 0.8889,
-          "room_occupancy_exact_rate": 0.8333,
-          "character_location_accuracy": 0.8889,
-          "mood_exact_accuracy": 0.8333,
-          "mood_soft_accuracy": 0.8333,
-          "mood_delta_f1": 0.5714,
-          "flashback_guard_passed": true
-        },
-        "edge_and_causal_metrics": {
-          "edge_delta_precision": 0.2,
-          "edge_delta_recall": 0.25,
-          "edge_delta_f1": 0.2222,
-          "edge_register_accuracy": 0.3333,
-          "voice_register_accuracy": 0.3333,
-          "causal_link_accuracy": 0.0
-        },
-        "schema_and_id_hygiene": {
-          "first_pass_valid_rate": 1.0,
-          "total_retries": 0,
-          "total_validation_errors": 0,
-          "raw_id_total": 73,
-          "canonical_id_count": 73,
-          "canonical_id_rate": 1.0,
-          "normalized_surface_id_count": 0,
-          "normalized_surface_id_rate": 0.0,
-          "hallucinated_id_count": 0,
-          "hallucinated_id_rate": 0.0,
-          "hallucinated_ids": []
-        },
-        "downstream_pov_retrieval": {
-          "pov_entity_jaccard": 1.0,
-          "pov_edge_jaccard": 0.9494,
-          "pov_episode_recall": 1.0,
-          "pov_secret_leak_count": 3
-        },
-        "steps": [
-          {
-            "step": 1,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "edge_delta": {
-              "tp": 0,
-              "fp": 1,
-              "fn": 0
-            },
-            "voice_register": {
-              "matches": 0,
-              "total": 0
-            },
-            "witness": {
-              "tp": 4,
-              "fp": 0,
-              "fn": 0,
-              "epistemic_leak_count": 0,
-              "silent_witness_matched": 2,
-              "silent_witness_expected": 2
-            },
-            "inform": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 0
-            },
-            "flashback_flag_correct": true,
-            "id_hygiene": {
-              "raw_id_total": 14,
-              "canonical_id_count": 14,
-              "normalized_surface_id_count": 0,
-              "hallucinated_id_count": 0,
-              "hallucinated_ids": []
-            },
-            "pov_retrieval": {
-              "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
-            },
-            "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
-              "total_characters": 4
-            }
-          },
-          {
-            "step": 2,
-            "room_occupancy_jaccard": 1.0,
-            "room_occupancy_exact": true,
-            "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
-            "location_delta": {
-              "tp": 1,
-              "fp": 0,
-              "fn": 0
-            },
-            "mood_delta": {
-              "tp": 2,
-              "fp": 0,
-              "fn": 0
-            },
             "edge_delta": {
               "tp": 1,
               "fp": 0,
               "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 1,
-              "fp": 1,
+              "fp": 0,
               "fn": 2,
-              "epistemic_leak_count": 1,
+              "epistemic_leak_count": 0,
               "silent_witness_matched": 1,
               "silent_witness_expected": 1
             },
@@ -1549,11 +641,11 @@
               "pov_entity_jaccard": 1.0,
               "pov_edge_jaccard": 1.0,
               "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 1
+              "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 3,
+              "soft_matches": 3,
               "total_characters": 4
             }
           },
@@ -1562,8 +654,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
+            "mood_exact_rate": 0.25,
+            "mood_soft_rate": 0.25,
             "location_delta": {
               "tp": 2,
               "fp": 0,
@@ -1571,24 +663,24 @@
             },
             "mood_delta": {
               "tp": 0,
-              "fp": 0,
+              "fp": 2,
               "fn": 0
             },
             "edge_delta": {
-              "tp": 0,
+              "tp": 1,
               "fp": 1,
-              "fn": 1
+              "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
-              "tp": 1,
+              "tp": 3,
               "fp": 0,
-              "fn": 2,
+              "fn": 0,
               "epistemic_leak_count": 0,
-              "silent_witness_matched": 1,
+              "silent_witness_matched": 2,
               "silent_witness_expected": 2
             },
             "inform": {
@@ -1598,21 +690,21 @@
             },
             "flashback_flag_correct": true,
             "id_hygiene": {
-              "raw_id_total": 10,
-              "canonical_id_count": 10,
+              "raw_id_total": 18,
+              "canonical_id_count": 18,
               "normalized_surface_id_count": 0,
               "hallucinated_id_count": 0,
               "hallucinated_ids": []
             },
             "pov_retrieval": {
               "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
+              "pov_edge_jaccard": 0.6333,
               "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 1
+              "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 1,
+              "soft_matches": 1,
               "total_characters": 4
             }
           },
@@ -1621,8 +713,8 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 1.0,
-            "mood_soft_rate": 1.0,
+            "mood_exact_rate": 0.25,
+            "mood_soft_rate": 0.25,
             "location_delta": {
               "tp": 0,
               "fp": 0,
@@ -1643,9 +735,9 @@
               "total": 0
             },
             "witness": {
-              "tp": 1,
+              "tp": 2,
               "fp": 0,
-              "fn": 1,
+              "fn": 0,
               "epistemic_leak_count": 0,
               "silent_witness_matched": 1,
               "silent_witness_expected": 1
@@ -1665,13 +757,13 @@
             },
             "pov_retrieval": {
               "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 1.0,
+              "pov_edge_jaccard": 0.7569,
               "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 1
+              "pov_secret_leaks": 0
             },
             "mood_counts": {
-              "exact_matches": 4,
-              "soft_matches": 4,
+              "exact_matches": 1,
+              "soft_matches": 1,
               "total_characters": 4
             }
           },
@@ -1680,85 +772,85 @@
             "room_occupancy_jaccard": 1.0,
             "room_occupancy_exact": true,
             "character_location_accuracy": 1.0,
-            "mood_exact_rate": 0.5,
-            "mood_soft_rate": 0.5,
+            "mood_exact_rate": 0.25,
+            "mood_soft_rate": 0.25,
             "location_delta": {
               "tp": 2,
               "fp": 0,
               "fn": 0
             },
             "mood_delta": {
-              "tp": 0,
+              "tp": 1,
               "fp": 0,
-              "fn": 2
+              "fn": 1
             },
             "edge_delta": {
               "tp": 0,
-              "fp": 1,
+              "fp": 0,
               "fn": 1
             },
             "voice_register": {
               "matches": 0,
-              "total": 0
+              "total": 1
             },
             "witness": {
-              "tp": 2,
+              "tp": 1,
               "fp": 0,
-              "fn": 0,
+              "fn": 1,
               "epistemic_leak_count": 0,
               "silent_witness_matched": 0,
               "silent_witness_expected": 0
             },
             "inform": {
               "tp": 0,
-              "fp": 0,
+              "fp": 1,
               "fn": 1
             },
             "flashback_flag_correct": true,
             "id_hygiene": {
-              "raw_id_total": 13,
-              "canonical_id_count": 13,
+              "raw_id_total": 10,
+              "canonical_id_count": 10,
               "normalized_surface_id_count": 0,
               "hallucinated_id_count": 0,
               "hallucinated_ids": []
             },
             "pov_retrieval": {
               "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.8917,
-              "pov_episode_recall": 1.0,
-              "pov_secret_leaks": 0
+              "pov_edge_jaccard": 0.733,
+              "pov_episode_recall": 0.875,
+              "pov_secret_leaks": 1
             },
             "mood_counts": {
-              "exact_matches": 2,
-              "soft_matches": 2,
+              "exact_matches": 1,
+              "soft_matches": 1,
               "total_characters": 4
             }
           },
           {
             "step": 6,
-            "room_occupancy_jaccard": 0.3333,
-            "room_occupancy_exact": false,
-            "character_location_accuracy": 0.25,
+            "room_occupancy_jaccard": 1.0,
+            "room_occupancy_exact": true,
+            "character_location_accuracy": 1.0,
             "mood_exact_rate": 0.5,
-            "mood_soft_rate": 0.5,
+            "mood_soft_rate": 0.75,
             "location_delta": {
-              "tp": 0,
-              "fp": 4,
-              "fn": 1
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
             },
             "mood_delta": {
-              "tp": 0,
-              "fp": 0,
-              "fn": 1
+              "tp": 1,
+              "fp": 1,
+              "fn": 0
             },
             "edge_delta": {
-              "tp": 0,
-              "fp": 1,
-              "fn": 1
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
             },
             "voice_register": {
-              "matches": 0,
-              "total": 0
+              "matches": 1,
+              "total": 1
             },
             "witness": {
               "tp": 0,
@@ -1775,47 +867,47 @@
             },
             "flashback_flag_correct": true,
             "id_hygiene": {
-              "raw_id_total": 20,
-              "canonical_id_count": 20,
+              "raw_id_total": 18,
+              "canonical_id_count": 18,
               "normalized_surface_id_count": 0,
               "hallucinated_id_count": 0,
               "hallucinated_ids": []
             },
             "pov_retrieval": {
               "pov_entity_jaccard": 1.0,
-              "pov_edge_jaccard": 0.8045,
-              "pov_episode_recall": 1.0,
+              "pov_edge_jaccard": 0.6223,
+              "pov_episode_recall": 0.875,
               "pov_secret_leaks": 0
             },
             "mood_counts": {
               "exact_matches": 2,
-              "soft_matches": 2,
+              "soft_matches": 3,
               "total_characters": 4
             }
           }
         ]
       },
       "extraction_usage": {
-        "prompt_tokens": 35384,
-        "completion_tokens": 2989,
-        "total_tokens": 38373,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
         "cached_prompt_tokens": 0,
         "reasoning_tokens": 0,
-        "api_calls": 6,
+        "api_calls": 10,
         "cache_hits": 6,
         "cache_misses": 0,
-        "retry_count": 0,
-        "validation_errors": 0,
-        "latency_ms": 48660.492,
+        "retry_count": 4,
+        "validation_errors": 4,
+        "latency_ms": 112241.241,
         "cost_estimate": {
           "input_cost_usd": 0.0,
           "cached_input_cost_usd": 0.0,
           "output_cost_usd": 0.0,
           "total_cost_usd": 0.0,
           "rates_per_1m_usd": {
-            "input_uncached": 0.0,
-            "input_cached": 0.0,
-            "output": 0.0
+            "input_uncached": 0.15,
+            "input_cached": 0.003,
+            "output": 0.6
           }
         }
       }
