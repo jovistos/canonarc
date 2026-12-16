@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from ..models import (
     DirectedEdgeRecord,
@@ -72,6 +73,10 @@ class SocialDeductionAdapter(BasePromptAdapter):
         include_background_edges: bool = False,
         order_episodes_by: EpisodeOrdering = "step",
         deduplicate_voice_against_episodes: bool = True,
+        include_tentative_turn_plan: bool = False,
+        include_board_invariants: bool = False,
+        tentative_turn_plan: str | None = None,
+        board_invariants: Sequence[str] | Mapping[str, Any] | str | None = None,
     ) -> None:
         self.focal_entity_id = focal_entity_id
         self.action_predicates: frozenset[str] = frozenset(
@@ -92,6 +97,10 @@ class SocialDeductionAdapter(BasePromptAdapter):
         self.deduplicate_voice_against_episodes: bool = bool(
             deduplicate_voice_against_episodes
         )
+        self.include_tentative_turn_plan: bool = bool(include_tentative_turn_plan)
+        self.include_board_invariants: bool = bool(include_board_invariants)
+        self._default_tentative_turn_plan = tentative_turn_plan
+        self._default_board_invariants = board_invariants
 
     # -- Shared lookup helpers -------------------------------------------
     def _resolve_focal(self, ctx: StepContext) -> str | None:
@@ -179,6 +188,61 @@ class SocialDeductionAdapter(BasePromptAdapter):
                     qualifier = "reported"
                 line += f" ({qualifier} at Step {provenance.formed_at_step})"
         return line
+
+    # -- Optional pre-computed plan / board invariants -------------------
+    def _focal_entity(self, ctx: StepContext, focal_id: str | None):
+        if focal_id is None:
+            return None
+        for entity in (*ctx.entities, *ctx.related_entities):
+            if entity.entity_id == focal_id:
+                return entity
+        return None
+
+    def _tentative_turn_plan_text(self, ctx: StepContext, focal_id: str | None) -> str | None:
+        value: Any = getattr(ctx, "tentative_turn_plan", None)
+        if value is None and self._default_tentative_turn_plan is not None:
+            value = self._default_tentative_turn_plan
+        if value is None:
+            focal = self._focal_entity(ctx, focal_id)
+            if focal is not None:
+                value = (focal.state or {}).get("tentative_turn_plan")
+                if value is None:
+                    value = (getattr(focal, "private_state", {}) or {}).get(
+                        "tentative_turn_plan"
+                    )
+        if value is None:
+            return None
+        if isinstance(value, (list, tuple)):
+            text = "\n".join(str(item) for item in value if str(item).strip())
+        elif isinstance(value, Mapping):
+            text = "\n".join(
+                f"- {key}: {item}" for key, item in value.items()
+            )
+        else:
+            text = str(value)
+        return text.strip() or None
+
+    def _board_invariants_list(self, ctx: StepContext, focal_id: str | None) -> list[str]:
+        raw: Any = getattr(ctx, "board_invariants", None)
+        if not raw and self._default_board_invariants is not None:
+            raw = self._default_board_invariants
+        if not raw:
+            focal = self._focal_entity(ctx, focal_id)
+            if focal is not None:
+                for key in ("board_invariants", "active_board_invariants"):
+                    candidate = (focal.state or {}).get(key)
+                    if candidate is None:
+                        candidate = (getattr(focal, "private_state", {}) or {}).get(key)
+                    if candidate:
+                        raw = candidate
+                        break
+        if not raw:
+            return []
+        if isinstance(raw, Mapping):
+            return [f"{key}: {value}" for key, value in raw.items()]
+        if isinstance(raw, str):
+            return [raw]
+        return [str(item) for item in raw if str(item).strip()]
 
     # -- Rendering -------------------------------------------------------
     def render(self, ctx: StepContext) -> str:
@@ -329,6 +393,19 @@ class SocialDeductionAdapter(BasePromptAdapter):
             )
         else:
             lines.append("(none)")
+
+        if self.include_tentative_turn_plan:
+            plan_text = self._tentative_turn_plan_text(ctx, focal_id)
+            lines.append("\n#### Pre-Computed Tentative Turn Plan:")
+            lines.append(plan_text if plan_text else "(none)")
+
+        if self.include_board_invariants:
+            invariants = self._board_invariants_list(ctx, focal_id)
+            lines.append("\n#### Active Board Invariants:")
+            if invariants:
+                lines.extend(f"- {item}" for item in invariants)
+            else:
+                lines.append("(none)")
 
         # 4. Recent public discussion (bounded tail)
         discussion_episodes = [

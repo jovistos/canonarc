@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -89,11 +90,32 @@ class StepContext(BaseModel):
         default_factory=dict,
         description="Optional entity_id -> canonical_name lookup for entities referenced in edges, episodes, or voice exemplars",
     )
+    tentative_turn_plan: str | None = Field(
+        default=None,
+        description="Optional pre-computed zero-LLM tentative plan rendered before speech",
+    )
+    board_invariants: list[str] = Field(
+        default_factory=list,
+        description="Optional explicit board invariants (slots, remaining quests, pass-rule reminders)",
+    )
 
     @property
     def is_pov(self) -> bool:
         """True when this context was projected through a POV filter."""
         return isinstance(self.view, POVView)
+
+    @field_validator("board_invariants", mode="before")
+    @classmethod
+    def _coerce_board_invariants(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        if isinstance(value, Mapping):
+            return [f"{key}: {val}" for key, val in value.items()]
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [str(item) for item in value]
+        return [str(value)]
 
     @field_validator("entities", "related_entities", mode="before")
     @classmethod
