@@ -32,9 +32,11 @@ from .conversational import (
     link_recap_or_overhearing,
 )
 from .inference import (
+    DualEpistemicSpace,
     GoalInferenceClient,
     GoalInferenceResult,
     JointAssignmentSpace,
+    RoundEvidenceAccumulator,
     SubsetCountConstraint,
     infer_actor_goals,
     revise_edge_credence,
@@ -50,6 +52,7 @@ __all__ = [
     "ContradictionKind",
     "ContradictionRecord",
     "ConversationalAnalysisService",
+    "DualEpistemicSpace",
     "GoalInferenceClient",
     "GoalInferenceResult",
     "InterveningEvidencePredicate",
@@ -58,6 +61,7 @@ __all__ = [
     "PresenceSegment",
     "PresenceSource",
     "RecapLinkerClient",
+    "RoundEvidenceAccumulator",
     "SegmentCohort",
     "StatedCommitment",
     "SubsetCountConstraint",
