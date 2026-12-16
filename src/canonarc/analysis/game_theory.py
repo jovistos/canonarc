@@ -938,7 +938,7 @@ class QuantalBestResponseEngine:
         else:
             base = component_base
         explicit_delta = exposure_delta is not None
-        delta = float(primitive.exposure_delta) if not explicit_delta else float(exposure_delta)
+        delta = float(primitive.exposure_delta) if exposure_delta is None else float(exposure_delta)
         rent = 0.0
         breach_penalty = 0.0
         breach = False
@@ -1203,13 +1203,13 @@ class QuantalBestResponseEngine:
         distribution = self.policy(decision_kind, public_state, actor_id, **kwargs)
         ranked = distribution.ranked()
         # Keep a deterministic order when values tie.
-        ranked = tuple(
+        ordered = tuple(
             sorted(
                 enumerate(ranked),
                 key=lambda item: (-float(item[1].total_value), item[0]),
             )
         )
-        ranked = tuple(item[1] for item in ranked)
+        ranked = tuple(item[1] for item in ordered)
         if self.max_ranked is not None:
             ranked = ranked[: max(1, int(self.max_ranked))]
         best = ranked[0]
@@ -1382,10 +1382,10 @@ class QuantalBestResponseEngine:
         target = self._space(space, self.world_beliefs)
         kind = _normalize_decision_kind(decision_kind)
         if kind == "speech_act":
-            act = _coerce_speech_act(chosen_action, actor_id=str(actor_id))
-            if act is None:
+            parsed_act = _coerce_speech_act(chosen_action, actor_id=str(actor_id))
+            if parsed_act is None:
                 raise ValueError("speech_act observation requires a SpeechAct or mapping")
-            chosen_action = act
+            chosen_action = parsed_act
         if public_state is None:
             public_state = _state_get(self.world_beliefs, ("public_state",), None)
         acts = self._commitments(
