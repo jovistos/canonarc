@@ -222,3 +222,28 @@ def test_social_deduction_config_is_exported() -> None:
     assert config.graph.has_tier(1)
     assert config.graph.has_tier(6)
 
+
+def test_social_deduction_adapter_cacheable_prefix_survives_step_and_discussion() -> None:
+    ctx = _social_context()
+    adapter = SocialDeductionAdapter(max_discussion_episodes=5)
+    first = adapter.render(ctx)
+
+    extra_discussion = EpisodeRecord(
+        episode_id="ep_disc_new",
+        predicate="discussion",
+        summary="A new public discussion line.",
+        step=31,
+        seq=13,
+        witnesses=["char_merlin", "char_arthur", "char_gwen"],
+    )
+    changed = ctx.model_copy(
+        update={"step": 31, "episodes": [*ctx.episodes, extra_discussion]}
+    )
+    second = adapter.render(changed)
+
+    # The identity + append-only action ledger prefix must be byte-identical
+    # across turns; only the volatile tail beginning at the step marker may
+    # change.
+    marker = "\n### Social Deduction Context (Step"
+    assert first.split(marker, 1)[0] == second.split(marker, 1)[0]
+    assert first != second
