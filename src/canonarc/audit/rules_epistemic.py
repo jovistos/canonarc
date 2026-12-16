@@ -17,6 +17,10 @@ import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+import numpy as np
+
+from ..analysis.inference import DualEpistemicSpace, JointAssignmentSpace
+from ..analysis.speech_acts import CanonicalSpeechActParser, SpeechAct
 from ..models import DirectedEdgeRecord, EpisodeRecord, POVView
 from .models import AuditContext, AuditIssue, AuditSeverity
 
@@ -1142,7 +1146,438 @@ class PrivateEpisodeLeakRule:
         return issues
 
 
+# ---------------------------------------------------------------------------
+# Counterfactual public-posterior information leak
+# ---------------------------------------------------------------------------
+
+
+class CounterfactualInformationLeakRule:
+    """Flags speech that moves public belief toward a speaker's private secret.
+
+    The draft is parsed into :class:`~canonarc.analysis.SpeechAct`s, converted
+    into hypothetical per-world log-odds, and applied to a copy of a public (or
+    adversary-conditioned) :class:`~canonarc.analysis.JointAssignmentSpace`.
+    The rule rejects the draft when the public posterior for the secret rises
+    more than ``max_exposure_delta``.  A game-specific evidence model can be
+    supplied through ``speech_act_log_odds``; the default is a conservative
+    specificity model that treats more explicit rosters/claims about the secret
+    as stronger evidence.
+
+    The rule never mutates the configured spaces.
+    """
+
+    name: str = "counterfactual_information_leak"
+    required_tiers: frozenset[int] = frozenset({1, 2, 6})
+
+    def __init__(
+        self,
+        *,
+        dual_space: DualEpistemicSpace | None = None,
+        dual_epistemic_space: DualEpistemicSpace | None = None,
+        common_public_space: JointAssignmentSpace | None = None,
+        focal_space: JointAssignmentSpace | None = None,
+        adversary_space: JointAssignmentSpace | None = None,
+        secret_entity_id: str | None = None,
+        secret_labels: Collection[str] | str = (),
+        secret_predicate: Callable[[Mapping[str, str]], bool] | None = None,
+        secret_exposure_fn: Callable[[JointAssignmentSpace], float] | None = None,
+        private_partition_fn: Callable[[Mapping[str, str]], Any] | None = None,
+        private_partition_anchor: Mapping[str, str] | None = None,
+        private_partition_id: Any = None,
+        speaker_entity_id: str | None = None,
+        max_exposure_delta: float = 0.10,
+        allow_urgency_waiver: bool = True,
+        urgency: bool = False,
+        urgency_provider: Callable[[AuditContext], bool] | None = None,
+        speech_act_parser: CanonicalSpeechActParser | None = None,
+        speech_act_log_odds: Callable[
+            [SpeechAct, JointAssignmentSpace], Sequence[float] | np.ndarray
+        ]
+        | None = None,
+        evidence_weight: float = 1.0,
+        max_evidence_delta: float | None = None,
+        ally_labels: Collection[str] | str = (),
+        adversary_labels: Collection[str] | str = (),
+        severity: AuditSeverity = "error",
+        required_tiers: Collection[int] = (1, 2, 6),
+    ) -> None:
+        resolved_dual = dual_space or dual_epistemic_space
+        if resolved_dual is None:
+            if common_public_space is not None:
+                focal = focal_space or common_public_space
+                resolved_dual = DualEpistemicSpace(common_public_space, focal)
+            elif adversary_space is not None:
+                focal = focal_space or adversary_space
+                resolved_dual = DualEpistemicSpace(adversary_space, focal)
+            else:
+                raise ValueError(
+                    "CounterfactualInformationLeakRule requires a dual_space, "
+                    "common_public_space, or adversary_space"
+                )
+        self.dual_space = resolved_dual
+        self.exposure_space = adversary_space or resolved_dual.common_public_space
+        self.secret_entity_id = secret_entity_id
+        self.secret_labels = (
+            frozenset({secret_labels})
+            if isinstance(secret_labels, str)
+            else frozenset(str(label) for label in secret_labels)
+        )
+        self.secret_predicate = secret_predicate
+        self.secret_exposure_fn = secret_exposure_fn
+        self.private_partition_fn = private_partition_fn
+        self.private_partition_anchor = dict(private_partition_anchor) if private_partition_anchor else None
+        self.private_partition_id = private_partition_id
+        self.speaker_entity_id = speaker_entity_id
+        threshold = float(max_exposure_delta)
+        if not np.isfinite(threshold) or threshold < 0.0:
+            raise ValueError("max_exposure_delta must be finite and >= 0")
+        self.max_exposure_delta = threshold
+        self.allow_urgency_waiver = bool(allow_urgency_waiver)
+        self.urgency = bool(urgency)
+        self.urgency_provider = urgency_provider
+        self.speech_act_parser = speech_act_parser or CanonicalSpeechActParser()
+        self.speech_act_log_odds = speech_act_log_odds
+        bias = float(evidence_weight)
+        if not np.isfinite(bias) or not 0.0 <= bias <= 1.0:
+            raise ValueError("evidence_weight must be finite and in [0, 1]")
+        self.evidence_weight = bias
+        if max_evidence_delta is not None:
+            cap = float(max_evidence_delta)
+            if not np.isfinite(cap) or cap <= 0.0:
+                raise ValueError("max_evidence_delta must be finite and > 0")
+        self.max_evidence_delta = (
+            None if max_evidence_delta is None else float(max_evidence_delta)
+        )
+        self.ally_labels = (
+            frozenset({ally_labels})
+            if isinstance(ally_labels, str)
+            else frozenset(str(label) for label in ally_labels)
+        )
+        self.adversary_labels = (
+            frozenset({adversary_labels})
+            if isinstance(adversary_labels, str)
+            else frozenset(str(label) for label in adversary_labels)
+        )
+        self.severity = severity
+        self.required_tiers = frozenset(int(tier) for tier in required_tiers)
+
+    # -- Secret specification ---------------------------------------------
+    def _has_secret(self) -> bool:
+        return bool(
+            self.secret_exposure_fn
+            or (self.secret_entity_id and self.secret_labels)
+            or self.secret_predicate
+            or self.private_partition_fn
+        )
+
+    def _resolve_speaker(self, ctx: AuditContext) -> str:
+        if self.speaker_entity_id:
+            return self.speaker_entity_id
+        view = ctx.view
+        if isinstance(view, POVView) and view.pov_chain:
+            return str(view.pov_chain[0])
+        return ""
+
+    def _partition_id_for(self, space: JointAssignmentSpace) -> Any:
+        if self.private_partition_id is not None:
+            return self.private_partition_id
+        partition_fn = self.private_partition_fn
+        if partition_fn is None:
+            raise ValueError("private_partition_fn is required")
+        if self.private_partition_anchor is not None:
+            return partition_fn(dict(self.private_partition_anchor))
+        return partition_fn(dict(self.dual_space.focal_space.map_assignment()))
+
+    def _secret_mask(self, space: JointAssignmentSpace) -> np.ndarray | None:
+        if self.secret_entity_id and self.secret_labels:
+            return space.entity_label_mask(
+                self.secret_entity_id, self.secret_labels
+            )
+        if self.secret_predicate is not None:
+            return np.fromiter(
+                (bool(self.secret_predicate(dict(assignment))) for assignment in space.assignments),
+                dtype=bool,
+                count=len(space.assignments),
+            )
+        if self.private_partition_fn is not None:
+            partition_id = self._partition_id_for(space)
+            return np.fromiter(
+                (
+                    self.private_partition_fn(dict(assignment)) == partition_id
+                    for assignment in space.assignments
+                ),
+                dtype=bool,
+                count=len(space.assignments),
+            )
+        return None
+
+    def _exposure(self, space: JointAssignmentSpace) -> float | None:
+        if self.secret_exposure_fn is not None:
+            try:
+                return float(self.secret_exposure_fn(space))
+            except Exception:  # noqa: BLE001 - optional user callback
+                return None
+        mask = self._secret_mask(space)
+        if mask is None:
+            return None
+        probabilities = space._probabilities()
+        return float(probabilities[mask].sum())
+
+    def _secret_key(self) -> str:
+        if self.secret_entity_id:
+            labels = ",".join(sorted(self.secret_labels))
+            return f"{self.secret_entity_id}:{labels}"
+        if self.private_partition_fn is not None:
+            return "private_partition"
+        if self.secret_predicate is not None:
+            return "secret_predicate"
+        return "secret"
+
+    def _secret_description(self) -> str:
+        if self.secret_entity_id and self.secret_labels:
+            labels = "/".join(sorted(self.secret_labels))
+            return f"{self.secret_entity_id}={labels}"
+        if self.private_partition_fn is not None:
+            return "the speaker's private partition"
+        if self.secret_predicate is not None:
+            return "the protected secret state"
+        return "the protected secret"
+
+    # -- Evidence model ----------------------------------------------------
+    @staticmethod
+    def _act_strength(act: SpeechAct) -> float:
+        target_count = min(4, len(act.targets))
+        base = {
+            "intend_include": 0.35 + 0.15 * target_count,
+            "intend_exclude": 0.25 + 0.10 * target_count,
+            "endorse": 0.20 + 0.08 * target_count,
+            "accuse": 0.20 + 0.08 * target_count,
+            "claim_proven_clean": 0.45 + 0.10 * target_count,
+            "claim_action_history": 0.12,
+            "question": 0.0,
+        }.get(act.kind, 0.0)
+        return float(base) * float(act.confidence)
+
+    def _aligned_evidence(
+        self,
+        act: SpeechAct,
+        space: JointAssignmentSpace,
+        indicator: np.ndarray,
+    ) -> np.ndarray:
+        if not act.targets or not (
+            self.ally_labels or self.adversary_labels
+        ):
+            return np.zeros(len(space.assignments), dtype=float)
+        positive = act.kind in {"endorse", "intend_include", "claim_proven_clean"}
+        group = self.ally_labels if positive else self.adversary_labels
+        if not group:
+            return np.zeros(len(space.assignments), dtype=float)
+        target_masks = [
+            space.entity_label_mask(target, group).astype(float)
+            for target in act.targets
+        ]
+        alignment = (
+            np.mean(np.stack(target_masks, axis=0), axis=0)
+            if target_masks
+            else np.zeros(len(space.assignments), dtype=float)
+        )
+        return self._act_strength(act) * alignment * indicator.astype(float)
+
+    def _default_act_log_odds(
+        self, act: SpeechAct, space: JointAssignmentSpace
+    ) -> np.ndarray:
+        zeros = np.zeros(len(space.assignments), dtype=float)
+        if act.kind == "question":
+            return zeros
+        if (
+            self.secret_entity_id
+            and self.speaker_entity_id
+            and self.secret_entity_id != self.speaker_entity_id
+            and self.secret_entity_id not in act.targets
+        ):
+            return zeros
+        indicator = self._secret_mask(space)
+        if indicator is None or not bool(indicator.any()):
+            return zeros
+        aligned = self._aligned_evidence(act, space, indicator)
+        if bool(aligned.any()):
+            return aligned
+        strength = self._act_strength(act)
+        if strength <= 0.0:
+            return zeros
+        return strength * indicator.astype(float)
+
+    def _act_log_odds(
+        self, act: SpeechAct, space: JointAssignmentSpace
+    ) -> np.ndarray:
+        if self.speech_act_log_odds is not None:
+            values = np.asarray(
+                list(self.speech_act_log_odds(act, space)), dtype=float
+            )
+            if values.shape != space.log_weights.shape:
+                raise ValueError(
+                    "speech_act_log_odds must return one log-odds per world; "
+                    f"got {values.shape} vs {space.log_weights.shape}"
+                )
+            return values
+        return self._default_act_log_odds(act, space)
+
+    def _is_urgent(self, ctx: AuditContext) -> bool:
+        if not self.allow_urgency_waiver:
+            return False
+        if self.urgency_provider is not None:
+            try:
+                return bool(self.urgency_provider(ctx))
+            except Exception:  # noqa: BLE001 - optional user callback
+                return False
+        return bool(self.urgency)
+
+    # -- Formatting --------------------------------------------------------
+    @staticmethod
+    def _display_name(ctx: AuditContext, entity_id: str) -> str:
+        for entity in ctx.entities:
+            if getattr(entity, "entity_id", "") == entity_id:
+                name = str(getattr(entity, "canonical_name", "") or "").strip()
+                if name:
+                    return name
+        return entity_id
+
+    def _format_targets(self, ctx: AuditContext, act: SpeechAct) -> str:
+        if not act.candidate_target_sets:
+            return "the unstated roster"
+        rendered = []
+        for candidate in act.candidate_target_sets:
+            rendered.append(
+                "[" + ", ".join(self._display_name(ctx, target) for target in candidate) + "]"
+            )
+        return " or ".join(rendered)
+
+    @staticmethod
+    def _act_label(act: SpeechAct) -> str:
+        return {
+            "intend_include": "roster proposal",
+            "intend_exclude": "roster exclusion",
+            "endorse": "endorsement",
+            "accuse": "accusation",
+            "claim_proven_clean": "proven-clean claim",
+            "claim_action_history": "action-history claim",
+            "question": "question",
+        }.get(act.kind, act.kind)
+
+    # -- Rule entry point --------------------------------------------------
+    def check(self, ctx: AuditContext) -> Sequence[AuditIssue]:
+        text = ctx.target_text or ""
+        if not text.strip() or not self._has_secret():
+            return []
+        speaker = self._resolve_speaker(ctx)
+        provided = tuple(getattr(ctx, "speech_acts", ()) or ())
+        if provided:
+            acts = self.speech_act_parser.parse(
+                text,
+                actor_id=speaker,
+                structured_acts=list(provided),
+            )
+        else:
+            acts = self.speech_act_parser.parse(text, actor_id=speaker)
+        if not acts:
+            return []
+        space = self.exposure_space
+        baseline = self._exposure(space)
+        if baseline is None:
+            return []
+        evidence: list[tuple[SpeechAct, np.ndarray]] = []
+        for act in acts:
+            values = self._act_log_odds(act, space)
+            if bool(np.any(values != 0.0)):
+                evidence.append((act, values))
+        if not evidence:
+            return []
+        combined = np.sum([values for _act, values in evidence], axis=0)
+        candidate = space.copy()
+        if not candidate.apply_evidence_log_odds(
+            combined,
+            weight=self.evidence_weight,
+            max_abs_delta=self.max_evidence_delta,
+            center=True,
+        ):
+            return []
+        revised = self._exposure(candidate)
+        if revised is None:
+            return []
+        delta = revised - baseline
+        if delta <= self.max_exposure_delta:
+            return []
+        if self._is_urgent(ctx):
+            return []
+
+        trigger_act = evidence[0][0]
+        trigger_delta = -float("inf")
+        for act, values in evidence:
+            trial = space.copy()
+            if not trial.apply_evidence_log_odds(
+                values,
+                weight=self.evidence_weight,
+                max_abs_delta=self.max_evidence_delta,
+                center=True,
+            ):
+                continue
+            trial_exposure = self._exposure(trial)
+            if trial_exposure is None:
+                continue
+            act_delta = trial_exposure - baseline
+            if act_delta > trigger_delta:
+                trigger_delta = act_delta
+                trigger_act = act
+        if not np.isfinite(trigger_delta):
+            trigger_delta = 0.0
+        targets_text = self._format_targets(ctx, trigger_act)
+        act_label = self._act_label(trigger_act)
+        secret_description = self._secret_description()
+        issue_entity_ids: list[str] = []
+        if self.secret_entity_id:
+            issue_entity_ids.append(self.secret_entity_id)
+        for target in trigger_act.targets:
+            if target not in issue_entity_ids:
+                issue_entity_ids.append(target)
+        return [
+            AuditIssue(
+                code="counterfactual_information_leak",
+                rule_name=self.name,
+                severity=self.severity,
+                step=ctx.step,
+                timeline_id=ctx.timeline_id,
+                message=(
+                    f"Draft's public speech would raise exposure of "
+                    f"{secret_description} by {delta:.3f}, exceeding the cover "
+                    f"budget {self.max_exposure_delta:.3f}; the largest jump comes "
+                    f"from the {act_label} naming {targets_text}."
+                ),
+                subject_key=f"epistemic:counterfactual_leak:{self._secret_key()}",
+                entity_ids=issue_entity_ids,
+                evidence={
+                    "secret": self._secret_description(),
+                    "public_exposure_before": baseline,
+                    "public_exposure_after": revised,
+                    "exposure_delta": delta,
+                    "max_exposure_delta": self.max_exposure_delta,
+                    "trigger_act": trigger_act.to_dict(),
+                    "trigger_delta": trigger_delta,
+                    "trigger_targets": list(trigger_act.targets),
+                    "speech_acts": [act.to_dict() for act in acts],
+                },
+                suggestion=(
+                    f"Soften or remove the {act_label} naming {targets_text}. "
+                    f"It alone raises public belief in {secret_description} by "
+                    f"{trigger_delta:.3f}; speak more generally or wait for a "
+                    "publicly grounded reason before naming that roster."
+                ),
+            )
+        ]
+
+
 __all__ = [
+    "CounterfactualInformationLeakRule",
     "PrivateEpisodeLeakRule",
     "PublicEvidencePlausibilityRule",
+    "SelfContradictionRule",
 ]
