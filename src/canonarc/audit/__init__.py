@@ -23,6 +23,7 @@ from .rules_epistemic import (
     PublicEvidencePlausibilityRule,
     SelfContradictionRule,
 )
+from .rules_facts import StateAndLedgerFactRule
 from .rules_structural import (
     OmissionGuardRule,
     PlaceholderPreservationRule,
@@ -64,6 +65,7 @@ __all__ = [
     "RegisterVocabularyDriftRule",
     "ScriptConsistencyRule",
     "SelfContradictionRule",
+    "StateAndLedgerFactRule",
     "StepTextEntry",
     "StepTextProvider",
     "TargetTermComplianceRule",

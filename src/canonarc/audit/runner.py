@@ -68,6 +68,7 @@ def build_audit_context(
     lang: str | None = None,
     load_episodes: bool | None = None,
     load_episodes_if_edge_refs: bool = False,
+    speech_acts: Sequence[object] = (),
 ) -> AuditContext:
     """Constructs a read-only AuditContext snapshot for a single step.
 
@@ -120,6 +121,7 @@ def build_audit_context(
         all_episodes=tuple(snapshot.episodes) if wants_episodes else (),
         config=snapshot.policy or timeline.policy,
         lang=lang,
+        speech_acts=tuple(speech_acts or ()),
         ignore_patterns=text_processor.ignore_patterns,
         text_normalizer=text_processor.normalizer,
     )
@@ -233,6 +235,7 @@ def run_audit_draft(
     min_severity: AuditSeverity = "info",
     lang: str | None = None,
     include_all_timeline_entities: bool = False,
+    speech_acts: Sequence[object] = (),
 ) -> AuditReport:
     """Audits a pre-commit draft translation against the pre-commit state (step - 1 / StepContext)."""
     tl = timeline.timeline_id
@@ -285,6 +288,7 @@ def run_audit_draft(
         lang=lang,
         ignore_patterns=timeline.text_processor.ignore_patterns,
         text_normalizer=timeline.text_processor.normalizer,
+        speech_acts=tuple(speech_acts or ()),
     )
     min_rank = _SEVERITY_RANK[min_severity]
 
@@ -446,6 +450,7 @@ class AuditService:
         lang: str | None = None,
         include_all_timeline_entities: bool = False,
         label: str | None = None,
+        speech_acts: Sequence[object] = (),
     ) -> AuditReport:
         """Pure pre-commit draft audit against a ``StepContext`` (never mutates a transaction).
 
@@ -464,6 +469,7 @@ class AuditService:
             min_severity=min_severity,
             lang=lang,
             include_all_timeline_entities=include_all_timeline_entities,
+            speech_acts=speech_acts,
         )
 
     def audit_timeline(
