@@ -376,6 +376,7 @@ class AuditContext:
     view: POVView | OmniscientView | None = None
     all_episodes: tuple[EpisodeRecord, ...] = ()
     background_edges: tuple[DirectedEdgeRecord, ...] = ()
+    speech_acts: tuple[Any, ...] = ()
 
     @property
     def masked_source_text(self) -> str:
