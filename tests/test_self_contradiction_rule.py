@@ -53,3 +53,22 @@ def test_self_contradiction_rule_flags_unexplained_flip_and_resolves_publicly() 
     )
     assert rule.check(resolved) == []
 
+
+def test_bare_game_nouns_do_not_trigger_self_contradiction() -> None:
+    facade = DirectedEdgeRecord(
+        source_id="char_merlin",
+        target_id="char_arthur",
+        relation_type="facade",
+        state={"stated_stance": -0.7},
+        valid_from_step=1,
+    )
+    rule = SelfContradictionRule(focal_entity_id="char_merlin")
+    ctx = AuditContext(
+        timeline_id="main",
+        step=3,
+        target_text="The team and quest around Arthur are still being discussed.",
+        entities=_audit_entities(),
+        edges=(facade,),
+    )
+    assert rule.check(ctx) == []
+
