@@ -1058,11 +1058,9 @@ class QuantalBestResponseEngine:
         else:
             try:
                 mechanism = CollectiveMechanism(
-                    mode=getattr(raw, "mode"),
-                    voters=tuple(getattr(raw, "voters")),
-                    approval_threshold=int(
-                        getattr(raw, "approval_threshold")
-                    ),
+                    mode=raw.mode,
+                    voters=tuple(raw.voters),
+                    approval_threshold=int(raw.approval_threshold),
                     ratify_decision_kind=str(
                         getattr(raw, "ratify_decision_kind", "vote_on_team")
                     ),
@@ -1186,6 +1184,7 @@ class QuantalBestResponseEngine:
             ]
             needed_observations = set(observations)
             observation_probabilities: dict[Hashable, float] = {}
+            groups: Mapping[Hashable, list[int]]
             try:
                 groups = self._partition_groups(public_space, voter)
             except Exception:  # noqa: BLE001
@@ -1318,7 +1317,7 @@ class QuantalBestResponseEngine:
                         )
                         if all(vector.shape[0] == world_count for vector in vectors):
                             return vectors
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001, S110
                         pass
         ratify_kind = _normalize_decision_kind(mechanism.ratify_decision_kind)
         accept = self._evaluate_action(
@@ -2887,6 +2886,7 @@ class QuantalBestResponseEngine:
             skip_focal_if_actor is None or actor != str(skip_focal_if_actor)
         )
         if should_update_focal:
+            assert focal_accumulator is not None
             focal_vector = dual_space.project_public_log_odds(
                 raw_vector, center=True
             )
@@ -3030,6 +3030,7 @@ class QuantalBestResponseEngine:
             )
             public_vectors.append(public_vector)
             if should_update_focal:
+                assert focal_accumulator is not None
                 focal_vector = dual_space.project_public_log_odds(
                     raw_vector, center=True
                 )

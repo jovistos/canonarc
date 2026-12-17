@@ -6,6 +6,7 @@ import itertools
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from ..analysis import (
@@ -64,6 +65,8 @@ DEFAULT_DIGEST_PREDICATES: tuple[str, ...] = (
 _PRIVATE_FACADE_SOURCES: frozenset[str] = frozenset(
     {"night_phase_facade", "private", "secret"}
 )
+
+_EMPTY_ENTITY_NAMES: Mapping[str, str] = MappingProxyType({})
 
 _OUTCOME_PREDICATES: frozenset[str] = frozenset(
     {"quest_outcome", "outcome", "verdict", "elimination"}
@@ -426,9 +429,10 @@ class PhaseDigestConsolidator:
         success = metadata.get("success")
         if success is not None:
             return not bool(success)
-        if metadata.get("num_fails") is not None:
+        raw_fails = metadata.get("num_fails")
+        if raw_fails is not None:
             try:
-                return int(metadata.get("num_fails")) > 0
+                return int(raw_fails) > 0
             except (TypeError, ValueError):
                 pass
         for key in ("outcome", "verdict", "result", "decision"):
@@ -532,8 +536,8 @@ class PhaseDigestConsolidator:
         # A leader who replaces their own roster inside the same phase is a
         # ballot-level bait switch that commitment-vs-action matching cannot see.
         by_leader: dict[str, list[tuple[EpisodeRecord, set[str]]]] = {}
-        for episode, actor_id, targets in self._proposal_records(public_episodes):
-            by_leader.setdefault(actor_id, []).append((episode, targets))
+        for episode, actor_id, members in self._proposal_records(public_episodes):
+            by_leader.setdefault(actor_id, []).append((episode, members))
         switches: list[str] = []
         for actor_id, proposals in by_leader.items():
             ordered = sorted(
@@ -556,7 +560,7 @@ class PhaseDigestConsolidator:
         self,
         episodes: Sequence[EpisodeRecord],
         *,
-        entity_names: Mapping[str, str] = ...,
+        entity_names: Mapping[str, str] = _EMPTY_ENTITY_NAMES,
         chapter_id: str | None = None,
     ) -> ConsolidationSummary:
         if not episodes:
@@ -760,7 +764,7 @@ def build_phase_digest_episode(
     episode_id: str | None = None,
     predicate: str = "phase_digest",
     consolidator: EpisodeConsolidator | None = None,
-    entity_names: Mapping[str, str] = ...,
+    entity_names: Mapping[str, str] = _EMPTY_ENTITY_NAMES,
 ) -> EpisodeInput | None:
     """Builds one non-destructive phase-digest episode, or ``None`` without discussion."""
 
