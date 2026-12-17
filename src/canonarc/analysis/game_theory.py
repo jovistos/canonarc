@@ -228,14 +228,35 @@ class PolicyDecision:
         return self.near_tied_valuations
 
     def admissible_valuations(
-        self, max_regret: float
+        self,
+        max_regret: float,
+        *,
+        relative_regret: float | None = None,
+        min_regret: float = 0.004,
     ) -> tuple[ActionValuation, ...]:
-        """Returns ranked actions within ``max_regret`` of the best Q-value."""
+        """Returns ranked actions within the effective regret budget of best Q.
+
+        When ``relative_regret`` is provided, the budget adapts to the decision's
+        Q-value spread ``Q_max - Q_min`` so compressed pivotal decisions cannot
+        admit their worst option, while genuinely flat ties (``spread <= min_regret``)
+        remain open.
+        """
 
         if not self.ranked_valuations:
             return ()
         best_value = float(self.ranked_valuations[0].total_value)
-        budget = max(0.0, float(max_regret))
+        abs_budget = max(0.0, float(max_regret))
+        if relative_regret is None:
+            budget = abs_budget
+        else:
+            worst_value = float(self.ranked_valuations[-1].total_value)
+            spread = max(0.0, best_value - worst_value)
+            floor = max(0.0, float(min_regret))
+            rel = max(0.0, float(relative_regret))
+            if spread <= floor:
+                budget = abs_budget
+            else:
+                budget = min(abs_budget, max(floor, rel * spread))
         return tuple(
             item
             for item in self.ranked_valuations
