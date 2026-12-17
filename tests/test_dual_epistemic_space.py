@@ -310,3 +310,49 @@ def test_dual_partition_exposure_uses_the_observer_posterior() -> None:
     # that were not named directly (players 3-6 cannot be Merlin).
     for entity in SEVEN_PLAYERS[3:]:
         assert dual.focal_exposure(entity, {"Merlin"}) == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# Focal/public index projection
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "players, counts, public_size",
+    [
+        (PLAYERS, ROLE_COUNTS, 60),
+        (SEVEN_PLAYERS, SEVEN_COUNTS, 2520),
+    ],
+)
+def test_project_public_log_odds_aligns_focal_indices(
+    players: list[str],
+    counts: dict[str, int],
+    public_size: int,
+) -> None:
+    public = JointAssignmentSpace.from_label_counts(players, counts)
+    assert len(public.assignments) == public_size
+    focal = public.conditioned_on_mask(
+        [assignment["player_0"] == "Merlin" for assignment in public.assignments]
+    )
+    dual = DualEpistemicSpace(public, focal)
+    assert dual.focal_indices is not None
+    assert len(dual.focal_indices) == len(focal.assignments)
+
+    entities = tuple(public.entities)
+    public_lookup = {
+        tuple(assignment[entity] for entity in entities): index
+        for index, assignment in enumerate(public.assignments)
+    }
+    expected_indices = [
+        public_lookup[tuple(assignment[entity] for entity in entities)]
+        for assignment in focal.assignments
+    ]
+    values = np.linspace(-4.0, 6.0, len(public.assignments))
+    projected = dual.project_public_log_odds(values, center=False)
+    assert np.allclose(projected, values[expected_indices], atol=1e-12)
+
+    centered = dual.project_public_log_odds(values, center=True)
+    probabilities = focal._probabilities()
+    expected = values[expected_indices].astype(float)
+    expected -= float(np.dot(probabilities, expected))
+    assert np.allclose(centered, expected, atol=1e-12)
