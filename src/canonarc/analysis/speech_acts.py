@@ -84,6 +84,15 @@ _QUESTION_START_RE = re.compile(
     r"who|what|why|how|where|when|which|has|have)\b",
     re.IGNORECASE,
 )
+# Evidentiary questions often surface as first-person indirect requests
+# ("I'd like to hear why Player 3 earns that trust") rather than a leading
+# interrogative.  Treat them as questions instead of extracting an endorsement
+# from the quoted trust cue.
+_INDIRECT_QUESTION_RE = re.compile(
+    r"\b(?:hear\s+why|hear\s+(?:their|his|her|your|(?:player|p)\s*[_#-]?\s*\d+'?s)\s+case|"
+    r"explain\s+why|ask\s+why|wonder\s+why|curious\s+why|tell\s+us\s+why)\b",
+    re.IGNORECASE,
+)
 # Sentence-level splitting stays deliberately conservative: making every
 # em-dash or comma conjunction a top-level clause creates many low-information
 # fragments that measurably degrade QBR inference.  Sub-clause scoping is
@@ -110,6 +119,17 @@ _ROSTER_CUE_RE = re.compile(
     r"go(?:es|ing)?\s+with|run(?:s|ning)?\s+with|put\s+forward|"
     r"bring(?:s|ing)?|vouch(?:es|ed|ing)?|"
     r"(?:okay|fine|good|happy|comfortable)\s+with)\b",
+    re.IGNORECASE,
+)
+# References to a completed (usually failed) roster describe history rather
+# than a fresh inclusion commitment.  Strip these spans before looking for a
+# positive roster cue so "the failed team", "that pair", or "the Mission 1
+# pair" cannot manufacture an ``intend_include`` act on their own.
+_HISTORICAL_ROSTER_REF_RE = re.compile(
+    r"\b(?:failed|failing|last|previous|prior|earlier|"
+    r"(?:mission|quest|round)\s*[_#-]?\s*\d+|that|"
+    r"the\s+\d+\s*[-/]\s*\d+)\s+"
+    r"(?:team|pair|pairing|roster|lineup|trio|group)\b",
     re.IGNORECASE,
 )
 _EXCLUSION_RE = re.compile(
@@ -228,6 +248,8 @@ _NEGATIVE_CUES = frozenset(
         "inconsistent",
         "shady",
         "scum",
+        "scrutiny",
+        "wary",
         "reject",
         "rejects",
         "rejected",
@@ -1129,12 +1151,22 @@ class CanonicalSpeechActParser:
             found.append(actor_id)
         return found
 
-    @staticmethod
-    def _is_question(clause: str) -> bool:
+    def _is_question(self, clause: str) -> bool:
         stripped = clause.strip()
         if "?" in stripped:
             return True
-        return bool(_QUESTION_START_RE.match(stripped))
+        if _QUESTION_START_RE.match(stripped):
+            return True
+        indirect = _INDIRECT_QUESTION_RE.search(stripped)
+        if indirect:
+            # A leading first-person roster declaration wins over a later
+            # evidentiary question in the same clause ("I'm proposing P2, and
+            # I'd like to hear why...").  The declaration is parsed normally
+            # instead of erasing the whole clause as a question.
+            return not self._has_leading_explicit_roster_proposal(
+                stripped, indirect.start()
+            )
+        return False
 
     @staticmethod
     def _clause_polarity(clause: str) -> float:
@@ -1142,24 +1174,29 @@ class CanonicalSpeechActParser:
         positive = 0
         negative = 0
         for index, segment in enumerate(segments):
-            tokens = _TOKEN_RE.findall(segment.lower())
             segment_positive = 0
             segment_negative = 0
-            for token_index, token in enumerate(tokens):
-                polarity = 0
-                if token in _POSITIVE_CUES:
-                    polarity = 1
-                elif token in _NEGATIVE_CUES:
-                    polarity = -1
-                if polarity == 0:
-                    continue
-                window = tokens[max(0, token_index - 4) : token_index]
-                if any(_NEGATION_RE.fullmatch(word) for word in window):
-                    polarity *= -1
-                if polarity > 0:
-                    segment_positive += 1
-                else:
-                    segment_negative += 1
+            # Negation is scoped to the sub-clause it appears in: a comma or
+            # dash must stop "don't" from flipping a later "trust".  Within a
+            # sub-clause a wider seven-token window catches long infinitival
+            # bridges such as "hasn't given anyone a reason to trust them".
+            for subsegment in re.split(r"[,;]|—|–|--", segment):
+                tokens = _TOKEN_RE.findall(subsegment.lower())
+                for token_index, token in enumerate(tokens):
+                    polarity = 0
+                    if token in _POSITIVE_CUES:
+                        polarity = 1
+                    elif token in _NEGATIVE_CUES:
+                        polarity = -1
+                    if polarity == 0:
+                        continue
+                    window = tokens[max(0, token_index - 7) : token_index]
+                    if any(_NEGATION_RE.fullmatch(word) for word in window):
+                        polarity *= -1
+                    if polarity > 0:
+                        segment_positive += 1
+                    else:
+                        segment_negative += 1
             if index % 2 == 1:
                 segment_positive, segment_negative = (
                     segment_negative,
@@ -1290,11 +1327,27 @@ class CanonicalSpeechActParser:
     ) -> list[SpeechAct]:
         acts: list[SpeechAct] = []
         is_exclusion = self._is_exclusion_clause(text)
-        first_person_agency = bool(_FIRST_PERSON_RE.search(text))
-        if _ROSTER_CUE_RE.search(text) and (is_exclusion or first_person_agency):
-            alternatives = [part.strip() for part in _ALTERNATIVE_SPLIT_RE.split(text) if part and part.strip()]
+        effective_text = text
+        if not is_exclusion:
+            # A positive inclusion commitment cannot come from the rejected
+            # side of "rather than / instead of" ("test the pair rather than
+            # letting Player 4 gamble our game") or from a historical roster
+            # noun ("the failed team", "that pair", "the Mission 1 pair").
+            segments = _CONTRAST_RE.split(text)
+            if len(segments) > 1:
+                effective_text = segments[0]
+            effective_text = _HISTORICAL_ROSTER_REF_RE.sub(" ", effective_text)
+        first_person_agency = bool(_FIRST_PERSON_RE.search(effective_text))
+        if _ROSTER_CUE_RE.search(effective_text) and (
+            is_exclusion or first_person_agency
+        ):
+            alternatives = [
+                part.strip()
+                for part in _ALTERNATIVE_SPLIT_RE.split(effective_text)
+                if part and part.strip()
+            ]
             if len(alternatives) <= 1:
-                alternatives = [text]
+                alternatives = [effective_text]
             shared_self_prefix = bool(alternatives and _SELF_ROSTER_RE.search(alternatives[0]))
             candidate_sets: list[tuple[str, ...]] = []
             for alternative in alternatives:
@@ -1363,6 +1416,12 @@ class CanonicalSpeechActParser:
             return []
         if self._is_question(stripped):
             candidates = self._target_ids(stripped, actor_id=actor_id)
+            if not candidates and _INDIRECT_QUESTION_RE.search(stripped):
+                # A bare preference such as "I'd rather hear why before
+                # backing any team" has no evidentiary target.  Do not emit a
+                # target-less question act for it; downstream QBR speech
+                # evidence would still consume the act and could shift beliefs.
+                return []
             return [
                 SpeechAct(
                     kind="question",

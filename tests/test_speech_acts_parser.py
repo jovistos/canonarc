@@ -333,3 +333,94 @@ def test_proven_clean_claim_is_narrow_not_any_proof_clean_cooccurrence() -> None
         assert any(
             act.kind == "claim_proven_clean" for act in _acts(text)
         ), text
+
+
+def test_indirect_evidentiary_questions_do_not_endorse_the_subject() -> None:
+    for text in (
+        "I'd like to hear why Player 3 earns that trust before we lock in on this team.",
+        (
+            "Player 3 hasn't said a word yet, so I'd like to hear their case for "
+            "being trusted before we commit."
+        ),
+    ):
+        acts = _parse(text)
+        assert any(
+            act.kind == "question" and "player_3" in act.targets for act in acts
+        ), text
+        assert not any(act.kind == "endorse" for act in acts), text
+
+
+def test_long_distance_negation_never_endorses_the_negated_target() -> None:
+    acts = _parse("Player 3 hasn't given anyone a reason to trust them yet.")
+    assert not any(
+        act.kind == "endorse" and "player_3" in act.targets for act in acts
+    )
+    assert any(
+        act.kind == "accuse" and "player_3" in act.targets for act in acts
+    )
+
+
+def test_negation_window_does_not_cross_a_comma_clause_boundary() -> None:
+    acts = _parse("I don't suspect Player 1, and I trust Player 2.")
+    assert any(
+        act.kind == "endorse" and "player_2" in act.targets for act in acts
+    )
+    assert not any(
+        act.kind == "accuse" and "player_2" in act.targets for act in acts
+    )
+
+
+def test_balanced_scrutiny_does_not_endorse_the_scrutinized_pair() -> None:
+    acts = CanonicalSpeechActParser(num_players=7).parse(
+        "Fair point that both 0 and 2 deserve scrutiny — the fail came from "
+        "that pair, so I'm wary of clearing either too fast.",
+        actor_id="player_4",
+    )
+    assert not any(act.kind == "endorse" for act in acts)
+    assert not any(
+        act.kind in {"intend_include", "intend_exclude"} for act in acts
+    )
+
+
+def test_historical_roster_nouns_do_not_create_inclusion_commitments() -> None:
+    for text in (
+        "the fail came from that pair, so I'm wary of clearing either too fast",
+        (
+            "test the Mission 1 pair directly rather than letting Player 4's "
+            "self-test gamble our game"
+        ),
+        "I'm not clearing the failed team any time soon.",
+    ):
+        acts = _parse(text)
+        assert not any(
+            act.kind in {"intend_include", "intend_exclude"} for act in acts
+        ), text
+
+
+def test_active_selection_verb_still_commits_after_historical_reference() -> None:
+    acts = _parse("That pair failed, so I'll propose Player 1 and myself.")
+    rosters = [act for act in acts if act.kind == "intend_include"]
+    assert len(rosters) == 1
+    assert rosters[0].candidate_target_sets == (("player_0", "player_1"),)
+
+
+def test_contrast_tail_is_not_a_positive_roster_target() -> None:
+    acts = _parse("I'll propose Player 2 rather than seat Player 4 tonight.")
+    rosters = [act for act in acts if act.kind == "intend_include"]
+    assert len(rosters) == 1
+    assert rosters[0].candidate_target_sets == (("player_2",),)
+
+
+def test_leading_roster_declaration_is_not_swallowed_by_indirect_question() -> None:
+    acts = _parse(
+        "I'm proposing Player 2, and I'd like to hear why Player 3 earns that trust."
+    )
+    assert not any(act.kind == "question" for act in acts)
+    assert any(
+        act.kind == "intend_include" and "player_2" in act.targets
+        for act in acts
+    )
+
+
+def test_targetless_indirect_question_does_not_emit_an_empty_question_act() -> None:
+    assert _parse("I'd rather hear why before backing any team.") == []
