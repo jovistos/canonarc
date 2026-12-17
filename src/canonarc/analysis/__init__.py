@@ -33,6 +33,7 @@ from .conversational import (
 )
 from .game_theory import (
     ActionValuation,
+    CollectiveMechanism,
     GameMechanicsSpec,
     PolicyDecision,
     PolicyDistribution,
@@ -65,6 +66,7 @@ __all__ = [
     "ActionPolarity",
     "ActionValuation",
     "CanonicalSpeechActParser",
+    "CollectiveMechanism",
     "CommitmentExtractor",
     "CommitmentKind",
     "ContradictionDetector",
