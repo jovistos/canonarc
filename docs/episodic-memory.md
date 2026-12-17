@@ -227,6 +227,9 @@ For manual compaction with an explicit summary string, use `tl.episodes.consolid
 | `max_participants` | `5` | Caps participants on the summary episode by frequency so cameos don't cause false entity-overlap flooding. |
 | `force` | `False` | Raises `TimelineBranchConflictError` *before* calling the LLM if a child timeline forked after the target episodes. |
 
+> [!TIP]
+> **Zero-LLM Non-Destructive Phase Digests:** For round-based or hidden-role games where raw discussion should be condensed per phase without deleting underlying rows or dropping mechanical action records, use `PhaseDigestConsolidator` and `build_phase_digest_episode()` from `canonarc.presets` (paired with `SocialDeductionAdapter(include_phase_digests=True, exclude_consolidated_discussion=True)`). See [Prompt Adapters & World Policies](presets.md#17-socialdeductionadapter--zero-llm-phase-digests).
+
 ---
 
 ## 7. Common Pitfalls & Key Takeaways
