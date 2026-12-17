@@ -46,9 +46,10 @@ with World("story_save.sqlite") as world:
 
 ```python
 from canonarc import (
-    # Layer 2 composition & timeline handles
-    World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot,
-    StepTransaction, POVSpec, RetrievalQuery, StepCoordinates, TextProcessor,
+    # Layer 2 composition, timeline handles & overlays
+    World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot, SnapshotOverlay,
+    StepTransaction, POVSpec, PrefixSupport, PrefixSupportTrace,
+    RetrievalQuery, StepCoordinates, TextProcessor,
     # Layer 1 storage
     SQLiteStore, StorageBackend,
     # Model surface (Layer 0)
@@ -523,6 +524,8 @@ class StepContext(BaseModel):
     episodes: list[EpisodeRecord] = []
     view: POVView | OmniscientView = OmniscientView()   # discriminated on .mode
     entity_names: dict[str, str] = {}
+    tentative_turn_plan: str | None = None              # optional pre-computed turn plan
+    board_invariants: list[str] = []                    # optional explicit board invariants
 
     @property
     def is_pov(self) -> bool: ...
@@ -871,8 +874,8 @@ class SQLiteStore:
 
 `SQLiteStore` composes the SQLite repositories (`SQLiteGraphRepo`,
 `SQLiteEpistemicRepo`, `SQLiteEpisodeRepo`, `SQLiteVoiceRepo`,
-`SQLiteTimelineRepo`, `SQLiteCheckpointRepo`, `SQLiteMetadataRepo` under
-`canonarc.store.sqlite`) from a single `SQLiteSession`. It is the default
+`SQLiteTimelineRepo`, `SQLiteCheckpointRepo`, `SQLiteMetadataRepo`, and
+`SQLiteReindexRepo` under `canonarc.store.sqlite`) from a single `SQLiteSession`. It is the default
 backend constructed by `World(path)`.
 
 `canonarc.store` also exports `assert_can_rollback(timelines, timeline_id, step, *, force=False)`
@@ -1035,6 +1038,8 @@ class Timeline:
     def rollback_to(self, step: int, *, force: bool = False) -> int: ...
     def get_history(self, subject_key: str, *, record_type: str | None = None) -> list[HistoryEntry]: ...
     def export_snapshot(self, target_path: str | Path, *, at_step: int) -> Path: ...
+    def overlay(self, at_step: int | None = None, *, include_edges: bool = True,
+                include_episodes: bool = True) -> SnapshotOverlay: ...
 ```
 
 `commit_step()` merges `episodes` into `delta.episodes` before entering the
@@ -1149,6 +1154,37 @@ class TimelineSnapshot:
 `timeline.snapshot(at_step, include_edges=True, include_episodes=False)` returns
 an immutable read-only view for Layer 3 toolkits.
 
+### `SnapshotOverlay`
+
+```python
+@dataclass
+class SnapshotOverlay:
+    timeline_id: str
+    step: int
+    entities: dict[str, EntityRecord] = ...
+    aliases: dict[tuple[str, str], AliasRecord] = ...
+    edges: dict[tuple[str, str, str], DirectedEdgeRecord] = ...
+    episodes: list[EpisodeRecord] = ...
+    policy: WorldPolicy | None = None
+    text_processor: TextProcessor | None = None
+
+    @classmethod
+    def from_snapshot(cls, snapshot: TimelineSnapshot) -> SnapshotOverlay: ...
+    def apply_delta(self, delta: StepDelta, *, step: int | None = None) -> SnapshotOverlay: ...
+    def fork(self) -> SnapshotOverlay: ...
+    def to_snapshot(self) -> TimelineSnapshot: ...
+    def edge_state(self, source_id: str, target_id: str,
+                   relation_type: str = "stance") -> dict | None: ...
+    def episodes_by_predicate(self, predicate: str) -> list[EpisodeRecord]: ...
+```
+
+`timeline.overlay(at_step=None, *, include_edges=True, include_episodes=True)`
+creates a mutable, copy-on-write in-memory overlay over a `TimelineSnapshot` for
+zero-SQL hypothetical rollouts and action evaluation. `apply_delta()` mutates
+the overlay in place (entities, aliases, directed edges, tombstones, episodes);
+`fork()` clones it for branching lookahead; `to_snapshot()` freezes it back into
+an immutable `TimelineSnapshot`.
+
 ### `EngineContext` & `TextProcessor` (internal)
 
 `EngineContext` is the immutable dependency bundle shared by `World` and every
@@ -1248,10 +1284,31 @@ def query_awareness(self, target_type: TargetType, target_key: str, *,
                     agent_kinds: Sequence[str] = ("character", "agent"),
                     epistemic_default: Literal["closed", "open"] | None = None,
                     sources: Collection[EpistemicSource] | None = None) -> TargetAwarenessReport: ...
+
+def record_presumed_observation(self, step: int, *, observer_id: str,
+                                presumed_observers: Sequence[str],
+                                target_type: TargetType, target_key: str,
+                                status: EpistemicStatus = "active",
+                                source: EpistemicSource = "perception",
+                                representation: EpistemicRepresentation = "explicit",
+                                as_of_step: int | None = None,
+                                believed_payload: dict[str, Any] | None = None,
+                                is_deceptive: bool = False,
+                                metadata: dict[str, Any] | None = None) -> list[int]: ...
+
+def trace_prefixes(self, observer_chain: Sequence[str], *,
+                   at_step: int | None = None,
+                   target_type: TargetType | None = None,
+                   target_key: str | None = None) -> PrefixSupportTrace: ...
 ```
 
 `record_belief()` and `record_common_knowledge()` compute a zero-leak
 `believed_embedding` at write time when an episode override summary is present.
+`propagate_episode_awareness(..., co_present=...)` records Order-2 awareness
+between listeners, informers, and co-present witnesses; `record_presumed_observation()`
+records that `observer_id` believes each `presumed_observer` observed the target.
+`trace_prefixes()` resolves every prefix of `observer_chain` plus lower-order
+shortcuts (`PrefixSupportTrace`, `PrefixSupport`).
 `diff()` with `perspective="subjective"` compares `[A]` against `[A, B]` without
 exposing ground truth; `perspective="omniscient"` compares `[A]` against `[B]`
 and attaches `ground_truth_value`.
@@ -1371,8 +1428,10 @@ prompt_version=None, extra=None)` is the companion helper (exported from
 from canonarc.epistemics import (
     POVSpec, ResolvedPOV, EpistemicProjector,
     GraphProjection, MentionProjection,
+    PrefixSupport, PrefixSupportTrace,
     project_scene_for_pov, resolve_epistemic_disguises,
     resolve_pov, epistemic_diff, query_awareness, collect_omniscient_beliefs,
+    trace_prefixes,
 )
 ```
 
@@ -1457,10 +1516,19 @@ query_awareness(store, timeline_id, cutoff_step, target_type, target_key, *,
                 epistemic_default="open", sources=None) -> TargetAwarenessReport
 
 collect_omniscient_beliefs(store, timeline_id, cutoff_step) -> list[ResolvedBelief]
+
+trace_prefixes(store, timeline_id, cutoff_step, observer_chain, *,
+               target_type=None, target_key=None,
+               include_ground_truth=False, include_episodes=True) -> PrefixSupportTrace
 ```
 
+`PrefixSupportTrace` (`observer_chain`, `at_step`, `prefixes: tuple[PrefixSupport, ...]`,
+`effective_order`, `target_type`, `target_key`) inspects every prefix of an
+observer chain independently, flagging lower-order shortcuts (`PrefixSupport.is_shortcut`)
+when a deeper chain is unsupported (`supported=False`).
 The same behavior is exposed on a timeline as
-`timeline.epistemics.resolve_pov(...)`, `.diff(...)`, `.query_awareness(...)`.
+`timeline.epistemics.resolve_pov(...)`, `.diff(...)`, `.query_awareness(...)`,
+and `.trace_prefixes(...)`.
 
 ---
 
@@ -1770,6 +1838,7 @@ Every adapter implements:
 | `SimulationAdapter` | Multi-agent simulations | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
 | `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, `deduplicate_voice_against_episodes=True`, epistemic-safe defaults |
 | `NarrativeToMAdapter` | Prose Theory-of-Mind | slim extraction schema (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS`) |
+| `SocialDeductionAdapter` | Hidden-role, courtroom & negotiation games | `focal_entity_id`, `action_predicates`, `private_predicates`, `max_discussion_episodes`, `include_tentative_turn_plan`, `include_board_invariants`, `tentative_turn_plan`, `board_invariants`, `digest_predicates`, `include_phase_digests`, `max_digest_episodes`, `exclude_consolidated_discussion`, stable cacheable prompt prefix |
 | `SituatedPromptAdapter` | Composable wrapper for any `PromptAdapter` | `include_digest_when_no_intent`, `section_header`, `render_turn(ctx, *, digest=None, intent=None)` (+ `format_situated_block`, `DEFAULT_SITUATED_SECTION_HEADER`) |
 
 Pure policy factories (`canonarc.presets`):
@@ -1780,7 +1849,15 @@ translation_config(**overrides) -> WorldPolicy
 simulation_config(**overrides) -> WorldPolicy
 conversational_config(**overrides) -> WorldPolicy
 narrative_tom_config(**overrides) -> WorldPolicy
+social_deduction_config(**overrides) -> WorldPolicy
 ```
+
+Zero-LLM phase consolidation helpers (`canonarc.presets`):
+`PhaseDigestConsolidator` (implements `EpisodeConsolidator` using
+`CanonicalSpeechActParser` to condense a completed phase's discussion without
+dropping public mechanical actions or private knowledge),
+`build_phase_digest_episode(episodes, *, phase_id, episode_id=None, predicate="phase_digest", consolidator=None, entity_names=...) -> EpisodeInput | None`,
+and `DEFAULT_DIGEST_PREDICATES`.
 
 Custom adapters implement the `PromptAdapter` protocol
 (`ContextRenderer.render` + `extraction_instructions` + `extraction_schema`) and
@@ -1863,7 +1940,7 @@ class AuditService:
                     include_rules=None, exclude_rules=None,
                     min_severity="info", lang=None,
                     include_all_timeline_entities=False,
-                    label=None) -> AuditReport: ...
+                    label=None, speech_acts: Sequence[object] = ()) -> AuditReport: ...
 
     def audit_timeline(self, *, from_step=0, to_step=None, texts=None,
                        text_provider=None, rules=None, include_rules=None,
@@ -1884,18 +1961,20 @@ Built-in rules: `ExonymLeakRule`, `TargetTermComplianceRule`,
 `RegisterVocabularyDriftRule` (`default_audit_rules()`), plus opt-in
 `ScriptConsistencyRule`, `PlaceholderPreservationRule`,
 `UntranslatedSourceRule`, `OmissionGuardRule`,
-`PublicEvidencePlausibilityRule`, and `PrivateEpisodeLeakRule`. Rules whose
-`required_tiers` are disabled by the active `GraphPolicy` are skipped
-automatically. `run_audit_draft()` forwards `StepContext.view`,
-`background_edges`, and (when a Tier-6 rule is active) `all_episodes` onto
-`AuditContext`.
+`PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`,
+`SelfContradictionRule`, `CounterfactualInformationLeakRule`, and
+`StateAndLedgerFactRule` (with helper `soften_non_deductive_clearance()`).
+Rules whose `required_tiers` are disabled by the active `GraphPolicy` are
+skipped automatically. `run_audit_draft()` forwards `StepContext.view`,
+`background_edges`, optional `speech_acts`, and (when a Tier-6 rule is active)
+`all_episodes` onto `AuditContext`.
 
 Typed reports & helpers: `AuditIssue`, `AuditReport` (with `passed`,
 `error_count`, `format_repair_instructions()`, `render()`, `export()`,
 `to_json()`/`to_jsonl()`/`to_csv()`), `DuplicateCandidate`, `AuditContext`
-(including `view`, `all_episodes`, `background_edges`), `CallableAuditRule`,
-`AuditSeverity`, `AuditExportFormat`, `StepTextEntry`, `StepTextProvider`,
-`build_audit_context`, `infer_audit_export_format`.
+(including `view`, `all_episodes`, `background_edges`, `speech_acts`),
+`CallableAuditRule`, `AuditSeverity`, `AuditExportFormat`, `StepTextEntry`,
+`StepTextProvider`, `build_audit_context`, `infer_audit_export_format`.
 
 ---
 
@@ -1990,14 +2069,20 @@ class JointAssignmentSpace:
 
     @classmethod
     def from_label_counts(cls, entities, label_counts, *,
-                          pinned_labels=None) -> JointAssignmentSpace: ...
+                          pinned_labels=None,
+                          world_predicate=None) -> JointAssignmentSpace: ...
     @classmethod
     def from_assignments(cls, entities, assignments, *,
                          prior_weights=None) -> JointAssignmentSpace: ...
     def copy(self) -> JointAssignmentSpace: ...
     def support_size(self) -> int: ...
+    def entity_label_mask(self, entity_id, labels) -> np.ndarray: ...
+    def conditioned_on_mask(self, valid_mask: np.ndarray) -> JointAssignmentSpace: ...
+    def partition_posteriors(self, partition_ids) -> dict[Hashable, JointAssignmentSpace]: ...
     def add_constraint(self, constraint: SubsetCountConstraint, *,
                        allow_empty_fallback: bool = True) -> bool: ...
+    def apply_evidence_log_odds(self, log_odds, *, weight=1.0,
+                                max_abs_delta=None, center=True) -> bool: ...
     def apply_world_log_likelihoods(self, log_likelihoods, *, temperature=1.0) -> bool: ...
     def apply_world_likelihoods(self, likelihoods, *, likelihood_floor=1e-3,
                                 temperature=1.0) -> bool: ...
@@ -2013,6 +2098,46 @@ class JointAssignmentSpace:
     def map_assignment(self) -> dict[str, str]: ...
     def to_epistemic_updates(self, observer_id, *, relation_type="inferred_role",
                              group_labels=None) -> list[EpistemicUpdate]: ...
+
+class DualEpistemicSpace:
+    # Pairs a common public JointAssignmentSpace with a focal observer's private space
+    def __init__(self, common_public_space: JointAssignmentSpace,
+                 focal_space: JointAssignmentSpace) -> None: ...
+    def public_exposure(self, entity_id, target_labels) -> float: ...
+    def focal_exposure(self, entity_id, target_labels) -> float: ...
+    def partition_exposure(self, observer_partition_fn, target_entity_id,
+                           target_labels, *, aggregation="focal_expected",
+                           assignment=None, partition_id=None) -> float: ...
+    def partition_exposure_by_world(self, observer_partition_fn, target_entity_id,
+                                    target_labels, *, space="public") -> np.ndarray: ...
+    def project_public_log_odds(self, public_values, *, center=True) -> np.ndarray: ...
+    def counterfactual_exposure_delta(self, hypothetical_log_odds, entity_id=None,
+                                      target_labels=None, *, target_entity_id=None,
+                                      perspective="auto", view=None,
+                                      observer_partition_fn=None,
+                                      aggregation="focal_expected",
+                                      assignment=None, partition_id=None,
+                                      apply_to="auto", weight=1.0,
+                                      max_abs_delta=None, center=True) -> float: ...
+
+class RoundEvidenceAccumulator:
+    # Batches and caps per-round log-odds / likelihood / constraint updates before commit
+    def __init__(self, space: JointAssignmentSpace | None = None, *,
+                 max_abs_delta: float | None = 1.0, weight: float = 1.0,
+                 center: bool = True) -> None: ...
+    def add(self, round_key, log_odds, *, weight=1.0, space=None) -> None: ...
+    def add_log_odds(self, round_key, log_odds, *, weight=1.0, space=None) -> None: ...
+    def add_world_likelihoods(self, round_key, likelihoods, *,
+                              likelihood_floor=1e-3, weight=1.0, space=None) -> None: ...
+    def add_world_log_likelihoods(self, round_key, log_likelihoods, *,
+                                  weight=1.0, space=None) -> None: ...
+    def add_constraint(self, round_key, constraint: SubsetCountConstraint) -> None: ...
+    def preview_space(self, round_key=None, *, space=None) -> JointAssignmentSpace: ...
+    def commit(self, round_key, *, space=None) -> bool: ...
+    def commit_round(self, round_key, *, space=None) -> bool: ...
+    def commit_all(self, *, space=None) -> list[bool]: ...
+    def flush(self, *, space=None) -> list[bool]: ...
+    def discard(self, round_key) -> bool: ...
 
 @dataclass(frozen=True)
 class GoalInferenceResult:
@@ -2041,7 +2166,203 @@ infer_actor_goals(timeline, *, observer_id, actor_id, client,
                   min_posterior=0.65, relation_type="inferred_goal",
                   apply=False, max_tokens=1024, llm_temperature=0.0)
     -> GoalInferenceResult
+
+revise_edge_credence(timeline, *, observer_id, target_id,
+                     relation_type="credence", likelihood_ratio=1.0,
+                     default_credence=None, min_credence=0.05,
+                     max_credence=1.0, reason="", apply=False,
+                     at_step=None, step=None, metadata=None) -> float
 ```
+
+### Canonical speech-act parser (`canonarc.analysis.speech_acts`)
+
+Exported from `canonarc.analysis`:
+
+```python
+SpeechActKind = Literal[...]  # endorse, oppose, propose, vote, accuse, clear, claim_action, ...
+
+@dataclass(frozen=True)
+class SpeechAct:
+    kind: SpeechActKind
+    actor_id: str = ""
+    targets: tuple[str, ...] = ()
+    candidate_target_sets: tuple[tuple[str, ...], ...] = ()
+    claimed_actor_id: str | None = None
+    action: str | None = None
+    scope_ref: str | None = None
+    confidence: float = 1.0
+    source_text: str = ""
+    metadata: dict[str, Any] = ...
+    # helpers: coerce(), from_json(), from_mapping(), to_dict(), to_json(),
+    #          semantic_key(), without_self_targets(), to_commitment(...)
+
+class CanonicalSpeechActParser:
+    def __init__(self, *, entity_id_for_index=None, num_players=None,
+                 entity_patterns=None, entity_aliases=None,
+                 default_scope_ref=None) -> None: ...
+    def parse(self, text: str, *, actor_id="", scope_ref=None,
+              structured_acts=None, structured_json=None,
+              speech_acts=None) -> list[SpeechAct]: ...
+    def parse_surface(self, text: str, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
+    def parse_structured(self, payload: Any, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
+    def merge(self, text: str, structured_acts: Any, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
+    # aliases: extract(), extract_surface(), parse_json(), merge_json(),
+    #          resolve_index(), resolve_target()
+```
+
+Bridge & normalization helpers: `speech_acts_to_commitments(speech_acts, *, actor_id=None, step=0, episode_id="", scope_key=None) -> list[StatedCommitment]`, `coerce_candidate_target_sets(...)`, `normalize_action_name(value)`, `normalize_scope_ref(value)`.
+
+### Contradiction detection (`canonarc.analysis.contradictions`)
+
+Exported from `canonarc.analysis`:
+
+```python
+ContradictionKind = Literal["say_vs_do", "stance_reversal"]
+CommitmentKind = Literal[...]
+ActionPolarity = Literal["support", "oppose", "neutral"]
+
+@dataclass(frozen=True)
+class StatedCommitment:
+    actor_id: str
+    step: int
+    episode_id: str
+    kind: CommitmentKind
+    candidate_target_sets: tuple[frozenset[str], ...]
+    polarity: float = 1.0
+    scope_key: Hashable | None = None
+    summary: str = ""
+
+@dataclass(frozen=True)
+class ObservedAction:
+    actor_id: str
+    step: int
+    episode_id: str
+    action_kind: str
+    target_ids: frozenset[str]
+    polarity: ActionPolarity
+    forced: bool = False
+    scope_key: Hashable | None = None
+    summary: str = ""
+
+@dataclass(frozen=True)
+class ContradictionRecord:
+    contradiction_id: str
+    kind: ContradictionKind
+    actor_id: str
+    target_ids: frozenset[str]
+    commitment_step: int
+    action_step: int
+    commitment_episode_id: str
+    action_episode_id: str
+    severity: float
+    summary: str
+    metadata: dict[str, Any] = ...
+    scope_key: Hashable | None = None
+
+class ContradictionDetector:
+    def __init__(self, *, commitment_extractor: CommitmentExtractor | None = None,
+                 action_extractor: ActionExtractor | None = None,
+                 intervening_evidence_predicate: InterveningEvidencePredicate | None = None,
+                 max_step_window: int = 3, flip_threshold: float = 0.6,
+                 min_prior_stance: float = 0.0) -> None: ...
+    def detect(self, episodes=(), edges=(), *, actor_ids=None,
+               observer_id=None) -> list[ContradictionRecord]: ...
+```
+
+Helpers: `detect_contradictions(episodes=(), edges=(), ...) -> list[ContradictionRecord]`, `contradictions_to_edge_deltas(observer_id, records, *, existing_edges=(), relation_type="contradiction") -> list[EdgeDelta]`, `contradictions_to_epistemic_updates(observer_id, records, *, relation_type="contradiction") -> list[EpistemicUpdate]`. Callable protocols: `CommitmentExtractor`, `ActionExtractor`, `InterveningEvidencePredicate`.
+
+### Quantal best-response engine (`canonarc.analysis.game_theory`)
+
+Exported from `canonarc.analysis`:
+
+```python
+class GameMechanicsSpec(Protocol):
+    def entities(self, config: Any) -> tuple[str, ...]: ...
+    def label_counts(self, config: Any) -> Mapping[str, int]: ...
+    def initial_observation(self, assignment: Mapping[str, str], entity_id: str, config: Any) -> Hashable: ...
+    def hard_constraints(self, event: Any, config: Any) -> Sequence[SubsetCountConstraint]: ...
+    def legal_actions(self, decision_kind: str, public_state: Any, actor_id: str) -> Sequence[Any]: ...
+    def evaluate_primitive_payoff(self, decision_kind: str, action: Any, public_state: Any,
+                                  actor_id: str, world_beliefs: JointAssignmentSpace,
+                                  exposure_view: DualEpistemicSpace) -> ActionValuation: ...
+
+@dataclass(frozen=True)
+class CollectiveMechanism:
+    mode: Literal["proposal", "ratification"]
+    voters: tuple[str, ...]
+    approval_threshold: int
+    ratify_decision_kind: str = "vote_on_team"
+    approve_action: Any = True
+    reject_action: Any = False
+    forced_approval: bool = False
+    proposal_state: Any = None
+
+@dataclass(frozen=True)
+class ActionValuation:
+    action: Any
+    decision_kind: str = ""
+    mechanical_value: float = 0.0
+    continuation_value: float = 0.0
+    terminal_exposure_value: float = 0.0
+    exposure_delta: float = 0.0
+    exposure_rent: float = 0.0
+    mimicry_penalty: float = 0.0
+    breach_penalty: float = 0.0
+    payoff_adjustment: float = 0.0
+    approval_probability: float = 1.0
+    pivotality: float = 1.0
+    total_value: float = 0.0
+    breach: bool = False
+    breakdown: Mapping[str, Any] = ...
+
+@dataclass(frozen=True)
+class PolicyDistribution:
+    decision_kind: str
+    actor_id: str
+    actions: tuple[Any, ...]
+    valuations: tuple[ActionValuation, ...]
+    probabilities: tuple[float, ...]
+    beta: float = 1.0
+    epsilon: float = 0.0
+    # helpers: probability(action), value(action), ranked()
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    action: Any
+    margin: float
+    confident: bool
+    ranked_valuations: tuple[ActionValuation, ...] = ()
+    near_tied_valuations: tuple[ActionValuation, ...] = ()
+    distribution: PolicyDistribution | None = None
+    # helpers: admissible_valuations(max_regret), to_dict()
+
+class QuantalBestResponseEngine:
+    def __init__(self, spec: GameMechanicsSpec, config: Any = None, *,
+                 beta=4.0, likelihood_beta=None, speech_likelihood_beta=None,
+                 epsilon=0.05, level=2, world_beliefs=None, exposure_view=None,
+                 exposure_weight=exposure_weight, breach_cost=1.0,
+                 urgency_fn=None, commitment_provider=None,
+                 intervening_evidence_predicate=None, likelihood_level=None,
+                 illegal_likelihood=1e-4, entity_id_for_index=None,
+                 max_ranked=None, committee_beta=None, mimicry_weight=0.0,
+                 speech_evidence_weight=0.2) -> None: ...
+    def bind(self, *, world_beliefs=None, exposure_view=None) -> QuantalBestResponseEngine: ...
+    def action_policy(self, decision_kind, public_state, actor_id, **kwargs) -> PolicyDistribution: ...
+    def valuate_action(self, decision_kind, action, public_state, actor_id, **kwargs) -> ActionValuation: ...
+    def choose_action(self, decision_kind, public_state, actor_id, **kwargs) -> Any: ...
+    def decide_or_escalate(self, decision_kind, public_state, actor_id, margin_threshold, **kwargs) -> PolicyDecision: ...
+    def action_log_odds(self, actor_id, decision_kind=None, chosen_action=None, **kwargs) -> np.ndarray: ...
+    def speech_act_log_odds(self, speech_act, **kwargs) -> np.ndarray: ...
+    def observe_action(self, accumulator, round_key, actor_id, ...) -> np.ndarray: ...
+    def observe_speech_act(self, accumulator, round_key, speech_act, ...) -> np.ndarray: ...
+    def observe_speech_acts(self, accumulator, round_key, speech_acts, ...) -> list[np.ndarray]: ...
+    def observe_dual_action(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[np.ndarray, np.ndarray | None]: ...
+    def observe_dual_speech_acts(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[list[np.ndarray], list[np.ndarray]]: ...
+    def observe_dual_outcome(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[np.ndarray | None, np.ndarray | None]: ...
+    def counterfactual_outcome_space(self, space, event, *, weight=1.0, likelihood_floor=1e-3) -> JointAssignmentSpace: ...
+```
+
+Default urgency curve helper: `exposure_weight(urgency, *, base=1.0, slope=2.0, cap=6.0) -> float`.
 
 ### `ConversationalAnalysisService`
 
@@ -2050,7 +2371,8 @@ helpers as methods: `detect_joining_participants`,
 `detect_recently_joined_participants` *(note: defaults to `window_steps=3` on
 the service vs. `window_steps=2` on the standalone function)*,
 `find_unobserved_episodes`, `get_presence_segments`, `get_absence_intervals`,
-`get_segment_cohort`, `link_recap_or_overhearing`, and `infer_actor_goals`.
+`get_segment_cohort`, `link_recap_or_overhearing`, `infer_actor_goals`,
+`detect_contradictions`, and `revise_edge_credence`.
 (It does not expose the standalone `build_recap_overhearing_prompt` helper.)
 The presence/cohort helpers report *physical presence/witness cohorts*; for
 *epistemic knowledge* use `timeline.epistemics.resolve_pov()` or
@@ -2124,7 +2446,9 @@ exemplars, and epistemic override embeddings.
 - `CallableExtractor(fn=None, *, messages_fn=None, model=None, system_prompt=None,
   max_retries=1, repair_fn=None, on_usage=None, ...)`.
 - `OpenAICompatibleExtractor(*, model="gpt-4o-mini", ..., on_usage=None)` with
-  `.from_lmstudio()`, `.from_gemini()`, `.from_deepseek()`.
+  `.from_lmstudio()`, `.from_gemini()`, `.from_deepseek()` (automatically retries
+  transient HTTP status codes and dropped keep-alive connections such as
+  `RemoteDisconnected`).
 - `CachedDeltaExtractor(extractor, cache_dir, *, model_id=None,
   system_prompt=None, bypass_cache=False)` — content-addressed SHA-256 disk cache.
   Cache misses capture usage inside a locally scoped, `ContextVar`-backed
