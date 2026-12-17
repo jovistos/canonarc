@@ -269,3 +269,65 @@ def test_third_party_roster_description_is_not_speaker_intent() -> None:
     rosters = [act for act in acts if act.kind == "intend_include"]
     assert len(rosters) == 1
     assert rosters[0].candidate_target_sets == (("player_0", "player_1"),)
+
+
+def test_subclause_exclusion_does_not_flip_a_leading_proposal() -> None:
+    parser = CanonicalSpeechActParser(num_players=5)
+    for text in (
+        "I'll propose Player 2 and myself — a trusted veteran plus a new set "
+        "of eyes, no repeat of the rejected pairing",
+        "I'll propose Player 2 and myself, no repeat of the rejected pairing",
+        "I'll propose Player 2 and myself, without the failed pair",
+    ):
+        acts = parser.parse(text, actor_id="player_4")
+        rosters = [act for act in acts if act.kind in {"intend_include", "intend_exclude"}]
+        assert [act.kind for act in rosters] == ["intend_include"], text
+        assert rosters[0].candidate_target_sets == (("player_2", "player_4"),), text
+        assert not any(act.kind == "intend_exclude" for act in acts), text
+
+
+def test_subclause_boundaries_isolate_opposite_stances() -> None:
+    acts = _acts("I trust Player 2 — I don't trust Player 3.")
+    assert any(act.kind == "endorse" and act.targets == ("player_2",) for act in acts)
+    assert any(act.kind == "accuse" and act.targets == ("player_3",) for act in acts)
+
+    for text in (
+        "I trust Player 2, while Player 3 is suspicious.",
+        "I trust Player 2, whereas Player 3 is shady.",
+        "I trust Player 2, but Player 3 is suspicious.",
+    ):
+        acts = _acts(text)
+        assert any(act.kind == "endorse" and act.targets == ("player_2",) for act in acts), text
+        assert any(act.kind == "accuse" and act.targets == ("player_3",) for act in acts), text
+
+
+def test_explicit_exclusion_after_split_is_still_parsed() -> None:
+    acts = _acts("I'll propose Player 2 and myself — not including Player 3")
+    kinds = {act.kind for act in acts}
+    assert "intend_include" in kinds
+    assert any(
+        act.kind == "intend_exclude" and "player_3" in act.targets for act in acts
+    )
+
+
+def test_proven_clean_claim_is_narrow_not_any_proof_clean_cooccurrence() -> None:
+    for text in (
+        "A clean quest proves little.",
+        "The proven pair should stay together.",
+        "I'm clean and proved it on Mission 3.",
+        "Two clean quests are the only evidence we have.",
+        "If it succeeds, Player 2 is cleared.",
+    ):
+        assert not any(
+            act.kind == "claim_proven_clean" for act in _acts(text)
+        ), text
+
+    for text in (
+        "Mission 1 proved Players 0 and 2 clean.",
+        "Player 1 and Player 2 are proven clean.",
+        "Two clean quests already cleared Player 1 and Player 2.",
+        "The proven-clean pair [1, 2] should stay.",
+    ):
+        assert any(
+            act.kind == "claim_proven_clean" for act in _acts(text)
+        ), text
