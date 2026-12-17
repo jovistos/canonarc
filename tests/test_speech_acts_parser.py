@@ -274,8 +274,10 @@ def test_third_party_roster_description_is_not_speaker_intent() -> None:
 def test_subclause_exclusion_does_not_flip_a_leading_proposal() -> None:
     parser = CanonicalSpeechActParser(num_players=5)
     for text in (
-        "I'll propose Player 2 and myself — a trusted veteran plus a new set "
-        "of eyes, no repeat of the rejected pairing",
+        (
+            "I'll propose Player 2 and myself — a trusted veteran plus a new set "
+            "of eyes, no repeat of the rejected pairing"
+        ),
         "I'll propose Player 2 and myself, no repeat of the rejected pairing",
         "I'll propose Player 2 and myself, without the failed pair",
     ):
