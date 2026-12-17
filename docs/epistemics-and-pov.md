@@ -533,10 +533,15 @@ assert charlie["ep_vault"].believed_value == "Bob told Charlie the vault code is
 assert charlie["ep_distrust"].truth_status == "aligned"
 ```
 
-2. **Optional Join/Re-Entry Linker (`link_recap_or_overhearing(...)`):**
+2. **Order-2 Witness/Informer Awareness & Prefix Support Tracing (`record_presumed_observation`, `trace_prefixes`):**
+   - `propagate_episode_awareness(..., co_present=...)` automatically tracks Order-2 awareness between listeners, informers (`metadata["informed_by"]`), and co-present witnesses so a room witness knows that a listener was told, and an overhearing listener knows who in the room witnessed the event.
+   - `timeline.epistemics.record_presumed_observation(step, observer_id=..., presumed_observers=..., target_type=..., target_key=...)` explicitly records Order-2 chains `[observer_id, other]` when one agent presumes others observed a fact.
+   - `timeline.epistemics.trace_prefixes(observer_chain, *, at_step=None, target_type=None, target_key=None)` (or standalone `trace_prefixes(...)` from `canonarc.epistemics`) independently resolves every prefix of an observer chain (`[A]`, `[A, B]`, `[A, B, C]`), returning a `PrefixSupportTrace` with per-prefix `PrefixSupport` entries (`supported`, `is_shortcut`, `effective_order`) so callers can tell whether a 2nd/3rd-order belief is genuinely grounded or fell back to a lower-order shortcut.
+
+3. **Optional Join/Re-Entry Linker (`link_recap_or_overhearing(...)`):**
    For conversational pipelines that want automatic linking without brittle text regexes:
    - Uses `detect_joining_participants()` (pure graph `location_id` transition check) and `find_unobserved_episodes()` to trigger **only** when a previously absent participant joins or speaks (0 LLM calls on normal turns).
-   - Prompts any `JsonCompletionClient` or callable with the current turn, the joining/present participants, and the joining participant's missed episodes (plus optional `prior_turns`), strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard.
+   - Prompts any `JsonCompletionClient` or callable with the current turn, the joining/present participants, and the joining participant's missed episodes (plus optional `prior_turns`), strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard — pairing overhearing listeners with room witnesses for Order-2 awareness.
    - `ConversationalAnalysisService(timeline)` wraps these helpers as methods, and `build_recap_overhearing_prompt(...)` builds the linker prompt directly if you manage completion calls yourself.
 
 ```python
@@ -553,7 +558,7 @@ updates = link_recap_or_overhearing(
 )
 ```
 
-3. **Presence-Segment & Absence-Cohort Helpers (`get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`):**
+4. **Presence-Segment & Absence-Cohort Helpers (`get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`):**
    Compute contiguous physical presence/absence spans and segment-level participant cohorts directly from committed `location_id` state and episode witnesses (zero LLM calls, zero external metadata):
 
 ```python
@@ -577,18 +582,21 @@ assert cohort.always_absent == ("char_sally",)
 
 ---
 
-## 10. Abductive Goal Inversion & Joint-Assignment Inference (`canonarc.analysis.inference`)
+## 10. Abductive Inference, Strategic Reasoning & Contradiction Detection (`canonarc.analysis`)
 
-Theory-of-Mind reasoning often requires working *backward* from observed actions and group constraints to hidden roles, motives, or goals. `canonarc.analysis` ships two Layer 3 abductive primitives (both using only the public `Timeline` API):
+Theory-of-Mind reasoning often requires working *backward* from observed actions, public speech acts, and group constraints to hidden roles, motives, or optimal strategic responses. `canonarc.analysis` ships a complete Layer 3 strategic-inference stack (all built purely on top of the public `Timeline` API):
 
-### 10.1 Exact Finite Joint-Assignment Factor Engine (`JointAssignmentSpace`)
+### 10.1 Exact Finite Joint-Assignment Engine, Dual Epistemic Spaces & Credence Revision (`canonarc.analysis.inference`)
 
-`JointAssignmentSpace` maintains an exact dense NumPy log-weight distribution over finite hidden-role or latent-trait assignment worlds (e.g. culprit hypotheses in a mystery or role layouts in social deduction):
+`JointAssignmentSpace` maintains a vectorized NumPy log-weight distribution over finite hidden-role or latent-trait assignment worlds (e.g. culprit hypotheses in a mystery or role layouts in social deduction):
 
-- **Constructors:** `JointAssignmentSpace.from_label_counts(entities, label_counts, *, pinned_labels=None)` enumerates all multiset permutations satisfying global counts and known pins; `JointAssignmentSpace.from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
+- **Constructors:** `JointAssignmentSpace.from_label_counts(entities, label_counts, *, pinned_labels=None, world_predicate=None)` enumerates all multiset permutations satisfying global counts, pins, and optional predicates; `JointAssignmentSpace.from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
 - **Hard N-ary constraints (`SubsetCountConstraint`):** `space.add_constraint(SubsetCountConstraint(entities=..., target_labels=..., min_count=..., max_count=..., reason=...))` hard-eliminates violating worlds (`-inf` log-weight). With `allow_empty_fallback=True` (default), a conflicting constraint preserves the pre-conflict distribution and sets `space.conflict_detected = True` instead of collapsing to `NaN`.
-- **Log-space Bayesian updates:** `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, and `apply_entity_likelihoods(entity_id, label_likelihoods, ...)`. The likelihood floor prevents a single noisy cue from permanently zero-locking a valid world.
-- **Exact queries:** `marginals()`, `group_marginals(target_labels)`, `prob_subset_count(subset, target_labels, *, min_count=0, max_count=None)`, `subset_count_bounds(...)`, `prob_entity_label(entity_id, labels)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
+- **Log-space Bayesian updates & conditioning:** `apply_evidence_log_odds(log_odds, *, weight=1.0, max_abs_delta=None, center=True)`, `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, `apply_entity_likelihoods(entity_id, label_likelihoods, ...)`, `conditioned_on_mask(valid_mask)`, and `partition_posteriors(partition_ids)`.
+- **Exact queries:** `marginals()`, `group_marginals(target_labels)`, `prob_subset_count(subset, target_labels, *, min_count=0, max_count=None)`, `subset_count_bounds(...)`, `prob_entity_label(entity_id, labels)`, `entity_label_mask(...)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
+- **Dual epistemic spaces (`DualEpistemicSpace`):** Pairs a `common_public_space` with a focal observer's private `focal_space` to measure `public_exposure(...)`, `focal_exposure(...)`, `partition_exposure(...)`, and `counterfactual_exposure_delta(hypothetical_log_odds, ...)` — quantifying how much a candidate public action or utterance would expose a private secret to other observers.
+- **Per-round evidence batching (`RoundEvidenceAccumulator`):** Buffers per-round log-odds, world likelihoods, and hard constraints (`add_log_odds`, `add_world_likelihoods`, `add_constraint`, `preview_space`) and commits them with capped per-round shift (`max_abs_delta`) via `commit(round_key)` / `flush()`.
+- **Bayesian edge credence revision (`revise_edge_credence`):** Updates an `observer_id -> target_id` edge's scalar credence in log-odds space given a `likelihood_ratio` (clamped to `[min_credence, max_credence]`), with `apply=True` writing back an `EdgeDelta` (also bound on `ConversationalAnalysisService.revise_edge_credence(...)`).
 - **Edge-targeted write-back (`to_epistemic_updates`):** Emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(observer_id, entity_id, relation_type), source="inference", ...)` for each non-self entity. Targeting an edge (`relation_type="inferred_role"` by default) ensures later direct perceptions of the entity never clobber the observer's inferred-role posterior.
 
 ```python
@@ -644,3 +652,15 @@ result = svc.infer_actor_goals(
     candidate_hypotheses=("sabotage the council", "protect the border"),
 )
 ```
+
+### 10.3 Canonical Speech-Act Parsing & Contradiction Detection (`speech_acts`, `contradictions`)
+
+- **`CanonicalSpeechActParser` (`canonarc.analysis.speech_acts`):** Deterministically parses public dialogue into structured `SpeechAct` records (endorsements, oppositions, roster proposals, accusations, clearances, action claims) and merges optional LLM-emitted JSON acts (`parse`, `parse_surface`, `parse_structured`, `merge`), with guards that avoid misparsing ordinary discussion prose as hard roster commitments. `speech_acts_to_commitments(...)` bridges `SpeechAct` records directly into `StatedCommitment` records.
+- **`ContradictionDetector` (`canonarc.analysis.contradictions`):** Deterministically flags `say_vs_do` breaches (e.g., publicly endorsing a roster then voting against it without intervening evidence) and `stance_reversal` flips across `EpisodeRecord` and `DirectedEdgeRecord` histories. Exposed as `detect_contradictions(...)` and `ConversationalAnalysisService(tl).detect_contradictions(...)`, with `contradictions_to_edge_deltas(...)` and `contradictions_to_epistemic_updates(...)` for graph write-back.
+
+### 10.4 Domain-General Quantal Best-Response Engine (`canonarc.analysis.game_theory`)
+
+For hidden-role games, negotiation, and strategic multi-agent simulations, `QuantalBestResponseEngine` pairs any declarative `GameMechanicsSpec` (entities, label counts, initial observations, hard constraints, legal actions, primitive payoffs, optional `CollectiveMechanism` ratification) with `JointAssignmentSpace` and `DualEpistemicSpace`:
+
+- **Level-$k$ quantal best response:** `action_policy()`, `valuate_action()`, `choose_action()`, and `decide_or_escalate(decision_kind, public_state, actor_id, margin_threshold)` compute `ActionValuation` breakdowns (mechanical value, continuation value, counterfactual exposure rent weighted by `exposure_weight(urgency)`, mimicry penalty, commitment breach penalty, approval probability, and pivotality) and return a `PolicyDistribution` or `PolicyDecision` (so high-confidence moves can execute zero-LLM while near-ties escalate to an LLM).
+- **Self-consistent observation updates:** `action_log_odds()`, `speech_act_log_odds()`, `observe_action()`, `observe_speech_acts()`, and dual-space helpers (`observe_dual_action()`, `observe_dual_speech_acts()`, `observe_dual_outcome()`) invert the same behavioral model into `RoundEvidenceAccumulator` Bayesian updates — keeping public and private belief spaces synchronized without ad-hoc heuristics.
