@@ -1131,19 +1131,42 @@ class QuantalBestResponseEngine:
             return 0.0
         dual = DualEpistemicSpace(public_space, posterior)
         values: list[float] = []
-        for action in legal:
-            primitive = self._primitive(
-                ratify_kind,
-                action,
-                state,
-                voter,
-                posterior,
-                dual,
-            )
-            value = self._primitive_base(primitive)
+        fast_values: list[float] | None = None
+        fast_evaluator = getattr(self.spec, "evaluate_action_values", None)
+        if callable(fast_evaluator):
+            try:
+                raw_values = fast_evaluator(
+                    ratify_kind,
+                    legal,
+                    state,
+                    voter,
+                    posterior,
+                    dual,
+                )
+                if raw_values is not None:
+                    candidate_values = [float(value) for value in raw_values]
+                    if len(candidate_values) == len(legal) and all(
+                        math.isfinite(value) for value in candidate_values
+                    ):
+                        fast_values = candidate_values
+            except Exception:  # noqa: BLE001 - optional performance hook
+                fast_values = None
+        if fast_values is not None:
+            values = fast_values
+        else:
+            for action in legal:
+                primitive = self._primitive(
+                    ratify_kind,
+                    action,
+                    state,
+                    voter,
+                    posterior,
+                    dual,
+                )
+                values.append(self._primitive_base(primitive))
+        for index, action in enumerate(legal):
             if self._breach(ratify_kind, action, state, voter, commitments):
-                value -= self.breach_cost
-            values.append(value)
+                values[index] -= self.breach_cost
         probabilities = self._softmax(values, beta=beta)
         probability = float(probabilities[approval_index])
         if proposer_id is not None and str(proposer_id) == str(voter):
@@ -2538,7 +2561,10 @@ class QuantalBestResponseEngine:
             actor_dual = DualEpistemicSpace(public_for_dual, posterior)
             fast_values = None
             fast_evaluator = getattr(self.spec, "evaluate_action_values", None)
-            if callable(fast_evaluator) and level <= 1 and not include_exposure:
+            # Likelihood evaluation always disables collective mechanisms,
+            # cover rent and mimicry, so the vectorized level-1 primitive
+            # values are exact for every level here.
+            if callable(fast_evaluator) and not include_exposure:
                 try:
                     raw_values = fast_evaluator(
                         kind,
