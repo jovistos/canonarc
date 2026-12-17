@@ -424,7 +424,7 @@ You have now mastered every conceptual layer of stateful narrative intelligenceâ
 
 Only two big engineering questions remain for **Part IV â€” Systems Internals, Production Engineering, and Research Evaluation**:
 1. **Under the Hood (Chapter 11):** How does a single zero-server SQLite file resolve branching trees, `prior_state` trajectories, FTS5 search, and resumable crash checkpoints (`plan_resume`) in milliseconds?
-2. **Engineering at Scale (Chapter 12):** How do production teams bootstrap 500-chapter **Series Bibles**, catch translation/continuity/epistemic bugs automatically *before* commit with **11 deterministic QA rules** (5 default + 6 opt-in), prevent duplicate entities, and benchmark narrative AI?
+2. **Engineering at Scale (Chapter 12):** How do production teams bootstrap 500-chapter **Series Bibles**, catch translation/continuity/epistemic/fact bugs automatically *before* commit with **14 deterministic QA rules** (5 default + 9 opt-in), prevent duplicate entities, and benchmark narrative AI?
 
 ---
 
