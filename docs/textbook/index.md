@@ -111,7 +111,7 @@ Rather than jumping between unrelated toy examples, we will build one living sto
 11. [**Chapter 11: Under the Hood — Pluggable Storage, Recursive Lineage SQL, and Resumable Checkpoints**](ch11-under-the-hood-storage-and-recursive-sql.md)
     *`StorageBackend` repositories, SQLite Schema v3, deriving the 3-stage recursive lineage + window-function CTE, FTS5 pre-filtering, `BaseEngineHooks`, and resumable `plan_resume()` checkpoints.*
 12. [**Chapter 12: Engineering & Evaluating at Scale — Series Bibles, Deterministic QA, Entity Hygiene, and Benchmarks**](ch12-engineering-and-evaluating-at-scale.md)
-    *Series Bible bootstrapping and Excel sync, deterministic 11-rule draft repair loops (5 default + 6 opt-in, including epistemic plausibility), `TextPolicy` masking, morphological inflections, fuzzy entity guards, atomic merges, CLI debugging, and long-horizon evaluation.*
+    *Series Bible bootstrapping and Excel sync, deterministic 14-rule draft repair loops (5 default + 9 opt-in, including epistemic plausibility, counterfactual leak, and board/ledger fact rules), `TextPolicy` masking, morphological inflections, fuzzy entity guards, atomic merges, CLI debugging, and long-horizon evaluation.*
 
 ---
 

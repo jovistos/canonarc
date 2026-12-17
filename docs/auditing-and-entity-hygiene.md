@@ -26,7 +26,7 @@ flowchart LR
 
 ## 2. Deterministic QA Engine (`canonarc.audit`)
 
-### 2.1 Built-In Audit Rules (11 Rules)
+### 2.1 Built-In Audit Rules (14 Rules)
 
 Rules whose `required_tiers` are disabled by the active `GraphPolicy` are skipped automatically.
 
@@ -43,6 +43,9 @@ Rules whose `required_tiers` are disabled by the active `GraphPolicy` are skippe
 | `OmissionGuardRule` | `omission_guard` | Opt-in | `target_text` is suspiciously shorter than `source_text` (e.g., dropped sentences or paragraphs). |
 | `PublicEvidencePlausibilityRule` | `public_evidence_plausibility` | Opt-in | Public draft leaks private knowledge via an ungrounded accusation (`ungrounded_private_accusation`) or an exclusive all-ally roster partition (`selective_private_partition`) before shared public evidence exists. |
 | `PrivateEpisodeLeakRule` | `private_episode_leak` | Opt-in | Public draft echoes protected/forbidden terms (`forbidden_public_terms`, `secret_tokens`, etc.) from a non-common-knowledge episode known only to the focal speaker (`private_episode_leak`). |
+| `SelfContradictionRule` | `self_contradiction` | Opt-in | Public draft abruptly reverses the focal speaker's prior public stance without intervening public evidence (including public ballots). |
+| `CounterfactualInformationLeakRule` | `counterfactual_information_leak` | Opt-in | Public speech acts move the common public posterior (`DualEpistemicSpace`) toward a speaker's private secret beyond `max_exposure_delta` (unless waived by urgency). |
+| `StateAndLedgerFactRule` | `state_and_ledger_fact` | Opt-in | Public draft violates active board slot invariants, contradicts the committed public action ledger (proposals, votes, outcomes), or makes a non-deductive clearance claim. |
 
 ### 2.2 Pre-Commit Draft Repair Loop (`audit_draft`)
 
@@ -86,23 +89,32 @@ with World(":memory:") as world:
 
 You can also pass `auditor=AuditService(tl)` directly into `StepRunner(tl, auditor=...)` and call `runner.run_step(..., draft_text=..., audit_draft=True)` to record audit attempts automatically on `StepTrace.audit_reports`.
 
-### 2.3 Epistemic Plausibility & Private-Leak Rules (Opt-In)
+### 2.3 Epistemic Plausibility, Contradiction & Board-Fact Rules (Opt-In)
 
-When generating public dialogue for a character who holds private knowledge (a detective, a spy, a social-deduction role, or a secret-keeper), two opt-in Layer 3 rules catch *knowledge leaks* deterministically before a draft is committed:
+When generating public dialogue for a character who holds private knowledge (a detective, a spy, a social-deduction role, or a secret-keeper), five opt-in Layer 3 rules catch *knowledge leaks*, *unexplained stance flips*, and *board/ledger hallucinations* deterministically before a draft is committed:
 
 1. **`PublicEvidencePlausibilityRule`** (`name="public_evidence_plausibility"`, `required_tiers={1, 2, 6}`)
    - Infers privately known adversaries and allies from the focal speaker's `stance` edges (or accepts explicit `private_adversary_ids` / `private_ally_ids`), excluding targets whose stance is already public via a `facade` edge or shared public evidence.
    - Emits **`ungrounded_private_accusation`** (`accusation_severity="error"`) when a non-question clause makes a negative claim about a privately suspected adversary who has no shared public evidence (`common_knowledge_episode_ids` / `min_public_witnesses`, incriminating predicates/roles/metadata, or custom `public_grounds_predicate`).
-   - Emits **`selective_private_partition`** (`partition_severity="warning"`, controlled by `check_selective_partitions=True`, `min_partition_ally_mentions=2`) when a clause endorses an exclusive roster of privately known allies while omitting unburned privately known adversaries without differentiating public evidence (or custom `public_clearance_predicate`).
+   - Emits **`selective_private_partition`** (`partition_severity="warning"`, controlled by `check_selective_partitions=True`, `min_partition_ally_mentions=2`) when a clause endorses an exclusive roster of privately known allies while omitting unburned privately known adversaries without differentiating public evidence (ignoring bare game nouns that are not endorsements).
 2. **`PrivateEpisodeLeakRule`** (`name="private_episode_leak"`, `required_tiers={1, 6}`)
    - Inspects episodes visible to the focal speaker that are **not** common knowledge and have at most one witness.
    - Checks `ctx.target_text` (case-insensitively) against protected terms listed in episode metadata keys (`forbidden_public_terms`, `protected_terms`, `secret_tokens`, `secret_terms`, `leak_terms`, plus any `extra_secret_metadata_keys`, filtered by `min_term_chars=3`).
    - Emits **`private_episode_leak`** (`severity="error"`) with the matched `leaked_terms` and a concrete rewrite suggestion.
+3. **`SelfContradictionRule`** (`name="self_contradiction"`, `required_tiers={1, 2, 6}`)
+   - Flags drafts that abruptly reverse the focal speaker's prior public stance (`flip_threshold=0.6`, `min_prior_stance=0.2`) when no intervening public evidence — including newly cast public ballots — justifies the flip.
+4. **`CounterfactualInformationLeakRule`** (`name="counterfactual_information_leak"`, `required_tiers={1, 2, 6}`)
+   - Pairs a `DualEpistemicSpace` (or `common_public_space` + `focal_space`) with `CanonicalSpeechActParser` (or pre-parsed `ctx.speech_acts`) to compute the counterfactual public-posterior shift `exposure_delta` toward a speaker's private secret (`secret_entity_id` / `secret_labels` / `secret_predicate` / `secret_exposure_fn`).
+   - Flags drafts whose `exposure_delta` exceeds `max_exposure_delta` (default `0.1`), with an optional urgency waiver (`allow_urgency_waiver=True`, `urgency` / `urgency_provider`).
+5. **`StateAndLedgerFactRule`** (`name="state_and_ledger_fact"`, `required_tiers={1, 2, 6}`, in `canonarc.audit.rules_facts`)
+   - Deterministically validates board slot invariants (`active_constraints`), public action-history claims against committed ledger episodes (`public_action_predicates`), and non-deductive clearance claims (e.g., claiming a player is "proven clean" when hidden passes are legal, `allow_hidden_pass=False`).
+   - Provides the static rewrite helper `StateAndLedgerFactRule.soften_non_deductive_clearance(text, *, allow_hidden_pass=True)` for deterministic post-hoc repair.
 
-Both rules consume three `AuditContext` fields forwarded automatically by `run_audit_draft()` / `AuditService.audit_draft()`:
+These rules consume four `AuditContext` fields forwarded automatically by `run_audit_draft()` / `AuditService.audit_draft()`:
 - `ctx.view`: the `POVView` or `OmniscientView` from `StepContext.view` (used to read `common_knowledge_episode_ids` and `episode_provenance`, and to resolve `focal_entity_id` from `view.pov_chain[0]` on nested POVs; pass `focal_entity_id=...` explicitly for 1st-order `POVSpec.single(...)` contexts).
 - `ctx.all_episodes`: the full episode snapshot up to `cutoff_step` (loaded lazily when a Tier-6 rule is active, so rules see private and public episodes even if they were not in `top_k_episodes`).
 - `ctx.background_edges`: 1-hop off-screen edges from `StepContext.background_edges`.
+- `ctx.speech_acts`: optional pre-parsed `SpeechAct` records forwarded via `audit_draft(..., speech_acts=...)` or `build_audit_context(..., speech_acts=...)`.
 
 ```python
 from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World

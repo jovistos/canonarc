@@ -143,6 +143,54 @@ with World(":memory:") as world:
     assert [t.timeline_id for t in world.list_timelines()] == ["main"]
 ```
 
+### 2.2 In-Memory Counterfactual Rollouts (`SnapshotOverlay`)
+
+When a planner, game-theory engine, or evaluator needs to test dozens or hundreds of hypothetical `StepDelta` mutations in a tight loop **without touching SQLite**, use **`Timeline.overlay(...)`** (`SnapshotOverlay`):
+
+```text
+Timeline.overlay(at_step=None, *, include_edges=True, include_episodes=True) -> SnapshotOverlay
+```
+
+`SnapshotOverlay` is a mutable, copy-on-write in-memory overlay built from a `TimelineSnapshot` (`SnapshotOverlay.from_snapshot(snap)`):
+
+- **`overlay.apply_delta(delta, *, step=None)`** mutates the overlay in place (entities, aliases, directed edges, tombstones, and episodes) with zero SQL writes and zero embedder calls.
+- **`overlay.fork()`** returns an independent deep copy for branching tree search.
+- **`overlay.edge_state(source_id, target_id, relation_type="stance")`** and **`overlay.episodes_by_predicate(predicate)`** provide fast in-memory lookups.
+- **`overlay.to_snapshot()`** freezes the overlay back into an immutable `TimelineSnapshot`.
+
+```python
+from canonarc import SnapshotOverlay, StepDelta, World
+from canonarc.models import EdgeDelta, EntityDelta
+
+with World(":memory:") as world:
+    main = world.timeline("main")
+    main.commit_step(
+        0,
+        delta=StepDelta(
+            entities=[
+                EntityDelta(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"}),
+                EntityDelta(entity_id="char_mordred", canonical_name="Mordred"),
+            ]
+        ),
+        skip_embeddings=True,
+    )
+
+    base = main.overlay(at_step=0)
+    branch_a = base.fork().apply_delta(
+        StepDelta(edges=[EdgeDelta(source_id="char_arthur", target_id="char_mordred", state={"trust": 0.1})]),
+        step=1,
+    )
+    branch_b = base.fork().apply_delta(
+        StepDelta(edges=[EdgeDelta(source_id="char_arthur", target_id="char_mordred", state={"trust": 0.9})]),
+        step=1,
+    )
+    assert branch_a.edge_state("char_arthur", "char_mordred")["trust"] == 0.1
+    assert branch_b.edge_state("char_arthur", "char_mordred")["trust"] == 0.9
+    assert base.edge_state("char_arthur", "char_mordred") is None  # SQLite untouched
+```
+
+Use **`ephemeral_branch()`** when you need full SQLite `retrieve_context()` / POV projection on a temporary branch; use **`SnapshotOverlay`** when you need ultra-fast, zero-SQL in-memory state rollouts.
+
 ### How Zero-Copy Works
 
 - `branch()` inserts exactly one row into `timelines`:

@@ -5,7 +5,7 @@ CanonArc keeps domain behavior in three separate layers instead of one engine fa
 | Layer | Object | Owns | Serializable? |
 | :--- | :--- | :--- | :--- |
 | **0 — policy** | `WorldPolicy` (and its `GraphPolicy`, `VoicePolicy`, `EpisodicPolicy`, `TextPolicy`, `FuzzyEntityGuardConfig` children) | *What* the world is allowed to do: active tiers, edge layering, voice gate thresholds, episodic scoring, fuzzy-name matching, text ignore patterns. | Yes — frozen dataclasses, no I/O, no runtime objects. |
-| **3 — prompt rendering** | `PromptAdapter` (built-ins: `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`) | *How* a retrieved `StepContext` becomes prompt text, plus extraction instructions and the extraction JSON schema. | No runtime state; adapters own **no** policy, storage, or LLM client. |
+| **3 — prompt rendering** | `PromptAdapter` (built-ins: `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SocialDeductionAdapter`, `SituatedPromptAdapter`) | *How* a retrieved `StepContext` becomes prompt text, plus extraction instructions and the extraction JSON schema. | No runtime state; adapters own **no** policy, storage, or LLM client. |
 | **3 — orchestration** | `StepRunner(timeline, adapter=..., extractor=...)` | Retrieve → render/extract → normalize → atomic commit. | Holds a `Timeline` handle and optional plugins. |
 
 `World` is the composition root: `World(store=":memory:", *, policy=None, plugins=None)` accepts a path, a `SQLiteStore`, or any `StorageBackend`, and hands out `Timeline` handles through `world.timeline(timeline_id="main")`. It also exposes `world.with_policy(policy)` and `world.with_plugins(**overrides)`. Changing the domain prompt format never mutates the policy, and changing the policy never requires a new adapter class.
@@ -286,6 +286,37 @@ adapter = SituatedPromptAdapter(
 
 See [Situated Intent Synthesis](situated-intent.md) for the full `StepRunner.prepare_turn()` + `LLMIntentSynthesizer` workflow.
 
+### 1.7 `SocialDeductionAdapter` & Zero-LLM Phase Digests
+
+Designed for hidden-role games (Avalon, Mafia/Werewolf, Secret Hitler), courtroom trials, and multi-party negotiations. It renders a strict **private knowledge vs. public mechanical ledger vs. discussion** split while keeping the leading prompt prefix stable across turns for LLM KV-cache / prefix caching:
+
+```python
+from canonarc.presets import (
+    DEFAULT_DIGEST_PREDICATES,
+    PhaseDigestConsolidator,
+    SocialDeductionAdapter,
+    build_phase_digest_episode,
+    social_deduction_config,
+)
+
+adapter = SocialDeductionAdapter(
+    focal_entity_id="char_merlin",
+    max_discussion_episodes=10,
+    include_background_edges=False,
+    order_episodes_by="step",
+    deduplicate_voice_against_episodes=True,
+    include_tentative_turn_plan=True,
+    include_board_invariants=True,
+    include_phase_digests=True,
+    exclude_consolidated_discussion=True,
+)
+```
+
+- **Stable cacheable prefix:** Static/append-only blocks (private role & secrets, public mechanical action ledger, prior phase digests) render *before* rapidly changing per-turn blocks (current discussion window, board invariants, tentative turn plan) so provider prompt-prefix caches achieve high hit rates across rounds.
+- **Mechanical ledger vs. discussion split:** Episodes whose `predicate` is in `action_predicates` (`team_proposal`, `team_vote`, `quest_outcome`, `vote`, `proposal`, `outcome`, `verdict`, `elimination`) render separately from `private_predicates` (`night_reveal`, `private`, `secret`, `whisper`, `private_message`) and bounded recent discussion (`max_discussion_episodes`).
+- **Board invariants & tentative turn plans:** Set `include_board_invariants=True` and/or `include_tentative_turn_plan=True` (consuming `StepContext.board_invariants` / `StepContext.tentative_turn_plan` or explicit adapter overrides) to ground the LLM in active slot counts, pass rules, and pre-computed zero-LLM strategic plans before speaking.
+- **Zero-LLM non-destructive phase digests (`PhaseDigestConsolidator`, `build_phase_digest_episode`):** Condense a completed round/phase's discussion into a single compact `phase_digest` episode (preserving stance shifts via `CanonicalSpeechActParser` while never dropping mechanical actions or private knowledge). When `include_phase_digests=True` and `exclude_consolidated_discussion=True`, `SocialDeductionAdapter` automatically renders the digest and omits the already-digested raw discussion turns.
+
 ---
 
 ## 2. `WorldPolicy` and Its Tree
@@ -493,6 +524,7 @@ extraction_cfg = ExtractionConfig(
 | `simulation_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("stance", 0.15), ("tone", 0.10))` | `SimulationAdapter` |
 | `conversational_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | `ConversationalAdapter` |
 | `narrative_tom_config(**overrides)` | `{1, 2, 3, 4, 6}` (no Tier 5) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | `NarrativeToMAdapter` |
+| `social_deduction_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10), ("stance", 0.08))` | `SocialDeductionAdapter` |
 
 ```python
 from canonarc import WorldPolicy
@@ -501,6 +533,7 @@ from canonarc.presets import (
     interactive_fiction_config,
     narrative_tom_config,
     simulation_config,
+    social_deduction_config,
     translation_config,
 )
 
@@ -510,6 +543,7 @@ for factory in (
     simulation_config,
     conversational_config,
     narrative_tom_config,
+    social_deduction_config,
 ):
     assert isinstance(factory(), WorldPolicy)
 ```

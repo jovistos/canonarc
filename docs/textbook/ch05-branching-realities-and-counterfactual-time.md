@@ -214,7 +214,8 @@ with World(":memory:") as world:
 ## 5.5 Design Trade-Offs: Live Branches vs. Flattened Save Snapshots
 
 - **Use `timeline.branch()` inside one `World`** for persistent counterfactual routes, undo stacks, and branching visual-novel arcs—it takes **< 0.1 ms** and adds zero duplicated history.
-- **Use `timeline.ephemeral_branch()`** (paired with `skip_embeddings=True` and `skip_semantic_scoring=True`) for short-lived speculative lookahead that must clean itself up automatically.
+- **Use `timeline.ephemeral_branch()`** (paired with `skip_embeddings=True` and `skip_semantic_scoring=True`) for short-lived speculative lookahead that needs full SQLite retrieval and must clean itself up automatically.
+- **Use `timeline.overlay(at_step=...)` (`SnapshotOverlay`)** for ultra-fast, zero-SQL in-memory hypothetical rollouts (`overlay.fork().apply_delta(...)`) inside planners or game-theoretic search loops.
 - **Use `timeline.export_snapshot(path, at_step=...)`** when a player clicks *"Export Save File"* to archive, email, or sync a single self-contained `.sqlite` file to cloud storage. The snapshot flattens the entire ancestor chain onto a fresh `"main"` timeline while preserving original step numbers, `prior_state` trajectories, and episodes.
 
 ---

@@ -72,7 +72,7 @@ This document explains every column in the `canonarc` model extraction benchmark
 | **POV Secret Leaks** | `pov_secret_leak_count` | Downstream retrieval leak count across per-character `retrieve_context(RetrievalQuery(pov=POVSpec.single(cid)))` queries at every step (`0` is ideal). |
 | **Flashback Guard** | `flashback_guard_passed` | `PASS` or `FAIL`. Verifies that flashback chunks (`is_flashback=True`) preserve the protagonist's prior present-day mood instead of overwriting it with past flashback mood (`"naive_trusting"`). |
 | **Hallucinated IDs** | `hallucinated_id_count` (`hallucinated_id_rate`) | Number (and percentage) of pre-normalization raw extracted IDs that are neither canonical IDs (including dynamically introduced mid-story entities) nor registered surface/alias names (`0 (0%)` is ideal). |
-| **Est. Cost (USD)** | `estimate_cost_usd(model=...)` | Model-aware API cost estimate via `MODEL_PRICING_PER_1M_USD` (`$0.00` for local LM Studio / Ollama / rule-based / null baselines; `$0.10/$0.40` per 1M for `gemini-4-hydrogen`; `$0.14/$0.28` per 1M for `deepseek-flash`). Cached runs without recorded wall-clock latency display `n/a (cached)`. |
+| **Est. Cost (USD)** | `estimate_cost_usd(model=...)` | Model-aware API cost estimate via `MODEL_PRICING_PER_1M_USD` (`$0.00` for local LM Studio / Ollama / rule-based / null baselines; `$0.10/$0.40` per 1M for `gemini-4-hydrogen`; `$0.15/$0.003/$0.60` per 1M off-peak input/cached/output for `deepseek-flash`). Cached runs without recorded wall-clock latency display `n/a (cached)`. |
 
 ---
 
