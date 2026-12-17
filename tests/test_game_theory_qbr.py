@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -997,6 +998,153 @@ def test_seer_mimicry_never_penalizes_the_cover_mode_action() -> None:
     # cover-plausible action.
     assert by_action[True].mimicry_penalty == pytest.approx(0.0)
     assert by_action[False].mimicry_penalty > 0.0
+
+
+def test_mimicry_penalties_use_likelihood_beta_not_committee_beta() -> None:
+    spec = _CommitteeMiniWerewolfSpec(committee_enabled=False)
+    public = _public_space()
+    public.apply_entity_likelihoods(
+        "player_0", {"Wolf": 3.0, "Villager": 1.0, "Seer": 1.0}
+    )
+    seer_focal = _focal_space(public, "player_2")
+    dual = DualEpistemicSpace(public, seer_focal)
+    state = dict(NOMINATION_STATE)
+    state.update({"nominee": "player_0", "team": ("player_0",)})
+
+    def penalties(
+        committee_beta: float, *, likelihood_beta: float | None = None
+    ) -> dict[int, float]:
+        engine = QuantalBestResponseEngine(
+            spec,
+            None,
+            beta=4.0,
+            likelihood_beta=likelihood_beta,
+            epsilon=0.0,
+            level=2,
+            world_beliefs=seer_focal,
+            exposure_view=dual,
+            exposure_weight=0.0,
+            mimicry_weight=0.5,
+            committee_beta=committee_beta,
+        )
+        return engine._mimicry_penalties(
+            "vote_on_team",
+            (True, False),
+            state,
+            "player_2",
+            seer_focal,
+            dual,
+        )
+
+    low_committee = penalties(4.0)
+    high_committee = penalties(12.0)
+    assert low_committee
+    assert low_committee[1] > 0.0
+    assert high_committee.keys() == low_committee.keys()
+    for index, value in low_committee.items():
+        assert high_committee[index] == pytest.approx(value)
+    # The observer likelihood temperature is what actually drives the cover
+    # baseline, so setting it explicitly still changes the penalty.
+    sharper_likelihood = penalties(4.0, likelihood_beta=8.0)
+    assert sharper_likelihood[1] > low_committee[1]
+
+
+class _LowPivotalityRatificationSpec(_CommitteeMiniWerewolfSpec):
+    """Mini-Werewolf whose ratification threshold makes low pivotality reachable."""
+
+    def collective_mechanism(
+        self,
+        decision_kind: str,
+        action: Any,
+        public_state: Any,
+        actor_id: str,
+    ) -> CollectiveMechanism | None:
+        mechanism = super().collective_mechanism(
+            decision_kind, action, public_state, actor_id
+        )
+        if mechanism is not None and mechanism.mode == "ratification":
+            return replace(mechanism, approval_threshold=2)
+        return mechanism
+
+
+class _SeatCostMiniWerewolfSpec(_LowPivotalityRatificationSpec):
+    """Rejecting an elimination preserves a seat worth 0.3 utility."""
+
+    def _target_utility(
+        self,
+        action: Any,
+        public_state: Any,
+        actor_id: str,
+        world_beliefs: JointAssignmentSpace,
+    ) -> float:
+        utility = super()._target_utility(
+            action, public_state, actor_id, world_beliefs
+        )
+        if action is False:
+            return utility + 0.3
+        return utility
+
+
+def test_ratification_scales_cover_penalties_by_pivotality() -> None:
+    spec = _SeatCostMiniWerewolfSpec(committee_enabled=True)
+    public = _public_space()
+    public.apply_entity_likelihoods(
+        "player_0", {"Wolf": 2.0, "Villager": 1.0, "Seer": 1.0}
+    )
+    seer_focal = _focal_space(public, "player_2")
+    dual = DualEpistemicSpace(public, seer_focal)
+    state = dict(NOMINATION_STATE)
+    state.update({"nominee": "player_0", "team": ("player_0",)})
+    engine = QuantalBestResponseEngine(
+        spec,
+        None,
+        beta=4.0,
+        epsilon=0.0,
+        level=2,
+        world_beliefs=seer_focal,
+        exposure_view=dual,
+        exposure_weight=0.0,
+        mimicry_weight=0.1,
+        committee_beta=4.0,
+    )
+    policy = engine.policy(
+        "vote_on_team",
+        state,
+        "player_2",
+        space=seer_focal,
+        exposure_view=dual,
+    )
+    by_action = {valuation.action: valuation for valuation in policy.valuations}
+    approve = by_action[True]
+    reject = by_action[False]
+    # At about 0.26 pivotality the Seer's cover persona prefers Approving a
+    # clean nominee, while the Seer knows the nominee is clean and mechanically
+    # prefers Rejecting to preserve the seat.
+    assert 0.20 < approve.pivotality < 0.32
+    assert reject.mechanical_value > approve.mechanical_value
+    raw_penalties = engine._mimicry_penalties(
+        "vote_on_team",
+        (True, False),
+        state,
+        "player_2",
+        seer_focal,
+        dual,
+    )
+    scale = max(
+        max(float(engine.epsilon), 0.10), min(1.0, float(approve.pivotality))
+    )
+    assert reject.mimicry_penalty == pytest.approx(
+        raw_penalties[1] * scale
+    )
+    assert reject.breakdown["cover_pivotal_scale"] == pytest.approx(
+        round(scale, 6)
+    )
+    assert reject.total_value > approve.total_value
+    assert policy.ranked()[0].action is False
+    # Without the pivotality scaling the raw cover penalty would have made the
+    # mechanically dominated Approve ballot win.
+    unscaled_reject = reject.mechanical_value - raw_penalties[1]
+    assert unscaled_reject < approve.total_value
 
 
 def test_policy_decision_admissible_valuations_prunes_dominated_actions() -> None:
