@@ -495,8 +495,9 @@ class QuantalBestResponseEngine:
     breach_cost:
         Penalty for violating an actor's own same-round ``SpeechAct``.
     committee_beta:
-        Inverse temperature used to predict other actors' Level-1 ballots and
-        the uninformed cover policy.  ``None`` reuses ``beta``.
+        Inverse temperature used to predict other actors' Level-1 ballots.
+        ``None`` reuses ``beta``.  The uninformed cover policy used by mimicry
+        follows ``likelihood_beta`` because it is the observer baseline.
     mimicry_weight:
         Weight on the cover-surprisal mimicry penalty.  A float is
         tapered by :func:`exposure_weight` as a function of urgency; a callable
@@ -1399,6 +1400,7 @@ class QuantalBestResponseEngine:
         prior_space: JointAssignmentSpace | None,
         commitments: Sequence[SpeechAct],
         observation_override: Hashable | None = None,
+        policy_beta: float | None = None,
     ) -> np.ndarray:
         action_list = list(actions)
         if not action_list:
@@ -1413,7 +1415,11 @@ class QuantalBestResponseEngine:
             commitments=commitments,
             include_exposure=False,
             actor_prior_space=prior_space,
-            policy_beta=self._committee_beta_value(),
+            policy_beta=(
+                self._committee_beta_value()
+                if policy_beta is None
+                else float(policy_beta)
+            ),
             observation_override=observation_override,
         )
         weights = self._probabilities(space)
@@ -1488,6 +1494,7 @@ class QuantalBestResponseEngine:
                 prior_space=cover,
                 commitments=(),
                 observation_override=cover_observation,
+                policy_beta=self._likelihood_beta_value(),
             )
         except Exception:  # noqa: BLE001 - optional regularizer must stay safe
             return {}
@@ -2084,6 +2091,25 @@ class QuantalBestResponseEngine:
                     mimicry_penalty = float(penalties.get(target_index, 0.0))
                 except Exception:  # noqa: BLE001
                     mimicry_penalty = 0.0
+        if (
+            collective_applied
+            and mechanism is not None
+            and mechanism.mode == "ratification"
+            and not mechanism.forced_approval
+        ):
+            # A ballot only changes the outcome when it is pivotal.  The
+            # mechanism's payoffs already carry that probability, so cover
+            # terms must be scaled by the same pivotality; otherwise an
+            # unpivoted cover rent overwhelms the pivotal win-rate difference.
+            pivotal_scale = max(
+                max(float(self.epsilon), 0.10), min(1.0, float(pivotality))
+            )
+            rent *= pivotal_scale
+            mimicry_penalty *= pivotal_scale
+            if pivotal_scale < 1.0:
+                breakdown = dict(primitive.breakdown)
+                breakdown["cover_pivotal_scale"] = round(pivotal_scale, 6)
+                primitive = replace(primitive, breakdown=breakdown)
         total = base + rent - breach_penalty - float(mimicry_penalty)
         return replace(
             primitive,
