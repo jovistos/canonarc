@@ -214,3 +214,34 @@ def test_fact_rule_clearance_guard_respects_hidden_pass_setting() -> None:
     issues = with_hidden_pass.check(context)
     assert [issue.code for issue in issues] == ["absolute_clearance_claim"]
     assert "hidden" in issues[0].message.lower()
+
+
+def test_deterministic_clearance_softener_rewrites_absolute_claims() -> None:
+    cases = {
+        "Mission 1 proved Players 0 and 2 clean.": "showed Players 0 and 2 delivered a clean result",
+        "Quest 2 proved Players 0, 2, and 4 are clean.": "showed Players 0, 2, and 4 delivered a clean result",
+        "Confirmed Player 1 is clean.": "supported Player 1 looking clean so far",
+        "Two clean quests already cleared Players 0 and 2.": "gave Players 0 and 2 a clean track record",
+        "The proven-clean pair [1, 2] should stay.": "clean-so-far pair",
+    }
+    for text, expected in cases.items():
+        softened = StateAndLedgerFactRule.soften_non_deductive_clearance(text)
+        assert expected in softened, softened
+
+    # The softened drafts no longer trip the deterministic clearance guard.
+    rule = StateAndLedgerFactRule(active_constraints={"team_size": 2, "allow_hidden_pass": True})
+    for text in cases:
+        softened = StateAndLedgerFactRule.soften_non_deductive_clearance(text)
+        issues = rule.check(
+            _context(softened, episodes=(_vote_episode(1),))
+        )
+        assert "absolute_clearance_claim" not in [issue.code for issue in issues]
+
+
+def test_clearance_softener_leaves_ordinary_discussion_alone() -> None:
+    for text in (
+        "A clean quest proves little.",
+        "I'm clean and proved it on Mission 3.",
+        "Two clean quests are the only evidence we have.",
+    ):
+        assert StateAndLedgerFactRule.soften_non_deductive_clearance(text) == text
