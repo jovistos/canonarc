@@ -84,8 +84,19 @@ _QUESTION_START_RE = re.compile(
     r"who|what|why|how|where|when|which|has|have)\b",
     re.IGNORECASE,
 )
+# Sentence-level splitting stays deliberately conservative: making every
+# em-dash or comma conjunction a top-level clause creates many low-information
+# fragments that measurably degrade QBR inference.  Sub-clause scoping is
+# applied where it changes commitments (see _subclause_polarity_acts and
+# _mixed_roster_subclauses) instead of globally.
 _CLAUSE_SPLIT_RE = re.compile(
     r"(?<=[.!?;])\s+|\n+|\s+(?:but|however|although|though)\s+",
+    re.IGNORECASE,
+)
+_SUBCLAUSE_SPLIT_RE = re.compile(
+    r"\s*;\s*|\s*(?:—|–|--)\s*|"
+    r"\s+(?:but|however|although|though|while|whereas)\s+|"
+    r",\s+(?:but|while|whereas|though|although|not)\s+",
     re.IGNORECASE,
 )
 _CONTRAST_RE = re.compile(r"\b(?:rather\s+than|instead\s+of|as\s+opposed\s+to)\b", re.IGNORECASE)
@@ -240,10 +251,61 @@ _NON_PLAYER_PREFIX_RE = re.compile(
 )
 
 _PLAYER_TOKEN_PATTERN = r"(?:player|p)\s*[_#-]?\s*\d+"
+_PLAYER_MENTION_PATTERN = r"(?:players?|p)\s*[_#-]?\s*\d+"
+_PLAYER_LIST_PATTERN = (
+    rf"(?:\[[^\]]*\]|{_PLAYER_MENTION_PATTERN})"
+    rf"(?:\s*(?:,|and|or|/|&)\s*(?:\[[^\]]*\]|{_PLAYER_MENTION_PATTERN}|\d+))*"
+)
 _SEPARATOR_RUN = r"(?:\s*(?:,|and|or|/|&)\s*)+"
 _NUMBER_RUN_PATTERN = re.compile(
     rf"(?P<start>{_PLAYER_TOKEN_PATTERN}|\d+)"
     rf"(?P<rest>{_SEPARATOR_RUN}(?:{_PLAYER_TOKEN_PATTERN}|\d+))+",
+    re.IGNORECASE,
+)
+
+# Explicit deductive clearance assertions ("Mission 1 proved P1 and P2
+# clean", "P1 and P2 are proven clean", "two quests already cleared P1").
+# These are deliberately narrow: the old co-occurrence test (any proof word
+# plus any clean word anywhere in a clause) fired on ordinary discussion such
+# as "a clean quest proves little" and "the proven pair".  Under hidden-pass
+# rules only these explicit assertions are non-deductive.
+_PROOF_CLEAN_TARGET_RE = re.compile(
+    rf"\b(?P<verb>proved|proven|proves|prove|confirmed|confirms|confirm)\b\s+"
+    rf"(?:that\s+)?(?P<target>{_PLAYER_LIST_PATTERN})"
+    rf"(?:\s+(?:is|are|was|were|'s|'re))?\s+"
+    rf"(?:clean|good|loyal|innocent)\b",
+    re.IGNORECASE,
+)
+_ADJECTIVAL_PROVEN_CLEAN_RE = re.compile(
+    rf"(?P<target>{_PLAYER_LIST_PATTERN})\s+"
+    rf"(?:is|are|was|were|has|have|had|'s|'re)\s+"
+    rf"(?:been\s+)?(?:proven|confirmed)\s+"
+    rf"(?:clean|good|loyal|innocent)\b",
+    re.IGNORECASE,
+)
+_TARGET_PASSIVE_CLEARED_RE = re.compile(
+    rf"(?P<target>{_PLAYER_LIST_PATTERN})\s+"
+    rf"(?:is|are|was|were|has|have|had|'s|'re)\s+"
+    rf"(?:been\s+)?cleared\b",
+    re.IGNORECASE,
+)
+_CLEARED_TARGET_RE = re.compile(
+    rf"\b(?:already\s+)?(?:cleared|clears|clear)\s+"
+    rf"(?P<target>{_PLAYER_LIST_PATTERN})",
+    re.IGNORECASE,
+)
+_PROVEN_ADJECTIVE_NOUN_RE = re.compile(
+    r"\bproven[-\s]+(?:clean\s+)?"
+    r"(?:pair|team|trio|core|pool|group|name|hand|player|players|seat|seats|set|bloc)\b",
+    re.IGNORECASE,
+)
+_PROVEN_ADJECTIVE_CLEAN_RE = re.compile(r"\bproven[-\s]+clean\b", re.IGNORECASE)
+_PROVEN_ADJECTIVE_TARGET_RE = re.compile(
+    rf"\bproven\s+(?:\[[^\]]*\]|{_PLAYER_MENTION_PATTERN})\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_PREFIX_RE = re.compile(
+    r"\b(?:if|unless|once|provided|assuming|suppose|supposing)\b",
     re.IGNORECASE,
 )
 
@@ -598,6 +660,51 @@ class SpeechAct:
             self.action,
             self.scope_ref,
         )
+
+    def semantic_key(self) -> tuple[Any, ...]:
+        """Returns the surface-metadata-free identity of this speech act.
+
+        ``source_text``, ``scope_ref``, ``confidence``, and ``metadata`` are
+        presentation/reliability details, not stance content.  QBR likelihood
+        matching uses this key so a parsed utterance with populated
+        ``source_text`` does not duplicate a legal-action candidate that has
+        the same content but an empty surface representation.
+        """
+        return (
+            self.kind,
+            self.actor_id,
+            self.candidate_target_sets,
+            self.claimed_actor_id,
+            self.action,
+        )
+
+    def without_self_targets(self) -> SpeechAct | None:
+        """Drops the speaker's own seat from third-party stance/roster acts.
+
+        A speaker saying "put me on the team" is not evidence about any other
+        player's side.  For stance/roster kinds we remove the actor from every
+        candidate-target group and return ``None`` when nothing but self
+        reference remains.  History claims and questions are left intact.
+        """
+        if self.kind not in {
+            "endorse",
+            "accuse",
+            "intend_include",
+            "intend_exclude",
+            "claim_proven_clean",
+        }:
+            return self
+        actor = self.actor_id
+        groups: list[tuple[str, ...]] = []
+        for group in self.candidate_target_sets:
+            filtered = tuple(
+                target for target in group if not actor or target != actor
+            )
+            if filtered and filtered not in groups:
+                groups.append(filtered)
+        if not groups:
+            return None
+        return replace(self, candidate_target_sets=tuple(groups))
 
     @classmethod
     def coerce(
@@ -1066,15 +1173,104 @@ class CanonicalSpeechActParser:
             return -1.0
         return 0.0
 
-    def _roster_cue_negated(self, clause: str) -> bool:
-        for match in _ROSTER_CUE_RE.finditer(clause):
-            prefix = clause[max(0, match.start() - 32) : match.start()]
-            if _NEGATION_RE.search(prefix):
+    @staticmethod
+    def _local_segment(clause: str, start: int, end: int) -> str:
+        left = 0
+        right = len(clause)
+        for separator in re.finditer(r"[,;]|—|–|--", clause):
+            if separator.end() <= start:
+                left = separator.end()
+            elif separator.start() >= end:
+                right = separator.start()
+                break
+        if left < right and start < right and end > left:
+            return clause[left:right]
+        return clause
+
+    def _has_leading_explicit_roster_proposal(self, clause: str, position: int) -> bool:
+        prefix = clause[:position]
+        for match in _ROSTER_CUE_RE.finditer(prefix):
+            cue_prefix = prefix[max(0, match.start() - 32) : match.start()]
+            if _NEGATION_RE.search(cue_prefix):
+                continue
+            if not _FIRST_PERSON_RE.search(prefix[: match.end()]):
+                continue
+            after = prefix[match.end() :]
+            if (
+                _PLAYER_REF_RE.search(after)
+                or _BRACKET_RE.search(after)
+                or _SELF_ROSTER_RE.search(after)
+            ):
                 return True
         return False
 
+    def _anaphoric_modifier_after_proposal(
+        self, clause: str, start: int, end: int
+    ) -> bool:
+        if not self._has_leading_explicit_roster_proposal(clause, start):
+            return False
+        segment = self._local_segment(clause, start, end)
+        return not (
+            _PLAYER_REF_RE.search(segment)
+            or _BRACKET_RE.search(segment)
+            or _SELF_ROSTER_RE.search(segment)
+        )
+
+    @staticmethod
+    def _subclauses(clause: str) -> list[str]:
+        return [
+            part.strip()
+            for part in _SUBCLAUSE_SPLIT_RE.split(clause or "")
+            if part and part.strip()
+        ]
+
+    def _subclause_polarity_acts(
+        self,
+        clause: str,
+        *,
+        original_clause: str,
+        actor_id: str,
+        scope_ref: str | None,
+    ) -> list[SpeechAct]:
+        segments = self._subclauses(clause)
+        if len(segments) <= 1:
+            return []
+        acts: list[SpeechAct] = []
+        for segment in segments:
+            polarity = self._clause_polarity(segment)
+            if polarity == 0.0:
+                continue
+            targets = self._target_ids(segment, actor_id=actor_id)
+            if not targets:
+                continue
+            acts.append(
+                SpeechAct(
+                    kind="endorse" if polarity > 0.0 else "accuse",
+                    actor_id=actor_id,
+                    candidate_target_sets=(tuple(sorted(set(targets))),),
+                    confidence=1.0,
+                    scope_ref=scope_ref,
+                    source_text=original_clause.strip(),
+                )
+            )
+        return acts
+
+    def _roster_cue_negated(self, clause: str) -> bool:
+        for match in _ROSTER_CUE_RE.finditer(clause):
+            prefix = clause[max(0, match.start() - 32) : match.start()]
+            if not _NEGATION_RE.search(prefix):
+                continue
+            if self._anaphoric_modifier_after_proposal(clause, match.start(), match.end()):
+                continue
+            return True
+        return False
+
     def _is_exclusion_clause(self, clause: str) -> bool:
-        if _EXCLUSION_RE.search(clause) or _WITHOUT_PLAYER_RE.search(clause):
+        if _WITHOUT_PLAYER_RE.search(clause):
+            return True
+        for match in _EXCLUSION_RE.finditer(clause):
+            if self._anaphoric_modifier_after_proposal(clause, match.start(), match.end()):
+                continue
             return True
         return self._roster_cue_negated(clause)
 
@@ -1083,6 +1279,76 @@ class CanonicalSpeechActParser:
         if _BRACKET_RE.search(text or ""):
             return False
         return len(_PLAYER_REF_RE.findall(text or "")) == 1
+
+    def _roster_acts_for_text(
+        self,
+        text: str,
+        *,
+        original_clause: str,
+        actor_id: str,
+        scope_ref: str | None,
+    ) -> list[SpeechAct]:
+        acts: list[SpeechAct] = []
+        is_exclusion = self._is_exclusion_clause(text)
+        first_person_agency = bool(_FIRST_PERSON_RE.search(text))
+        if _ROSTER_CUE_RE.search(text) and (is_exclusion or first_person_agency):
+            alternatives = [part.strip() for part in _ALTERNATIVE_SPLIT_RE.split(text) if part and part.strip()]
+            if len(alternatives) <= 1:
+                alternatives = [text]
+            shared_self_prefix = bool(alternatives and _SELF_ROSTER_RE.search(alternatives[0]))
+            candidate_sets: list[tuple[str, ...]] = []
+            for alternative in alternatives:
+                includes_self = bool(_SELF_ROSTER_RE.search(alternative))
+                if not includes_self and shared_self_prefix and self._is_bare_single_player_alternative(alternative):
+                    includes_self = True
+                targets = self._target_ids(
+                    alternative,
+                    include_self=includes_self,
+                    actor_id=actor_id,
+                )
+                if not targets:
+                    continue
+                candidate = tuple(sorted(set(targets)))
+                if candidate and candidate not in candidate_sets:
+                    candidate_sets.append(candidate)
+            if candidate_sets:
+                kind: SpeechActKind = "intend_exclude" if is_exclusion else "intend_include"
+                acts.append(
+                    SpeechAct(
+                        kind=kind,
+                        actor_id=actor_id,
+                        candidate_target_sets=tuple(candidate_sets),
+                        scope_ref=scope_ref,
+                        source_text=original_clause.strip(),
+                    )
+                )
+        return acts
+
+    @staticmethod
+    def _segment_has_explicit_target(segment: str) -> bool:
+        return bool(
+            _PLAYER_REF_RE.search(segment)
+            or _BRACKET_RE.search(segment)
+            or _SELF_ROSTER_RE.search(segment)
+        )
+
+    def _mixed_roster_subclauses(self, clause: str) -> list[str]:
+        segments = self._subclauses(clause)
+        if len(segments) <= 1:
+            return []
+        has_positive = any(
+            _ROSTER_CUE_RE.search(segment)
+            and _FIRST_PERSON_RE.search(segment)
+            and not self._is_exclusion_clause(segment)
+            and self._segment_has_explicit_target(segment)
+            for segment in segments
+        )
+        has_exclusion = any(
+            self._is_exclusion_clause(segment)
+            and self._segment_has_explicit_target(segment)
+            for segment in segments
+        )
+        return segments if has_positive and has_exclusion else []
 
     def _parse_clause(
         self,
@@ -1126,43 +1392,26 @@ class CanonicalSpeechActParser:
             return clean_claims
 
         acts: list[SpeechAct] = []
-        is_exclusion = self._is_exclusion_clause(stripped)
-        # intend_include is a first-person commitment to put seats on the
-        # speaker's own roster.  Third-party descriptions such as "Player 2
-        # pushing to be included" are not speaker intent, and used to create
-        # impossible roster acts that later looked like contradictions.
-        first_person_agency = bool(_FIRST_PERSON_RE.search(stripped))
-        if _ROSTER_CUE_RE.search(stripped) and (is_exclusion or first_person_agency):
-            alternatives = [part.strip() for part in _ALTERNATIVE_SPLIT_RE.split(stripped) if part and part.strip()]
-            if len(alternatives) <= 1:
-                alternatives = [stripped]
-            shared_self_prefix = bool(alternatives and _SELF_ROSTER_RE.search(alternatives[0]))
-            candidate_sets: list[tuple[str, ...]] = []
-            for alternative in alternatives:
-                includes_self = bool(_SELF_ROSTER_RE.search(alternative))
-                if not includes_self and shared_self_prefix and self._is_bare_single_player_alternative(alternative):
-                    includes_self = True
-                targets = self._target_ids(
-                    alternative,
-                    include_self=includes_self,
-                    actor_id=actor_id,
-                )
-                if not targets:
-                    continue
-                candidate = tuple(sorted(set(targets)))
-                if candidate and candidate not in candidate_sets:
-                    candidate_sets.append(candidate)
-            if candidate_sets:
-                kind: SpeechActKind = "intend_exclude" if is_exclusion else "intend_include"
-                acts.append(
-                    SpeechAct(
-                        kind=kind,
+        mixed_roster = self._mixed_roster_subclauses(stripped)
+        if mixed_roster:
+            for segment in mixed_roster:
+                acts.extend(
+                    self._roster_acts_for_text(
+                        segment,
+                        original_clause=original_clause,
                         actor_id=actor_id,
-                        candidate_target_sets=tuple(candidate_sets),
                         scope_ref=scope_ref,
-                        source_text=original_clause.strip(),
                     )
                 )
+        else:
+            acts.extend(
+                self._roster_acts_for_text(
+                    stripped,
+                    original_clause=original_clause,
+                    actor_id=actor_id,
+                    scope_ref=scope_ref,
+                )
+            )
 
         polarity = self._clause_polarity(stripped)
         if polarity != 0.0:
@@ -1178,6 +1427,15 @@ class CanonicalSpeechActParser:
                         source_text=original_clause.strip(),
                     )
                 )
+        elif not acts:
+            acts.extend(
+                self._subclause_polarity_acts(
+                    stripped,
+                    original_clause=original_clause,
+                    actor_id=actor_id,
+                    scope_ref=scope_ref,
+                )
+            )
         return acts
 
     @staticmethod
@@ -1232,6 +1490,16 @@ class CanonicalSpeechActParser:
             return str(self.entity_id_for_index(index))
         return stripped or None
 
+    @staticmethod
+    def _clearance_claim_is_conditional(clause: str, start: int) -> bool:
+        prefix = clause[max(0, start - 48) : start]
+        return bool(_CONDITIONAL_PREFIX_RE.search(prefix))
+
+    @staticmethod
+    def _clearance_claim_is_negated(clause: str, start: int, window: int = 24) -> bool:
+        prefix = clause[max(0, start - window) : start]
+        return bool(_NEGATION_RE.search(prefix))
+
     def _claim_proven_clean_acts(
         self,
         clause: str,
@@ -1242,17 +1510,37 @@ class CanonicalSpeechActParser:
     ) -> list[SpeechAct]:
         if not (_PROOF_WORD_RE.search(clause) and _CLEAN_WORD_RE.search(clause)):
             return []
-        targets = self._target_ids(
-            clause,
-            self_if_referenced=True,
-            actor_id=actor_id,
-        )
+        targets: set[str] = set()
+        for pattern in (
+            _PROOF_CLEAN_TARGET_RE,
+            _ADJECTIVAL_PROVEN_CLEAN_RE,
+            _TARGET_PASSIVE_CLEARED_RE,
+            _CLEARED_TARGET_RE,
+            _PROVEN_ADJECTIVE_NOUN_RE,
+            _PROVEN_ADJECTIVE_CLEAN_RE,
+            _PROVEN_ADJECTIVE_TARGET_RE,
+        ):
+            for match in pattern.finditer(clause):
+                if self._clearance_claim_is_conditional(clause, match.start()):
+                    continue
+                if self._clearance_claim_is_negated(clause, match.start()):
+                    continue
+                targets.update(
+                    self._target_ids(
+                        clause,
+                        self_if_referenced=False,
+                        actor_id=actor_id,
+                    )
+                )
+                break
+        if not targets:
+            return []
         scope = self._scope_from_text(clause) or scope_ref
         return [
             SpeechAct(
                 kind="claim_proven_clean",
                 actor_id=actor_id,
-                candidate_target_sets=(tuple(sorted(set(targets))),) if targets else (),
+                candidate_target_sets=(tuple(sorted(targets)),),
                 scope_ref=scope,
                 source_text=original_clause.strip(),
             )
