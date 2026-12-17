@@ -104,6 +104,50 @@ _FAILED_MEMBER_KEYS: tuple[str, ...] = (
     "failed_ids",
 )
 
+# Deterministic rewrites for non-deductive clearance claims.  They mirror the
+# narrow claim patterns in CanonicalSpeechActParser so a softened draft no
+# longer parses as a ``claim_proven_clean`` act.
+_CLEARANCE_TARGET_PATTERN = (
+    r"(?:\[[^\]]*\]|(?:players?|p)\s*[_#-]?\s*\d+|\d+)"
+    r"(?:\s*(?:,\s*(?:and|or)\b|,|\band\b|\bor\b|/|&)\s*"
+    r"(?:\[[^\]]*\]|(?:players?|p)\s*[_#-]?\s*\d+|\d+))*"
+)
+_CLEARANCE_PROOF_RE = re.compile(
+    rf"\b(?P<verb>proved|proven|proves|prove|confirmed|confirms|confirm)\b"
+    rf"(?P<between>\s+(?:that\s+)?{_CLEARANCE_TARGET_PATTERN})"
+    rf"(?:\s+(?:is|are|was|were|'s|'re))?\s+"
+    rf"(?:clean|good|loyal|innocent)\b",
+    re.IGNORECASE,
+)
+_CLEARANCE_ADJECTIVAL_RE = re.compile(
+    rf"(?P<target>{_CLEARANCE_TARGET_PATTERN})\s+"
+    rf"(?P<aux>is|are|was|were|has|have|had|'s|'re)\s+"
+    rf"(?:been\s+)?(?:proven|confirmed)\s+"
+    rf"(?:clean|good|loyal|innocent)\b",
+    re.IGNORECASE,
+)
+_CLEARANCE_PASSIVE_RE = re.compile(
+    rf"(?P<target>{_CLEARANCE_TARGET_PATTERN})\s+"
+    rf"(?P<aux>is|are|was|were|has|have|had|'s|'re)\s+"
+    rf"(?:been\s+)?cleared\b",
+    re.IGNORECASE,
+)
+_CLEARANCE_ACTIVE_RE = re.compile(
+    rf"\b(?:already\s+)?(?P<verb>cleared|clears|clear)\s+"
+    rf"(?P<target>{_CLEARANCE_TARGET_PATTERN})",
+    re.IGNORECASE,
+)
+_CLEARANCE_PROVEN_NOUN_RE = re.compile(
+    r"\bproven[-\s]+(?:clean\s+)?"
+    r"(?P<noun>pair|team|trio|core|pool|group|name|hand|player|players|seat|seats|set|bloc)\b",
+    re.IGNORECASE,
+)
+_CLEARANCE_PROVEN_TARGET_RE = re.compile(
+    r"\bproven\s+(?P<target>\[[^\]]*\]|(?:players?|p)\s*[_#-]?\s*\d+)\b",
+    re.IGNORECASE,
+)
+_CLEARANCE_PROVEN_CLEAN_RE = re.compile(r"\bproven[-\s]+clean\b", re.IGNORECASE)
+
 
 def _vote_approval(value: Any) -> bool | None:
     if isinstance(value, bool):
@@ -564,6 +608,91 @@ class StateAndLedgerFactRule:
         return issues
 
     # -- Absolute clearance claim guard -----------------------------------
+    @staticmethod
+    def soften_non_deductive_clearance(
+        text: str, *, allow_hidden_pass: bool = True
+    ) -> str:
+        """Deterministically rewrites absolute clearance claims as provisional.
+
+        With hidden passes a clean quest outcome does not prove any individual
+        player Good.  Rewriting the draft before the firewall turns these
+        hallucinations into accurate outcome statements at zero LLM cost.  The
+        method is intentionally lexical and narrow: it only touches explicit
+        deductive clearance assertions, leaving ordinary discussion intact.
+        """
+
+        if not allow_hidden_pass or not text:
+            return text
+
+        def _proof_replacement(match: re.Match[str]) -> str:
+            verb = match.group("verb").lower()
+            between = match.group("between")
+            between = re.sub(
+                r"\s+(?:is|are|was|were|'s|'re)\s*$", "", between.rstrip()
+            )
+            if verb.startswith("confirm"):
+                replacement = {
+                    "confirmed": "supported",
+                    "confirms": "supports",
+                    "confirm": "support",
+                }[verb]
+                return f"{replacement}{between} looking clean so far"
+            replacement = {
+                "proved": "showed",
+                "proven": "shown",
+                "proves": "shows",
+                "prove": "show",
+            }[verb]
+            return f"{replacement}{between} delivered a clean result"
+
+        def _adjectival_replacement(match: re.Match[str]) -> str:
+            target = match.group("target")
+            aux = match.group("aux").lower()
+            if aux in {"is", "was", "'s"}:
+                return f"{target} looks clean so far"
+            return f"{target} look clean so far"
+
+        def _passive_replacement(match: re.Match[str]) -> str:
+            target = match.group("target")
+            aux = match.group("aux").lower()
+            if aux in {"is", "was", "'s"}:
+                verb = "has"
+            elif aux in {"are", "were", "'re"}:
+                verb = "have"
+            else:
+                verb = aux
+            return f"{target} {verb} a clean track record so far"
+
+        def _active_replacement(match: re.Match[str]) -> str:
+            verb = match.group("verb").lower()
+            replacement = {
+                "cleared": "gave",
+                "clears": "gives",
+                "clear": "gives",
+            }[verb]
+            return f"{replacement} {match.group('target')} a clean track record"
+
+        def _proven_noun_replacement(match: re.Match[str]) -> str:
+            return f"clean-so-far {match.group('noun')}"
+
+        def _proven_target_replacement(match: re.Match[str]) -> str:
+            return f"clean-so-far {match.group('target')}"
+
+        softened = _CLEARANCE_PROOF_RE.sub(_proof_replacement, text)
+        softened = _CLEARANCE_ADJECTIVAL_RE.sub(
+            _adjectival_replacement, softened
+        )
+        softened = _CLEARANCE_PASSIVE_RE.sub(_passive_replacement, softened)
+        softened = _CLEARANCE_ACTIVE_RE.sub(_active_replacement, softened)
+        softened = _CLEARANCE_PROVEN_NOUN_RE.sub(
+            _proven_noun_replacement, softened
+        )
+        softened = _CLEARANCE_PROVEN_TARGET_RE.sub(
+            _proven_target_replacement, softened
+        )
+        softened = _CLEARANCE_PROVEN_CLEAN_RE.sub("clean-so-far", softened)
+        return softened
+
     def _clearance_issues(
         self,
         ctx: AuditContext,
