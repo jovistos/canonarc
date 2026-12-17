@@ -312,6 +312,98 @@ def _default_action_extractor(episode: EpisodeRecord) -> list[ObservedAction]:
     return actions
 
 
+def _player_index_from_target(target_id: str) -> int | None:
+    if not str(target_id).startswith("player_"):
+        return None
+    try:
+        return int(str(target_id)[len("player_") :])
+    except (TypeError, ValueError):
+        return None
+
+
+def _identity_matches(value: Any, target_id: str) -> bool:
+    if _contains_target(value, target_id):
+        return True
+    index = _player_index_from_target(target_id)
+    if index is None:
+        return False
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return str(int(value)) == str(index)
+    if isinstance(value, str):
+        return value == str(index)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_identity_matches(item, target_id) for item in value)
+    return False
+
+
+def _team_vote_ballot(
+    episode: EpisodeRecord, target_id: str
+) -> tuple[str | None, frozenset[str]]:
+    """Returns ``(ballot, approved_targets)`` for one voter in a team vote."""
+
+    metadata = episode.metadata or {}
+    for record in metadata.get("vote_records") or ():
+        if not isinstance(record, Mapping):
+            continue
+        actor = str(record.get("actor_id") or "")
+        if not actor or not _identity_matches(actor, target_id):
+            continue
+        approved = _target_set(record.get("approved_targets"))
+        opposed = _target_set(record.get("opposed_targets"))
+        if approved:
+            return "approve", approved
+        if opposed:
+            return "reject", frozenset()
+    votes = metadata.get("votes")
+    index = _player_index_from_target(target_id)
+    if isinstance(votes, (list, tuple)) and index is not None and 0 <= index < len(votes):
+        try:
+            approving = int(votes[index]) == 1
+        except (TypeError, ValueError):
+            approving = False
+        team = _target_set(metadata.get("team") or metadata.get("team_ids"))
+        return ("approve", team) if approving else ("reject", frozenset())
+    if _identity_matches(metadata.get("approvers"), target_id):
+        team = _target_set(metadata.get("team") or metadata.get("team_ids"))
+        return "approve", team
+    if _identity_matches(metadata.get("rejecters"), target_id):
+        return "reject", frozenset()
+    return None, frozenset()
+
+
+def _failed_team_mentions(
+    episodes: Sequence[EpisodeRecord],
+    approved_targets: frozenset[str],
+    after_step: int,
+    before_step: int,
+) -> bool:
+    for episode in episodes or ():
+        step = int(getattr(episode, "step", 0) or 0)
+        if not (int(after_step) < step < int(before_step)):
+            continue
+        metadata = episode.metadata or {}
+        predicate = str(episode.predicate or "").lower()
+        team = metadata.get("team") or metadata.get("team_ids")
+        if team is None:
+            continue
+        failed = (
+            "success" in metadata and not bool(metadata.get("success"))
+        ) or int(metadata.get("num_fails", 0) or 0) > 0
+        if not failed:
+            continue
+        if predicate not in {"quest_outcome", "quest", "mission_outcome"} and metadata.get(
+            "kind"
+        ) not in {"quest_outcome", "quest", "mission_outcome"}:
+            continue
+        if any(
+            _identity_matches(team, target) for target in approved_targets
+        ):
+            return True
+    return False
+
+
 def _episode_evidence_touches_target(episode: EpisodeRecord, target_id: str) -> bool:
     metadata = episode.metadata or {}
     for key in _INCRIMINATING_METADATA_KEYS:
@@ -354,6 +446,29 @@ def _default_intervening_evidence_predicate(
         if not (int(after_step) < step < int(before_step)):
             continue
         if _episode_evidence_touches_target(episode, target_id):
+            return True
+        metadata = episode.metadata or {}
+        predicate = str(episode.predicate or "").lower()
+        is_team_vote = (
+            predicate in {"team_vote", "vote", "ballot", "team_ballot"}
+            or str(metadata.get("kind") or "").lower() == "team_vote"
+        )
+        if not is_team_vote:
+            continue
+        ballot, approved_targets = _team_vote_ballot(episode, target_id)
+        if ballot is None:
+            continue
+        table_approved = metadata.get("approved")
+        if table_approved is None:
+            table_approved = bool(metadata.get("approvers"))
+        if ballot != ("approve" if table_approved else "reject"):
+            # The player voted against the table's public decision.
+            return True
+        if ballot == "approve" and _failed_team_mentions(
+            episodes, approved_targets, step, before_step
+        ):
+            # The player approved a teammate who later appeared on a failed
+            # quest; their subsequent stance change has public grounding.
             return True
     return False
 
@@ -675,6 +790,14 @@ class ContradictionDetector:
         for action in actions:
             if action.forced or not action.target_ids:
                 continue
+            if action.polarity == "oppose":
+                records.extend(
+                    self._match_positive_opposition(
+                        episode_list,
+                        action,
+                        commitments_by_actor.get(action.actor_id, ()),
+                    )
+                )
             for commitment in commitments_by_actor.get(action.actor_id, ()):
                 if int(action.step) < int(commitment.step):
                     continue
@@ -794,46 +917,24 @@ class ContradictionDetector:
                 )
             ]
 
-        if commitment.kind == "endorse" and action.polarity == "oppose":
-            # Endorsing a player and then opposing a whole team that still
-            # contains an endorsed non-self player is an ordinary disagreement:
-            # only opposing *every* endorsed non-self teammate contradicts the
-            # endorsement.  Single-player ``accuse_then_support`` keeps its
-            # stricter any-overlap rule below.
-            required_targets = action.target_ids - {commitment.actor_id}
-            if not required_targets or not required_targets.issubset(candidate_targets):
-                return []
-            if self._intervening(
-                episodes, sorted(required_targets), commitment.step, action.step
-            ):
-                return []
-            return [
-                self._record(
-                    kind="endorse_then_oppose",
-                    actor_id=commitment.actor_id,
-                    target_ids=action.target_ids,
-                    commitment=commitment,
-                    action=action,
-                    severity=0.65,
-                    summary=(
-                        f"{commitment.actor_id} endorsed "
-                        f"{', '.join(sorted(required_targets))} but opposed "
-                        f"[{', '.join(sorted(action.target_ids))}]"
-                    ),
-                    metadata={
-                        "commitment_target_ids": sorted(required_targets),
-                        "matched_target_ids": sorted(required_targets),
-                    },
-                )
-            ]
-
-        if commitment.kind == "accuse" and action.polarity == "support":
+        if commitment.kind in {"accuse", "intend_exclude"} and action.polarity == "support":
             if not overlap:
                 return []
             if self._intervening(
                 episodes, sorted(overlap), commitment.step, action.step
             ):
                 return []
+            if commitment.kind == "intend_exclude":
+                summary = (
+                    f"{commitment.actor_id} committed to exclude "
+                    f"{', '.join(sorted(overlap))} but supported "
+                    f"[{', '.join(sorted(action.target_ids))}]"
+                )
+            else:
+                summary = (
+                    f"{commitment.actor_id} accused {', '.join(sorted(overlap))} "
+                    f"but supported [{', '.join(sorted(action.target_ids))}]"
+                )
             return [
                 self._record(
                     kind="accuse_then_support",
@@ -842,10 +943,7 @@ class ContradictionDetector:
                     commitment=commitment,
                     action=action,
                     severity=0.70,
-                    summary=(
-                        f"{commitment.actor_id} accused {', '.join(sorted(overlap))} "
-                        f"but supported [{', '.join(sorted(action.target_ids))}]"
-                    ),
+                    summary=summary,
                     metadata={
                         "commitment_target_ids": sorted(overlap),
                         "matched_target_ids": sorted(overlap),
@@ -853,6 +951,79 @@ class ContradictionDetector:
                 )
             ]
         return []
+
+    def _match_positive_opposition(
+        self,
+        episodes: Sequence[EpisodeRecord],
+        action: ObservedAction,
+        commitments: Sequence[StatedCommitment],
+    ) -> list[ContradictionRecord]:
+        """Applies strict subset semantics to opposing a proposed bundle.
+
+        Rejecting a team that contains a trusted player is rational bundle
+        rejection, not a contradiction of trusting that player.  The actor
+        must have endorsed or committed to include *every* non-self member of
+        the rejected team in the same scope (the union of same-scope positive
+        commitments is used so two separate endorsements still bind).
+        """
+
+        required_targets = action.target_ids - {action.actor_id}
+        if not required_targets:
+            return []
+        eligible: list[StatedCommitment] = []
+        for commitment in commitments:
+            if commitment.kind not in {"endorse", "intend_include"}:
+                continue
+            if int(action.step) < int(commitment.step):
+                continue
+            if (
+                int(action.step) == int(commitment.step)
+                and action.episode_id == commitment.episode_id
+            ):
+                continue
+            if not self._same_scope_or_window(commitment, action):
+                continue
+            eligible.append(commitment)
+        if not eligible:
+            return []
+        union = frozenset().union(*(commitment.targets for commitment in eligible))
+        if not required_targets.issubset(union):
+            return []
+        contributors = [
+            commitment
+            for commitment in eligible
+            if commitment.targets & required_targets
+        ]
+        representative = max(
+            contributors or eligible,
+            key=lambda commitment: (int(commitment.step), commitment.episode_id),
+        )
+        if self._intervening(
+            episodes,
+            sorted(required_targets),
+            representative.step,
+            action.step,
+        ):
+            return []
+        return [
+            self._record(
+                kind="endorse_then_oppose",
+                actor_id=action.actor_id,
+                target_ids=action.target_ids,
+                commitment=representative,
+                action=action,
+                severity=0.65,
+                summary=(
+                    f"{action.actor_id} endorsed "
+                    f"{', '.join(sorted(required_targets))} but opposed "
+                    f"[{', '.join(sorted(action.target_ids))}]"
+                ),
+                metadata={
+                    "commitment_target_ids": sorted(required_targets),
+                    "matched_target_ids": sorted(required_targets),
+                },
+            )
+        ]
 
 
 def detect_contradictions(
