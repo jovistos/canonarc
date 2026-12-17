@@ -164,6 +164,158 @@ def test_endorse_then_oppose_requires_full_non_self_team_coverage() -> None:
     assert [record.kind for record in records] == ["endorse_then_oppose"]
 
 
+def test_endorse_then_oppose_uses_same_scope_positive_union() -> None:
+    first = _commitment_episode(
+        episode_id="ep_commit_one",
+        step=1,
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_1"],
+            "commitment_kind": "endorse",
+            "scope_key": "r1",
+        },
+    )
+    second = _commitment_episode(
+        episode_id="ep_commit_two",
+        step=2,
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_4"],
+            "commitment_kind": "endorse",
+            "scope_key": "r1",
+        },
+    )
+    action = _action_episode(
+        episode_id="ep_action_both",
+        step=3,
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "opposed_targets": ["player_0", "player_1", "player_4"],
+            "action_kind": "team_vote",
+            "scope_key": "r1",
+        },
+    )
+    records = detect_contradictions([first, second, action])
+    assert [record.kind for record in records] == ["endorse_then_oppose"]
+    assert records[0].target_ids == frozenset(
+        {"player_0", "player_1", "player_4"}
+    )
+
+    # Only one of the two seats was endorsed, so rejecting the bundle is fine.
+    partial = _commitment_episode(
+        episode_id="ep_commit_partial",
+        step=1,
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_1"],
+            "commitment_kind": "endorse",
+            "scope_key": "r2",
+        },
+    )
+    partial_action = _action_episode(
+        episode_id="ep_action_partial",
+        step=3,
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "opposed_targets": ["player_0", "player_1", "player_4"],
+            "action_kind": "team_vote",
+            "scope_key": "r2",
+        },
+    )
+    assert detect_contradictions([partial, partial_action]) == []
+
+
+def test_intend_exclude_then_support_is_a_contradiction() -> None:
+    commitment = _commitment_episode(
+        metadata={
+            "actor_id": "player_0",
+            "committed_targets": ["player_2"],
+            "commitment_kind": "intend_exclude",
+            "scope_key": "r1",
+        }
+    )
+    action = _action_episode(
+        predicate="team_vote",
+        metadata={
+            "actor_id": "player_0",
+            "approved_targets": ["player_2", "player_3"],
+            "action_kind": "team_vote",
+            "scope_key": "r1",
+        },
+    )
+    records = detect_contradictions([commitment, action])
+    assert [record.kind for record in records] == ["accuse_then_support"]
+    assert records[0].target_ids == frozenset({"player_2", "player_3"})
+
+
+def test_team_vote_against_table_suppresses_stance_reversal() -> None:
+    edge = DirectedEdgeRecord(
+        source_id="player_0",
+        target_id="player_1",
+        relation_type="facade",
+        state={"stated_stance": 0.8},
+        prior_state={"stated_stance": -0.8},
+        prior_step=2,
+        valid_from_step=5,
+        reason="public_statement",
+    )
+    ballot = EpisodeRecord(
+        episode_id="ep_team_vote",
+        predicate="team_vote",
+        summary="Player 1 voted against the approved table team.",
+        step=3,
+        metadata={
+            "team": [0, 1],
+            "votes": [1, 0],
+            "approved": True,
+            "approvers": [0],
+            "rejecters": [1],
+        },
+    )
+    assert detect_contradictions([ballot], [edge]) == []
+
+
+def test_approved_failed_teammate_suppresses_stance_reversal() -> None:
+    edge = DirectedEdgeRecord(
+        source_id="player_0",
+        target_id="player_2",
+        relation_type="facade",
+        state={"stated_stance": 0.8},
+        prior_state={"stated_stance": -0.8},
+        prior_step=2,
+        valid_from_step=5,
+        reason="public_statement",
+    )
+    vote = EpisodeRecord(
+        episode_id="ep_team_vote_approve",
+        predicate="team_vote",
+        summary="The team was approved; Player 2 voted yes.",
+        step=3,
+        metadata={
+            "team": [0, 1],
+            "votes": [1, 1, 1],
+            "approved": True,
+            "vote_records": [
+                {
+                    "actor_id": "player_2",
+                    "approved_targets": ["player_0", "player_1"],
+                    "opposed_targets": [],
+                }
+            ],
+        },
+    )
+    failed = EpisodeRecord(
+        episode_id="ep_failed_quest",
+        predicate="quest_outcome",
+        summary="The approved team failed.",
+        step=4,
+        metadata={"team": [0, 1], "success": False, "num_fails": 1},
+    )
+    assert detect_contradictions([vote, failed], [edge]) == []
+
+
 def test_accuse_then_support_and_forced_hammer_exemption() -> None:
     commitment = _commitment_episode(
         metadata={
