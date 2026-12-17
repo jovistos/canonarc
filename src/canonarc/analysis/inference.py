@@ -263,6 +263,27 @@ class JointAssignmentSpace:
             count=count * len(clean_entities),
         ).reshape(count, len(clean_entities))
         self._label_matrix.setflags(write=False)
+        self._assignment_index: dict[tuple[str, ...], int] | None = None
+
+    @property
+    def assignment_index(self) -> dict[tuple[str, ...], int]:
+        """Lazily built map from tuple-valued world keys to world indices.
+
+        The assignment tuple is immutable, so this index is shared by every
+        temporary :class:`DualEpistemicSpace` that uses this public space as its
+        common prior.  Building it lazily keeps unprojected work proportional to
+        the focal space rather than the full public world set.
+        """
+        if self._assignment_index is None:
+            entities = self.entities
+            index: dict[tuple[str, ...], int] = {}
+            for world_index, assignment in enumerate(self.assignments):
+                index.setdefault(
+                    tuple(str(assignment[entity]) for entity in entities),
+                    world_index,
+                )
+            self._assignment_index = index
+        return self._assignment_index
 
     # -- Constructors -----------------------------------------------------
     @classmethod
@@ -1078,6 +1099,89 @@ class DualEpistemicSpace:
             raise ValueError("public and focal spaces must share label vocabulary")
         self.common_public_space = common_public_space
         self.focal_space = focal_space
+        self._focal_indices: np.ndarray | None = None
+        self._focal_indices_computed = False
+
+    @property
+    def focal_indices(self) -> np.ndarray | None:
+        """World indices of ``focal_space`` inside ``common_public_space``.
+
+        Computed lazily (and shared through the public space's assignment
+        index) so constructing a temporary dual space during planning does not
+        rebuild an O(W) lookup table over the full public world set.
+        """
+        if self._focal_indices_computed:
+            return self._focal_indices
+        # The focal space is normally a conditioned subset of the public
+        # space.  Keep the exact index alignment so public-observation
+        # likelihoods can be sliced onto focal worlds without re-running the
+        # actor's QBR policy or re-centered public evidence.
+        if self.focal_space is self.common_public_space or (
+            self.focal_space.assignments is self.common_public_space.assignments
+        ):
+            self._focal_indices = np.arange(
+                len(self.focal_space.assignments), dtype=np.intp
+            )
+            self._focal_indices_computed = True
+            return self._focal_indices
+        entities = self.common_public_space.entities
+        public_index = self.common_public_space.assignment_index
+        indices: list[int] = []
+        aligned = True
+        for assignment in self.focal_space.assignments:
+            key = tuple(str(assignment[entity]) for entity in entities)
+            index = public_index.get(key)
+            if index is None:
+                aligned = False
+                break
+            indices.append(index)
+        self._focal_indices = (
+            np.asarray(indices, dtype=np.intp) if aligned else None
+        )
+        self._focal_indices_computed = True
+        return self._focal_indices
+
+    def project_public_log_odds(
+        self,
+        public_values: Sequence[float] | np.ndarray,
+        *,
+        center: bool = True,
+    ) -> np.ndarray:
+        """Slices a public-world vector onto this dual space's focal worlds.
+
+        A world log-likelihood is an actor-perspective quantity computed on the
+        common public prior.  The focal observer later interprets it through
+        the worlds they consider possible, so we project the *uncentered*
+        vector by index and only then center against the focal posterior.  This
+        preserves within-focal differences that a prior public ``tanh`` cap
+        would otherwise flatten.
+        """
+        if self.focal_indices is None:
+            raise ValueError(
+                "focal_space contains worlds absent from common_public_space"
+            )
+        values = np.asarray(list(public_values), dtype=float)
+        if values.shape != self.common_public_space.log_weights.shape:
+            raise ValueError(
+                "public_values must have one entry per common-public world; "
+                f"got {values.shape} vs {self.common_public_space.log_weights.shape}"
+            )
+        projected = values[self.focal_indices].astype(float, copy=True)
+        if not center:
+            return projected
+        finite = np.isfinite(projected)
+        if not bool(finite.any()):
+            return projected
+        probabilities = self.focal_space._probabilities()
+        weights = np.where(finite, probabilities, 0.0)
+        total = float(weights.sum())
+        if total <= 0.0:
+            mean = float(np.mean(projected[finite]))
+        else:
+            mean = float(np.sum(projected[finite] * weights[finite]) / total)
+        finite_indices = np.flatnonzero(finite)
+        projected[finite_indices] = projected[finite_indices] - mean
+        return projected
 
     # -- Exposure queries --------------------------------------------------
     def public_exposure(self, entity_id: str, target_labels: Collection[str]) -> float:
