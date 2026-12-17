@@ -1024,6 +1024,52 @@ def test_policy_decision_admissible_valuations_prunes_dominated_actions() -> Non
     )
 
 
+def test_admissible_valuations_spread_relative_prunes_worst_option_on_compressed_turn() -> None:
+    compressed = tuple(
+        ActionValuation(
+            action=f"team_{index}",
+            total_value=0.586 - 0.030 * index / 9.0,
+        )
+        for index in range(10)
+    )
+    decision = PolicyDecision(
+        action=compressed[0].action,
+        margin=0.003,
+        confident=False,
+        ranked_valuations=compressed,
+    )
+    # Spread 0.030 gives a relative budget of 0.25 * 0.030 = 0.0075, well
+    # below the fixed 0.06 budget that admitted all ten options.
+    admissible = decision.admissible_valuations(
+        0.06, relative_regret=0.25, min_regret=0.004
+    )
+    assert tuple(item.action for item in admissible) == (
+        "team_0",
+        "team_1",
+        "team_2",
+    )
+    assert len(decision.admissible_valuations(0.06)) == 10
+
+    flat = (
+        ActionValuation(action="approve", total_value=0.500),
+        ActionValuation(action="reject", total_value=0.498),
+    )
+    flat_decision = PolicyDecision(
+        action="approve",
+        margin=0.002,
+        confident=False,
+        ranked_valuations=flat,
+    )
+    # A spread at or below the floor is a genuine tie, not a compressed
+    # decision, so the absolute budget keeps both options open.
+    assert tuple(
+        item.action
+        for item in flat_decision.admissible_valuations(
+            0.06, relative_regret=0.25, min_regret=0.004
+        )
+    ) == ("approve", "reject")
+
+
 def test_mimicry_baseline_ignores_actor_self_commitments() -> None:
     spec = _CommitteeMiniWerewolfSpec(committee_enabled=False)
     public = _public_space()
