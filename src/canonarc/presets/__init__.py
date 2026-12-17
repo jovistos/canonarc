@@ -37,7 +37,12 @@ from .intent_adapter import (
 from .interactive_fiction import InteractiveFictionAdapter
 from .narrative_tom import NarrativeToMAdapter
 from .simulation import SimulationAdapter
-from .social_deduction import SocialDeductionAdapter
+from .social_deduction import (
+    DEFAULT_DIGEST_PREDICATES,
+    PhaseDigestConsolidator,
+    SocialDeductionAdapter,
+    build_phase_digest_episode,
+)
 from .translation import (
     DEFAULT_TRANSLATION_SECTION_HEADERS,
     EntityGrouping,
@@ -46,6 +51,7 @@ from .translation import (
 
 __all__ = [
     "ALL_TIERS",
+    "DEFAULT_DIGEST_PREDICATES",
     "DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS",
     "DEFAULT_SITUATED_SECTION_HEADER",
     "DEFAULT_TRANSLATION_SECTION_HEADERS",
@@ -60,6 +66,7 @@ __all__ = [
     "GraphPolicy",
     "InteractiveFictionAdapter",
     "NarrativeToMAdapter",
+    "PhaseDigestConsolidator",
     "PromptAdapter",
     "SimulationAdapter",
     "SituatedPromptAdapter",
@@ -74,6 +81,7 @@ __all__ = [
     "_truncate_attr_value",
     "_validate_episode_ordering",
     "build_extraction_schema",
+    "build_phase_digest_episode",
     "conversational_config",
     "format_situated_block",
     "interactive_fiction_config",
