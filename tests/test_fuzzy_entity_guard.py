@@ -389,7 +389,7 @@ def test_step_transaction_extract_and_commit_records_fuzzy_matches_in_trace() ->
             ],
         )
 
-    extractor = CallableExtractor(_mock_extract)
+    extractor = CallableExtractor(_mock_extract)  # type: ignore[arg-type]
     world = World(policy=WorldPolicy(fuzzy_guard=FuzzyEntityGuardConfig(max_edit_distance=1)))
     tl = world.timeline("main")
     _seed_base_cast(tl)

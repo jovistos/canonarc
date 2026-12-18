@@ -129,7 +129,7 @@ def test_truthful_relayed_testimony_separates_from_direct_witnessing_and_decepti
     assert len(ctx_alice.episodes) == 1
     assert "resigning" in ctx_alice.episodes[0].summary
     assert ctx_alice.episodes[0].location_id == "loc_room"
-    prov_alice = ctx_alice.view.episode_provenance["ep_launch"]
+    prov_alice = ctx_alice.view.episode_provenance["ep_launch"]  # type: ignore[union-attr]
     assert prov_alice.is_direct_witness is True
     assert prov_alice.source == "perception"
     assert prov_alice.formed_at_step == 2
@@ -143,7 +143,7 @@ def test_truthful_relayed_testimony_separates_from_direct_witnessing_and_decepti
     assert ep_c.summary == "Bob told Charlie that the launch is Friday."
     assert "resigning" not in ep_c.summary
     assert ep_c.location_id is None
-    prov_c = ctx_charlie.view.episode_provenance["ep_launch"]
+    prov_c = ctx_charlie.view.episode_provenance["ep_launch"]  # type: ignore[union-attr]
     assert prov_c.is_direct_witness is False
     assert prov_c.source == "testimony"
     assert prov_c.formed_at_step == 6
@@ -205,9 +205,9 @@ def test_metadata_relayed_summary_fallback() -> None:
     assert ctx_c.episodes[0].summary == "Launch moved to Friday."
     assert "resigning" not in ctx_c.episodes[0].summary
     assert ctx_c.episodes[0].location_id is None
-    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is False
-    assert ctx_c.view.episode_provenance["ep_launch"].is_relayed_summary is True
-    assert ctx_c.view.episode_provenance["ep_launch"].is_deceived is False
+    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is False  # type: ignore[union-attr]
+    assert ctx_c.view.episode_provenance["ep_launch"].is_relayed_summary is True  # type: ignore[union-attr]
+    assert ctx_c.view.episode_provenance["ep_launch"].is_deceived is False  # type: ignore[union-attr]
 
     awareness = tl.epistemics.query_awareness("episode", "ep_launch", at_step=6)
     assert "charlie" in awareness.aware
@@ -248,8 +248,8 @@ def test_deceptive_testimony_preserves_deceived_semantics_without_prompt_leak() 
 
     ctx_c = tl.retrieve_context(7, RetrievalQuery(pov=POVSpec.single("charlie"), top_k_episodes=5))
     assert ctx_c.episodes[0].summary == "Bob claimed the launch was cancelled."
-    assert ctx_c.view.episode_provenance["ep_launch"].is_deceived is True
-    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is False
+    assert ctx_c.view.episode_provenance["ep_launch"].is_deceived is True  # type: ignore[union-attr]
+    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is False  # type: ignore[union-attr]
 
     # Prompt must NOT tell Charlie he is deceived!
     rendered = ConversationalAdapter().render(ctx_c)
@@ -365,7 +365,7 @@ def test_multi_pov_any_vs_all_common_ground_with_relayed_testimony() -> None:
     )
     assert len(ctx_any.episodes) == 1
     assert "resigning" in ctx_any.episodes[0].summary
-    assert ctx_any.view.episode_provenance["ep_launch"].is_direct_witness is True
+    assert ctx_any.view.episode_provenance["ep_launch"].is_direct_witness is True  # type: ignore[union-attr]
 
     # pov_mode="all": conservative common ground only includes the relayed summary
     ctx_all = tl.retrieve_context(
@@ -375,7 +375,7 @@ def test_multi_pov_any_vs_all_common_ground_with_relayed_testimony() -> None:
     assert ctx_all.episodes[0].summary == "The launch is Friday."
     assert "resigning" not in ctx_all.episodes[0].summary
     assert ctx_all.episodes[0].location_id is None
-    assert ctx_all.view.episode_provenance["ep_launch"].is_direct_witness is False
+    assert ctx_all.view.episode_provenance["ep_launch"].is_direct_witness is False  # type: ignore[union-attr]
 
 
 def test_group_testimony_does_not_claim_direct_copresence_in_nested_pov() -> None:
@@ -401,8 +401,8 @@ def test_group_testimony_does_not_claim_direct_copresence_in_nested_pov() -> Non
 
     ctx_nested = tl.retrieve_context(7, RetrievalQuery(pov=POVSpec.nested("alice", "charlie"), top_k_episodes=5))
     assert len(ctx_nested.episodes) == 1
-    assert ctx_nested.view.episode_provenance["ep_launch"].is_direct_witness is False
-    assert ctx_nested.view.episode_provenance["ep_launch"].is_common_knowledge is True
+    assert ctx_nested.view.episode_provenance["ep_launch"].is_direct_witness is False  # type: ignore[union-attr]
+    assert ctx_nested.view.episode_provenance["ep_launch"].is_common_knowledge is True  # type: ignore[union-attr]
 
     rendered = ConversationalAdapter().render(ctx_nested)
     assert "directly heard" not in rendered
@@ -451,8 +451,8 @@ def test_testimony_upgrades_to_direct_perception() -> None:
     assert len(ctx_c.episodes) == 1
     assert "resigning" in ctx_c.episodes[0].summary
     assert ctx_c.episodes[0].location_id == "loc_room"
-    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is True
-    assert ctx_c.view.episode_provenance["ep_launch"].source == "perception"
+    assert ctx_c.view.episode_provenance["ep_launch"].is_direct_witness is True  # type: ignore[union-attr]
+    assert ctx_c.view.episode_provenance["ep_launch"].source == "perception"  # type: ignore[union-attr]
 
 
 def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering() -> None:
@@ -548,7 +548,7 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
     )
     # Charlie was absent for Turns 2-4; secondhand recap of Turn 2 must NOT erase Turn 2 from gaps,
     # and the gap cross-references that Turn 2 was later reported at Turn 6.
-    assert ctx_c.view.episode_gaps == [
+    assert ctx_c.view.episode_gaps == [  # type: ignore[union-attr]
         EpisodeGap(
             start_step=2,
             end_step=4,
@@ -598,7 +598,7 @@ def test_episode_gaps_remain_accurate_for_secondhand_turns_and_prompt_rendering(
             top_k_episodes=10,
         ),
     )
-    assert ctx_c_after.view.episode_gaps == [EpisodeGap(start_step=3, end_step=4, count=2)]
+    assert ctx_c_after.view.episode_gaps == [EpisodeGap(start_step=3, end_step=4, count=2)]  # type: ignore[union-attr]
 
 
 def test_graph_belief_truth_status_distinguishes_honest_error_stale_and_deception(tmp_path) -> None:

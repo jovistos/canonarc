@@ -545,7 +545,7 @@ def test_omniscient_epistemic_beliefs_and_canonical_id_labels() -> None:
                 top_k_episodes=10,
             ),
         )
-        assert len(ctx.view.epistemic_beliefs) == 3
+        assert len(ctx.view.epistemic_beliefs) == 3  # type: ignore[union-attr]
         assert ctx.to_summary().counts["epistemic_beliefs"] == 3
 
         rendered = preset.render(ctx)

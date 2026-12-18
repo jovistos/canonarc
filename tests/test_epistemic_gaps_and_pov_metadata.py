@@ -51,9 +51,9 @@ def test_epistemic_gaps_opt_in_default_is_empty() -> None:
     ctx_default = tl.retrieve_context(
         3, RetrievalQuery(pov=POVSpec.single("charlie"), top_k_episodes=10)
     )
-    assert ctx_default.view.episode_gaps == []
-    assert ctx_default.view.pov_entity_ids == ["charlie"]
-    assert ctx_default.view.pov_chain == []
+    assert ctx_default.view.episode_gaps == []  # type: ignore[union-attr]
+    assert ctx_default.view.pov_entity_ids == ["charlie"]  # type: ignore[union-attr]
+    assert ctx_default.view.pov_chain == []  # type: ignore[union-attr]
 
     rendered = ConversationalAdapter().render(ctx_default)
     assert "absent/unobserved" not in rendered
@@ -146,7 +146,7 @@ def test_epistemic_gaps_leading_middle_single_and_zero_leakage() -> None:
             top_k_episodes=10,
         ),
     )
-    assert ctx.view.episode_gaps == [
+    assert ctx.view.episode_gaps == [  # type: ignore[union-attr]
         EpisodeGap(start_step=2, end_step=4, count=3),
         EpisodeGap(start_step=6, end_step=6, count=1),
     ]
@@ -196,7 +196,7 @@ def test_epistemic_gaps_total_absence_still_renders_history_section() -> None:
         ),
     )
     assert ctx.episodes == []
-    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=3, count=2)]
+    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=3, count=2)]  # type: ignore[union-attr]
 
     rendered = ConversationalAdapter().render(ctx)
     assert "#### Conversation History:" in rendered
@@ -235,7 +235,7 @@ def test_epistemic_gaps_not_falsely_triggered_by_top_k_truncation() -> None:
     )
     assert len(ctx.episodes) == 3
     # Key invariant: truncated episodes MUST NOT be labeled as epistemic absences.
-    assert ctx.view.episode_gaps == []
+    assert ctx.view.episode_gaps == []  # type: ignore[union-attr]
 
 
 def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
@@ -259,7 +259,7 @@ def test_epistemic_gaps_not_interleaved_when_order_is_score() -> None:
     ctx = tl.retrieve_context(
         3, RetrievalQuery(pov=POVSpec.single("charlie", include_epistemic_gaps=True))
     )
-    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=2, count=1)]
+    assert ctx.view.episode_gaps == [EpisodeGap(start_step=2, end_step=2, count=1)]  # type: ignore[union-attr]
     rendered = preset.render(ctx)
     assert "absent/unobserved" not in rendered
 
@@ -331,7 +331,7 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
             top_k_episodes=10,
         ),
     )
-    assert ctx_partial.view.episode_gaps == [
+    assert ctx_partial.view.episode_gaps == [  # type: ignore[union-attr]
         EpisodeGap(
             start_step=2,
             end_step=4,
@@ -362,9 +362,9 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
             top_k_episodes=1,
         ),
     )
-    assert len(ctx_trunc.view.episode_gaps) == 1
-    assert len(ctx_trunc.view.episode_gaps[0].reported_episodes) == 1
-    assert ctx_trunc.view.episode_gaps[0].reported_episodes[0].completeness == "partial"
+    assert len(ctx_trunc.view.episode_gaps) == 1  # type: ignore[union-attr]
+    assert len(ctx_trunc.view.episode_gaps[0].reported_episodes) == 1  # type: ignore[union-attr]
+    assert ctx_trunc.view.episode_gaps[0].reported_episodes[0].completeness == "partial"  # type: ignore[union-attr]
 
     # Turn 6: Alice gives the FULL recap of ep_2 (upgrades partial -> full) AND a deceptive recap of ep_3.
     tl.commit_step(
@@ -405,7 +405,7 @@ def test_gap_to_recap_cross_referencing_partial_upgrade_and_truncation() -> None
             top_k_episodes=10,
         ),
     )
-    assert ctx_upgraded.view.episode_provenance["ep_2"].recap_completeness == "full"
+    assert ctx_upgraded.view.episode_provenance["ep_2"].recap_completeness == "full"  # type: ignore[union-attr]
     rendered_upgraded = preset.render(ctx_upgraded)
     assert (
         "[Turns 2\u20134: 3 turns occurred while absent/unobserved; 2 of 3 reported at Turn 6 (1 full, 1 partial)]"
@@ -482,16 +482,16 @@ def test_nested_pov_common_knowledge_vs_private_testimony_and_rendering() -> Non
             top_k_episodes=10,
         ),
     )
-    assert ctx.view.pov_chain == ["alice", "bob"]
-    assert ctx.view.pov_entity_ids == []
-    assert ctx.view.pov_mode == "all"
+    assert ctx.view.pov_chain == ["alice", "bob"]  # type: ignore[union-attr]
+    assert ctx.view.pov_entity_ids == []  # type: ignore[union-attr]
+    assert ctx.view.pov_mode == "all"  # type: ignore[union-attr]
     assert ctx.entity_names["alice"] == "Alice"
     assert ctx.entity_names["bob"] == "Bob"
 
     returned_ids = {ep.episode_id for ep in ctx.episodes}
     assert returned_ids == {"ep_shared", "ep_private"}
     # Only ep_shared is group/public common knowledge; ep_private is scope="chain" testimony.
-    assert ctx.view.common_knowledge_episode_ids == ["ep_shared"]
+    assert ctx.view.common_knowledge_episode_ids == ["ep_shared"]  # type: ignore[union-attr]
     assert ctx.to_summary().counts["common_knowledge_episodes"] == 1
 
     rendered = preset.render(ctx)
@@ -535,8 +535,8 @@ def test_nested_pov_all_co_present_header_and_third_order_chain() -> None:
             top_k_episodes=10,
         ),
     )
-    assert ctx.view.pov_chain == ["alice", "bob", "charlie"]
-    assert ctx.view.common_knowledge_episode_ids == ["ep_all"]
+    assert ctx.view.pov_chain == ["alice", "bob", "charlie"]  # type: ignore[union-attr]
+    assert ctx.view.common_knowledge_episode_ids == ["ep_all"]  # type: ignore[union-attr]
 
     rendered = preset.render(ctx)
     assert "Perspective: What Alice knows about what Bob knows about Charlie's knowledge" in rendered

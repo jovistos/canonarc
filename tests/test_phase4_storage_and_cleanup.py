@@ -352,7 +352,7 @@ def test_episodes_index_and_apply_delta_write_identical_state() -> None:
         applied = apply_delta(timeline_b, 3, StepDelta(episodes=[episode]))
 
         assert [ep.episode_id for ep in indexed] == [ep.episode_id for ep in applied]
-        _assert_identical(world_a.store, world_b.store)
+        _assert_identical(world_a.store, world_b.store)  # type: ignore[arg-type]
 
 
 def test_episodes_index_and_apply_delta_match_under_colocation_policy() -> None:
@@ -389,7 +389,7 @@ def test_episodes_index_and_apply_delta_match_under_colocation_policy() -> None:
         world_a.timeline("main").episodes.index(2, [episode])
         apply_delta(world_b.timeline("main"), 2, StepDelta(episodes=[episode]))
 
-        _assert_identical(world_a.store, world_b.store)
+        _assert_identical(world_a.store, world_b.store)  # type: ignore[arg-type]
 
 
 class _EpisodeOverridePolicy(ExplicitWitnessPolicy):
@@ -435,9 +435,9 @@ def test_episodes_index_and_apply_delta_embed_overrides_identically() -> None:
         world_a.timeline("main").episodes.index(4, [episode])
         apply_delta(world_b.timeline("main"), 4, StepDelta(episodes=[episode]))
 
-        _assert_identical(world_a.store, world_b.store)
+        _assert_identical(world_a.store, world_b.store)  # type: ignore[arg-type]
 
-        override_rows = world_a.store.conn.execute(
+        override_rows = world_a.store.conn.execute(  # type: ignore[attr-defined]
             """
             SELECT believed_payload, believed_embedding
             FROM epistemic_states

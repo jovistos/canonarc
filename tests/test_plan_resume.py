@@ -86,7 +86,7 @@ def test_plan_resume_empty_and_clean_interruption() -> None:
 
 def test_plan_resume_causal_edit_dry_run_and_apply_rollback() -> None:
     hooks = _RecordingHooks()
-    with World(":memory:", plugins=WorldPlugins(hooks=[hooks])) as world:
+    with World(":memory:", plugins=WorldPlugins(hooks=[hooks])) as world:  # type: ignore[arg-type]
         tl = world.timeline("main")
         for i in range(1, 6):
             _commit_entity(tl, i, f"e{i}", f"Char{i}", f"h{i}")

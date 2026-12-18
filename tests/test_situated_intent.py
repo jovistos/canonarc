@@ -324,7 +324,7 @@ def test_arthur_merlin_mordred_bystander_secrecy_cue() -> None:
         assert "char_mordred" in digest.co_present_ids
         # Merlin witnessed the prophecy too, so Arthur must not warn about Merlin.
         assert "ep_prophecy" not in (
-            cues.get("char_merlin").unshared_episode_ids if cues.get("char_merlin") else []
+            cues.get("char_merlin").unshared_episode_ids if cues.get("char_merlin") else []  # type: ignore[union-attr]
         )
     finally:
         world.close()
@@ -1367,7 +1367,7 @@ def test_run_step_explicit_intent_overrides_prepared_turn() -> None:
         )
         query = _court_query()
         turn = runner.prepare_turn(11, "Mordred enters.", query=query, mode="always")
-        override = turn.intent.model_copy(update={"stance_mode": "confrontational"})
+        override = turn.intent.model_copy(update={"stance_mode": "confrontational"})  # type: ignore[union-attr]
 
         result = runner.run_step(
             11,

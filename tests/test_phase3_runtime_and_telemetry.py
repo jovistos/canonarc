@@ -460,7 +460,7 @@ def test_voice_service_harvest_matches_transaction_and_emits_hooks() -> None:
         )
     )
 
-    with World(":memory:", plugins=WorldPlugins(hooks=[hooks])) as world:
+    with World(":memory:", plugins=WorldPlugins(hooks=[hooks])) as world:  # type: ignore[arg-type]
         tl = world.timeline("main")
         tl.entities.register(
             EntityRecord(entity_id="char_merlin", canonical_name="Merlin"),

@@ -57,7 +57,7 @@ def _sample_context() -> StepContext:
     return StepContext(
         timeline_id="main",
         step=5,
-        entities=[arthur, merlin, citadel, percival],
+        entities=[arthur, merlin, citadel, percival],  # type: ignore[list-item]
         active_edges=[
             DirectedEdgeRecord(
                 source_id="char_arthur",
@@ -188,7 +188,7 @@ def test_extra_attributes_truncate_verbose_notes() -> None:
         timeline_id="main",
         step=1,
         entities=[
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="char_arthur",
                 kind="character",
                 canonical_name="Arthur",
@@ -240,10 +240,10 @@ def test_auto_disambiguates_colliding_canonical_names() -> None:
         timeline_id="main",
         step=1,
         entities=[
-            EntityRecord(entity_id="char_raven", kind="character", canonical_name="Raven"),
-            EntityRecord(entity_id="loc_raven", kind="location", canonical_name="Raven"),
-            EntityRecord(entity_id="char_john_sr", kind="character", canonical_name="John"),
-            EntityRecord(entity_id="char_john_jr", kind="character", canonical_name="John"),
+            EntityRecord(entity_id="char_raven", kind="character", canonical_name="Raven"),  # type: ignore[list-item]
+            EntityRecord(entity_id="loc_raven", kind="location", canonical_name="Raven"),  # type: ignore[list-item]
+            EntityRecord(entity_id="char_john_sr", kind="character", canonical_name="John"),  # type: ignore[list-item]
+            EntityRecord(entity_id="char_john_jr", kind="character", canonical_name="John"),  # type: ignore[list-item]
         ],
         active_edges=[
             DirectedEdgeRecord(
@@ -373,38 +373,38 @@ def _hybrid_context() -> StepContext:
         timeline_id="main",
         step=7,
         entities=[
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="char_arthur",
                 kind="character",
                 canonical_name="Arthur",
                 base_attributes={"target_name": "Artur", "gender": "M"},
                 state={"mood": "tense"},
             ),
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="term_drift",
                 kind="terminology",
                 canonical_name="Resonance Drift",
                 base_attributes={"target_name": "Rezonantni pomak", "gender": "M"},
             ),
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="loc_citadel",
                 kind="location",
                 canonical_name="Iron Citadel",
                 base_attributes={"target_name": "Gvozdena citadela", "gender": "F"},
             ),
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="org_council",
                 kind="organization",
                 canonical_name="Council of Nine",
                 base_attributes={"target_name": "Veće devetorice", "gender": "N"},
             ),
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="item_loom",
                 kind="artifact",
                 canonical_name="Aether Loom",
                 base_attributes={"target_name": "Eterski razboj", "gender": "M"},
             ),
-            EntityRecord(
+            EntityRecord(  # type: ignore[list-item]
                 entity_id="custom_rune",
                 kind="spell_school",
                 canonical_name="Pyromancy",
@@ -514,8 +514,8 @@ def test_entity_grouping_by_kind_orders_subsections_and_suppresses_redundant_kin
         timeline_id="main",
         step=1,
         entities=[
-            EntityRecord(entity_id="char_raven", kind="character", canonical_name="Raven"),
-            EntityRecord(entity_id="loc_raven", kind="location", canonical_name="Raven"),
+            EntityRecord(entity_id="char_raven", kind="character", canonical_name="Raven"),  # type: ignore[list-item]
+            EntityRecord(entity_id="loc_raven", kind="location", canonical_name="Raven"),  # type: ignore[list-item]
         ],
     )
     coll_rendered = TranslationAdapter(

@@ -3434,7 +3434,7 @@ def compile_deterministic_long_story_chunks(blueprint: LongStoryBlueprint) -> li
             if ed.canonical_name and ed.entity_id not in char_by_id:
                 action_sents.append(f"A new arrival, {ed.canonical_name}, stepped across the threshold and joined the assembly.")
             if ed.add_aliases:
-                disg_a = ed.add_aliases[0].alias
+                disg_a = ed.add_aliases[0].alias  # type: ignore[union-attr]
                 real_name = char_by_id[ed.entity_id].canonical_name if ed.entity_id in char_by_id else cname
                 if is_subtext:
                     action_sents.append(
@@ -4690,7 +4690,7 @@ class StoryLibraryManager:
         run_cache_key = self._compute_story_run_cache_key(
             story=story,
             model_id=cached_extractor.model_id,
-            system_prompt=cached_extractor.system_prompt,
+            system_prompt=cached_extractor.system_prompt,  # type: ignore[arg-type]
             guidance_mode=guidance_mode,
             base_instructions=base_inst_for_sig,
             beat_by_step=beat_by_step,
@@ -5495,7 +5495,7 @@ class ExtractionBenchmarkScorer:
                 for idx, e_ep in enumerate(committed_delta.episodes):
                     if idx in used_ext_indices:
                         continue
-                    score = self._episode_similarity(o_ep, e_ep)
+                    score = self._episode_similarity(o_ep, e_ep)  # type: ignore[arg-type]
                     if score >= self.MIN_EPISODE_ALIGNMENT_SCORE and score > best_score:
                         best_score = score
                         matched_idx = idx
@@ -5534,7 +5534,7 @@ class ExtractionBenchmarkScorer:
                         o_ep.episode_id
                         and e_ep.location_id == o_ep.location_id
                         and set(e_ep.witnesses) == set(o_ep.witnesses)
-                        and self._episode_similarity(o_ep, e_ep) >= self.MIN_EPISODE_ALIGNMENT_SCORE
+                        and self._episode_similarity(o_ep, e_ep) >= self.MIN_EPISODE_ALIGNMENT_SCORE  # type: ignore[arg-type]
                     ):
                         self.episode_id_map[e_ep.episode_id] = o_ep.episode_id
                         break
@@ -6463,7 +6463,7 @@ class RuleBasedNarrativeExtractor:
         return StepDelta(
             entities=entities,
             edges=edges,
-            episodes=episodes,
+            episodes=episodes,  # type: ignore[arg-type]
             epistemic_updates=informs_to_updates(inform),
             is_flashback=is_flashback,
             story_time=story_time,

@@ -75,7 +75,7 @@ def test_lexicon_only_zero_llm_zero_embedder_and_checkpoint_resumability(tmp_pat
         raise AssertionError("Extractor must not be called in LEXICON_ONLY profile")
 
     db_path = tmp_path / "nonfiction.sqlite"
-    extractor = CallableExtractor(_fail_if_called)
+    extractor = CallableExtractor(_fail_if_called)  # type: ignore[arg-type]
 
     with World(db_path, policy=WorldPolicy.lexicon_only(), plugins=WorldPlugins(embedder=spy_embedder)) as world:
         tl = world.timeline("main")
@@ -236,7 +236,7 @@ def test_state_only_enables_tiers_1_to_4_and_prunes_extraction_schema() -> None:
             episodes=[EpisodeRecord(summary="Arthur shouted at Merlin")],
         )
 
-    extractor = CallableExtractor(_extractor)
+    extractor = CallableExtractor(_extractor)  # type: ignore[arg-type]
     with World(policy=WorldPolicy.state_only(), plugins=WorldPlugins(embedder=spy_embedder)) as world:
         tl = world.timeline("main")
         tl.entities.seed(
