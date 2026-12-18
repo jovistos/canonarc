@@ -145,7 +145,7 @@ with World(":memory:") as world:
 
 ### 2.2 In-Memory Counterfactual Rollouts (`SnapshotOverlay`)
 
-When a planner, game-theory engine, or evaluator needs to test dozens or hundreds of hypothetical `StepDelta` mutations in a tight loop **without touching SQLite**, use **`Timeline.overlay(...)`** (`SnapshotOverlay`):
+When a planner, strategic evaluator, or offline search needs to test dozens or hundreds of hypothetical `StepDelta` mutations in a tight loop **without touching SQLite**, use **`Timeline.overlay(...)`** (`SnapshotOverlay`):
 
 ```text
 Timeline.overlay(at_step=None, *, include_edges=True, include_episodes=True) -> SnapshotOverlay
@@ -190,6 +190,67 @@ with World(":memory:") as world:
 ```
 
 Use **`ephemeral_branch()`** when you need full SQLite `retrieve_context()` / POV projection on a temporary branch; use **`SnapshotOverlay`** when you need ultra-fast, zero-SQL in-memory state rollouts.
+
+### 2.3 Full-Stack Speculative Overlays (`timeline.speculate()`)
+
+`SnapshotOverlay` is state-only. When a counterfactual rollout needs the complete
+Tier 1–6 engine — POV projection, `epistemics.diff()` / `trace_gaps()`, voice
+harvesting, episodes, checkpoints, and nested speculation — use
+`timeline.speculate()`:
+
+```text
+Timeline.speculate(*, at_step=None, label=None) -> SpeculativeTimeline
+SpeculativeTimeline.promote(*, force=False) -> None
+SpeculativeTimeline.persist(timeline_id, *, metadata=None) -> Timeline
+SpeculativeTimeline.discard() -> None
+```
+
+`SpeculativeTimeline` subclasses `Timeline` and wraps any parent `StorageBackend`
+in an in-memory `SpeculativeStoreOverlay`. Reads below the fork step come from the
+parent; every write stays buffered in RAM:
+
+- `promote(*, force=False)` atomically flushes buffered operations onto the parent
+  timeline. When the fork precedes the parent head, the parent is rolled back to the
+  fork step; a child branch forked after that step raises
+  `TimelineBranchConflictError` unless `force=True` is passed explicitly.
+- `persist(timeline_id, metadata=...)` materializes the overlay as a permanent child timeline.
+- `discard()` drops the buffers without touching parent storage.
+- `spec.speculate()` nests another full overlay for multi-ply rollouts.
+- A `with spec:` block discards buffered state on exit unless the overlay was already
+  promoted or persisted. Outside a context block, call `promote()`, `persist()`, or
+  `discard()` explicitly.
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta
+
+with World(":memory:") as world:
+    main = world.timeline("main")
+    main.commit_step(
+        0,
+        delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", canonical_name="Arthur", state={"mood": "calm"})]),
+    )
+
+    with main.speculate(label="what-if") as spec:
+        spec.commit_step(
+            1,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "alarmed"})]),
+        )
+        ctx = spec.retrieve_context(2, RetrievalQuery(text="Arthur", pov=POVSpec.single("char_arthur")))
+        assert ctx.entities[0].state["mood"] == "alarmed"
+        assert main.info().head_step == 0  # parent untouched
+        spec.discard()
+
+    # Optional alternatives on a fresh overlay:
+    with main.speculate() as spec:
+        spec.commit_step(1, delta=StepDelta(entities=[EntityDelta(entity_id="char_arthur", state={"mood": "furious"})]))
+        permanent = spec.persist("furious_route")
+        assert permanent.info().parent_id == "main"
+```
+
+`TimelineSnapshot` and `SnapshotOverlay` remain available for Layer-3 read-only
+snapshots and ultra-fast state-only rollouts; `StepRunner.run_best_of_n()` uses
+`speculate()` internally to evaluate candidate drafts in isolated branches.
 
 ### How Zero-Copy Works
 
@@ -827,11 +888,11 @@ canonarc history saves/story.sqlite char_arthur --timeline dark_pact_route --typ
 canonarc export saves/story.sqlite saves/bible.json --timeline dark_pact_route --step 50
 canonarc import saves/story.sqlite saves/bible.json --timeline dark_pact_route --step 50
 
-# Continuity/localization audit, duplicate scan, and entity merge
-canonarc audit saves/story.sqlite --timeline dark_pact_route --from-step 0 --to-step 50
+# Continuity/localization verification, duplicate scan, and entity merge
+canonarc verify saves/story.sqlite --timeline dark_pact_route --from-step 0 --to-step 50
 canonarc duplicates saves/story.sqlite --timeline dark_pact_route --step 50
 canonarc merge saves/story.sqlite char_arthur_duplicate char_arthur \
   --timeline dark_pact_route --step 50 --dry-run
 ```
 
-The available subcommands are `tree`, `inspect`, `epistemic-diff`, `diff`, `history`, `export`, `import`, `audit`, `duplicates`, and `merge`. Use `<command> --help` for the full option set; most read commands accept `--timeline` and `--step`, and most support `--json`.
+The available subcommands are `tree`, `inspect`, `epistemic-diff`, `trace-gaps`, `diff`, `history`, `export`, `import`, `verify`, `duplicates`, and `merge`. Use `<command> --help` for the full option set; most read commands accept `--timeline` and `--step`, and most support `--json`.
