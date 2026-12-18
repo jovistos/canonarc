@@ -1084,7 +1084,7 @@ class HeuristicNarrativeExtractor:
         return StepDelta(
             entities=entities,
             edges=edges,
-            episodes=episodes,
+            episodes=episodes,  # type: ignore[arg-type]
             epistemic_updates=informs_to_updates(inform),
             is_flashback=is_flashback,
         )
@@ -1347,7 +1347,7 @@ class SyntheticStoryE2ERunner:
 
         hook = _GateAuditHook()
         base_world = world or World(":memory:", policy=interactive_fiction_config())
-        self.world = base_world.with_plugins(hooks=(*base_world.plugins.hooks, hook))
+        self.world = base_world.with_plugins(hooks=(*base_world.plugins.hooks, hook))  # type: ignore[arg-type]
         self.timeline: Timeline = self.world.timeline("main")
 
     def seed_world(self) -> None:

@@ -488,7 +488,7 @@ def test_lmstudio_default_model_discovery_and_extractor(monkeypatch: pytest.Monk
         if req.full_url.endswith("/api/v0/models"):
             return _FakeResp(fake_v0_models)
         if req.full_url.endswith("/chat/completions"):
-            sent = json.loads(req.data.decode("utf-8"))
+            sent = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
             assert sent["model"] == "qwen/qwen3.8-27b"
             assert "response_format" not in sent
             return _FakeResp(fake_completion)
@@ -782,7 +782,7 @@ def test_engine_performance_micro_benchmark_suite() -> None:
     scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
-    from benchmark_engine_performance import (
+    from benchmark_engine_performance import (  # type: ignore[import-not-found]
         format_engine_performance_markdown,
         run_engine_performance_benchmarks,
     )

@@ -170,7 +170,7 @@ def test_llm_voice_quality_scorer_batching_and_fallback():
         }
     )
     fake = _FakeExtractor([f"```json\n{payload}\n```"])
-    scorer = LLMVoiceQualityScorer(fake)  # type: ignore[arg-type]
+    scorer = LLMVoiceQualityScorer(fake)
 
     results = scorer.score_candidates_batch(
         [c1, c2],
@@ -186,7 +186,7 @@ def test_llm_voice_quality_scorer_batching_and_fallback():
     # Missing item falls back cleanly to fallback_scorer
     partial_fake = _FakeExtractor([json.dumps({"items": [{"candidate_id": "cand_a", "score": 8.8}]})])
     scorer_with_fb = LLMVoiceQualityScorer(
-        partial_fake,  # type: ignore[arg-type]
+        partial_fake,
         fallback_scorer=CallableVoiceQualityScorer(lambda c: 6.0),
     )
     fb_results = scorer_with_fb.score_candidates_batch([c1, c2], [{}, {}])

@@ -85,8 +85,8 @@ def test_step_context_coerces_entities_to_projected_entities() -> None:
     ctx = StepContext(
         timeline_id="main",
         step=1,
-        entities=[EntityRecord(entity_id="char_a", canonical_name="Alice")],
-        related_entities=[EntityRecord(entity_id="char_b", canonical_name="Bob")],
+        entities=[EntityRecord(entity_id="char_a", canonical_name="Alice")],  # type: ignore[list-item]
+        related_entities=[EntityRecord(entity_id="char_b", canonical_name="Bob")],  # type: ignore[list-item]
     )
 
     assert all(
@@ -219,8 +219,8 @@ def test_commit_result_returns_episodes_and_checkpoint_without_contextvar() -> N
     assert result.step == 1
     assert [ep.episode_id for ep in result.episodes] == ["ep_committed"]
     assert [ex.exemplar_id for ex in result.exemplars] == ["vx_1"]
-    assert result.checkpoint.step == 1
-    assert result.checkpoint.timeline_id == "main"
+    assert result.checkpoint.step == 1  # type: ignore[union-attr]
+    assert result.checkpoint.timeline_id == "main"  # type: ignore[union-attr]
 
     with tl.step(2) as tx:
         tx.stage_delta(

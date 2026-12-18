@@ -280,7 +280,7 @@ class LegacyCacheDeltaExtractor(CachedDeltaExtractor):
             cache_dir = temp_dir
             self._temp_dir = temp_dir
         else:
-            self._temp_dir = None
+            self._temp_dir = None  # type: ignore[assignment]
         super().__init__(extractor, cache_dir, **kwargs)
 
     def extract_delta(
@@ -292,4 +292,4 @@ class LegacyCacheDeltaExtractor(CachedDeltaExtractor):
     def close(self) -> None:
         if self._temp_dir is not None:
             shutil.rmtree(self._temp_dir, ignore_errors=True)
-            self._temp_dir = None
+            self._temp_dir = None  # type: ignore[assignment]

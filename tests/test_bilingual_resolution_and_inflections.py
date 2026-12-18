@@ -287,7 +287,7 @@ def test_zero_seed_expand_entity_inflections_and_custom_resolver_compat() -> Non
     """Option A: apply_delta stays offline, expand_inflections() expands on demand, and 4-arg MentionResolvers still work."""
     calls: list[str] = []
     gen = CallableInflectionGenerator(
-        lambda name, lang: (calls.append(name) or [name, f"{name}a", f"{name}u"])
+        lambda name, lang: (calls.append(name) or [name, f"{name}a", f"{name}u"])  # type: ignore[func-returns-value]
     )
     world = World(":memory:", plugins=WorldPlugins(inflection_generator=gen))
     tl = world.timeline("main")

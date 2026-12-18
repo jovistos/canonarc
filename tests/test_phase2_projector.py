@@ -303,7 +303,7 @@ def test_project_episodes_common_knowledge_group_vs_public_multi_chain_parity() 
                 top_k_episodes=10,
             ),
         )
-        assert set(ctx.view.common_knowledge_episode_ids) == {
+        assert set(ctx.view.common_knowledge_episode_ids) == {  # type: ignore[union-attr]
             "ep_shared",
             "ep_public",
         }
@@ -489,7 +489,7 @@ def test_include_epistemic_gaps_skips_tier6_disabled(monkeypatch) -> None:
                 pov=POVSpec.single("charlie", include_epistemic_gaps=True),
             ),
         )
-        assert ctx.view.episode_gaps == []
+        assert ctx.view.episode_gaps == []  # type: ignore[union-attr]
 
 
 def test_compute_episode_gaps_returns_empty_when_tier6_disabled(monkeypatch) -> None:

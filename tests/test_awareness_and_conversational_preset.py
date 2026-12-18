@@ -144,14 +144,14 @@ def test_query_awareness_episode_lifecycle_and_timetravel() -> None:
 
     # Source filtering narrows direct_aware/indirect_aware/aware_by_source without misclassifying
     # filtered-out aware observers as ignorant.
-    rep_direct = tl.epistemics.query_awareness("episode", "ep_secret", sources=("perception",))
+    rep_direct = tl.epistemics.query_awareness("episode", "ep_secret", sources=("perception",))  # type: ignore[arg-type]
     assert rep_direct.direct_aware == ["alice"]
     assert rep_direct.indirect_aware == []
     assert rep_direct.aware == ["alice"]
     assert rep_direct.aware_by_source == {"perception": ["alice"]}
     assert rep_direct.ignorant == []
 
-    rep_testimony = tl.epistemics.query_awareness("episode", "ep_secret", sources=("testimony",))
+    rep_testimony = tl.epistemics.query_awareness("episode", "ep_secret", sources=("testimony",))  # type: ignore[arg-type]
     assert rep_testimony.direct_aware == []
     assert rep_testimony.indirect_aware == ["charlie"]
     assert rep_testimony.aware == ["charlie"]
@@ -274,9 +274,9 @@ def _sample_step_context() -> StepContext:
         timeline_id="main",
         step=5,
         entities=[
-            EntityRecord(entity_id="alice", canonical_name="Alice", kind="character", state={"location_id": "room"}),
-            EntityRecord(entity_id="bob", canonical_name="Bob", kind="character", state={"location_id": "room"}),
-            EntityRecord(entity_id="charlie", canonical_name="Charlie", kind="character", state={"location_id": "away"}),
+            EntityRecord(entity_id="alice", canonical_name="Alice", kind="character", state={"location_id": "room"}),  # type: ignore[list-item]
+            EntityRecord(entity_id="bob", canonical_name="Bob", kind="character", state={"location_id": "room"}),  # type: ignore[list-item]
+            EntityRecord(entity_id="charlie", canonical_name="Charlie", kind="character", state={"location_id": "away"}),  # type: ignore[list-item]
         ],
         episodes=[
             EpisodeRecord(
@@ -536,8 +536,8 @@ def test_render_uses_resolved_awareness_not_raw_witnesses() -> None:
             mentions=("Alice", "Bob", "Charlie", "Dave"),
         ),
     )
-    assert "ep_secret" in ctx_omni.view.episode_awareness
-    rep = ctx_omni.view.episode_awareness["ep_secret"]
+    assert "ep_secret" in ctx_omni.view.episode_awareness  # type: ignore[union-attr]
+    rep = ctx_omni.view.episode_awareness["ep_secret"]  # type: ignore[union-attr]
     assert rep == tl.epistemics.query_awareness("episode", "ep_secret", at_step=3)
     assert rep.aware == ["alice", "charlie"]
     assert rep.deceived == ["dave"]
@@ -557,7 +557,7 @@ def test_render_uses_resolved_awareness_not_raw_witnesses() -> None:
 
     # ConversationalAdapter & TranslationAdapter resolve human display names even for observers
     # added via later testimony/deception.
-    for preset in (
+    for preset in (  # type: ignore[assignment]
         ConversationalAdapter(show_awareness=True, show_ignorant=True),
         TranslationAdapter(show_awareness=True, show_ignorant=True),
     ):
@@ -740,7 +740,7 @@ def test_query_awareness_sticky_perception_and_relearning_and_public_source() ->
 
     # Second Timeline handle forwards sources filter cleanly.
     tl2 = tl.clone()
-    rep_inf = tl2.epistemics.query_awareness("episode", "ep_vault", at_step=4, sources=("inference",))
+    rep_inf = tl2.epistemics.query_awareness("episode", "ep_vault", at_step=4, sources=("inference",))  # type: ignore[arg-type]
     assert rep_inf.direct_aware == []
     assert rep_inf.indirect_aware == ["dave"]
     assert rep_inf.aware == ["dave"]
