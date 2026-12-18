@@ -113,7 +113,7 @@ def trace(tx: StepTransaction, *, include_raw_delta: bool = False):
         ),
         raw_delta=raw if include_raw_delta else None,
         staged_delta=normalized,
-        audit_reports=list(getattr(tx, "compat_audits", [])),
+        verification_traces=list(getattr(tx, "compat_verifications", [])),
         fuzzy_entity_matches=list(outcome.fuzzy_matches) if outcome is not None else [],
         delta_counts={
             "entities": len(normalized.entities),

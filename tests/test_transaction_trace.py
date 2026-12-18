@@ -15,7 +15,6 @@ from canonarc import (
     WorldPlugins,
     WorldPolicy,
 )
-from canonarc.audit import AuditService
 from canonarc.engine import RetrievalQuery
 from canonarc.extractors import CachedDeltaExtractor, CallableExtractor, TokenUsage
 from canonarc.models import (
@@ -24,8 +23,9 @@ from canonarc.models import (
     StepContextSummary,
 )
 from canonarc.presets import translation_config
+from canonarc.verify import VerificationService
 from canonarc.voice import CallableVoiceQualityScorer, VoiceScoreResult
-from canonarc.workflows import DraftAuditTrace, StepTrace
+from canonarc.workflows import DraftVerificationTrace, StepTrace
 from canonarc.workflows.traces import StageUsageSummary, TransactionUsageSummary, VoiceHarvestTrace
 from canonarc.workflows.voice import LLMVoiceQualityScorer
 from compat import extract_and_commit, harvest_voice, to_trace_dict, trace
@@ -131,7 +131,7 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
             "background_edges": len(ctx.background_edges),
             "episodes": len(ctx.episodes),
             "voice_exemplars": len(ctx.voice_exemplars),
-            "episode_awareness": len(ctx.view.episode_awareness),
+            "episode_awareness": len(ctx.view.episode_awareness),  # type: ignore[union-attr]
         }
 
         arthur_mentions = [m for m in summary.resolved_mentions if m.entity_id == "char_arthur"]
@@ -142,7 +142,7 @@ def test_step_context_to_summary_and_alias_provenance() -> None:
 
 
 def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> None:
-    """Covers open -> committed status, multi-attempt audit_draft, extraction, voice harvesting, and JSON round-trip."""
+    """Covers open -> committed status, multi-attempt draft verification, extraction, voice harvesting, and JSON round-trip."""
     raw_delta = StepDelta(
         entities=[EntityDelta(entity_id="Arthur", state={"mood": "determined"})],
         episodes=[
@@ -169,7 +169,7 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
 
     with World(":memory:", policy=translation_config(), plugins=WorldPlugins(voice_scorer=scorer)) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_arthur",
@@ -195,32 +195,24 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
             checkpoint_metadata={"chunk_id": "ch01_001"},
         ) as tx:
             # Draft 1 leaks English exonym "Arthur" instead of Serbian "Artur"
-            r1 = audit.audit_draft(tx.context, "Arthur pogleda Merlina.", label="initial", source_text=tx.text)
+            r1 = audit.verify_draft(tx.context, "Arthur pogleda Merlina.", label="initial", source_text=tx.text)
             assert not r1.passed
-            tx.compat_audits = getattr(tx, "compat_audits", []) + [
-                DraftAuditTrace(
+            tx.compat_verifications = getattr(tx, "compat_verifications", []) + [  # type: ignore[attr-defined]
+                DraftVerificationTrace(
                     attempt=1,
                     label="initial",
-                    passed=r1.passed,
-                    error_count=r1.error_count,
-                    warning_count=r1.warning_count,
-                    info_count=r1.info_count,
-                    report=r1,
+                    scorecard=r1,
                 )
             ]
 
             # Draft 2 fixes exonym
-            r2 = audit.audit_draft(tx.context, "Artur pogleda Merlina.", label="repair_1", source_text=tx.text)
+            r2 = audit.verify_draft(tx.context, "Artur pogleda Merlina.", label="repair_1", source_text=tx.text)
             assert r2.passed
-            tx.compat_audits.append(
-                DraftAuditTrace(
+            tx.compat_verifications.append(  # type: ignore[attr-defined]
+                DraftVerificationTrace(
                     attempt=2,
                     label="repair_1",
-                    passed=r2.passed,
-                    error_count=r2.error_count,
-                    warning_count=r2.warning_count,
-                    info_count=r2.info_count,
-                    report=r2,
+                    scorecard=r2,
                 )
             )
 
@@ -249,16 +241,18 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
         assert final_trace.error is None
         assert final_trace.duration_ms is not None and final_trace.duration_ms >= 0.0
 
-        # Audits recorded in attempt order
-        assert len(final_trace.audit_reports) == 2
-        assert isinstance(final_trace.audit_reports[0], DraftAuditTrace)
-        assert final_trace.audit_reports[0].attempt == 1
-        assert final_trace.audit_reports[0].label == "initial"
-        assert final_trace.audit_reports[0].passed is False
-        assert final_trace.audit_reports[0].error_count >= 1
-        assert final_trace.audit_reports[1].attempt == 2
-        assert final_trace.audit_reports[1].label == "repair_1"
-        assert final_trace.audit_reports[1].passed is True
+        # Verification attempts recorded in order with their full scorecards
+        assert len(final_trace.verification_traces) == 2
+        assert isinstance(final_trace.verification_traces[0], DraftVerificationTrace)
+        assert final_trace.verification_traces[0].attempt == 1
+        assert final_trace.verification_traces[0].label == "initial"
+        assert final_trace.verification_traces[0].passed is False
+        assert final_trace.verification_traces[0].error_count >= 1
+        assert final_trace.verification_traces[0].scorecard is r1
+        assert final_trace.verification_traces[1].attempt == 2
+        assert final_trace.verification_traces[1].label == "repair_1"
+        assert final_trace.verification_traces[1].passed is True
+        assert final_trace.verification_traces[1].scorecard is r2
 
         # Delta normalized and committed
         assert final_trace.raw_delta is None
@@ -303,7 +297,8 @@ def test_transaction_trace_full_lifecycle_audit_extraction_voice_and_json() -> N
         reloaded = StepTrace.model_validate(json.loads(dumped))
         assert reloaded.status == "committed"
         assert reloaded.step == 1
-        assert len(reloaded.audit_reports) == 2
+        assert len(reloaded.verification_traces) == 2
+        assert reloaded.verification_traces[1].scorecard.passed is True
         assert reloaded.harvested_voice_count == 1
 
 

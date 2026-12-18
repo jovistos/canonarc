@@ -1,7 +1,7 @@
 """CanonArc: temporal, branching, epistemic world-state engine for narrative and agentic AI.
 
 The package root exposes the core Layer 0-2 entrypoints. Layer 3 toolkits live in their
-cohesive subpackages (``canonarc.audit``, ``canonarc.bible``, ``canonarc.analysis``,
+cohesive subpackages (``canonarc.verify``, ``canonarc.bible``, ``canonarc.tom``,
 ``canonarc.presets``, ``canonarc.workflows``).
 """
 
@@ -36,9 +36,15 @@ from .models import (
     ResolvedBelief,
     StepContext,
     StepDelta,
+    VerificationDimension,
+    VerificationExportFormat,
+    VerificationIssue,
+    VerificationScorecard,
+    VerificationSeverity,
     VoiceExemplar,
 )
 from .observability import ObservabilityPolicy
+from .policy import VerificationPolicy
 from .store import SQLiteStore, StorageBackend
 
 __all__ = [
@@ -69,6 +75,12 @@ __all__ = [
     "TextProcessor",
     "Timeline",
     "TimelineSnapshot",
+    "VerificationDimension",
+    "VerificationExportFormat",
+    "VerificationIssue",
+    "VerificationPolicy",
+    "VerificationScorecard",
+    "VerificationSeverity",
     "VoiceExemplar",
     "World",
     "WorldPlugins",

@@ -1,4 +1,4 @@
-"""Value types shared by the conversational analysis helpers."""
+"""Value types shared by the Theory-of-Mind helpers."""
 
 from __future__ import annotations
 

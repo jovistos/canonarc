@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 from rapidfuzz import fuzz
 
-from ..models import AliasRecord, EntityRecord
-from .models import AuditContext, AuditIssue, AuditSeverity
+from ..embedders import Embedder, OfflineNgramEmbedder, cosine_similarity
+from ..models import AliasRecord, DirectedEdgeRecord, EntityRecord, POVView
+from ..voice.targets import resolve_speaker_voice_targets
+from .models import VerificationDimension, VerificationIssue, VerificationSeverity, VerifyContext, make_issue
 from .text_utils import _entity_id_slug, _normalize_label
 
 _TV_REGISTER_TOKENS: frozenset[str] = frozenset(
@@ -21,17 +24,18 @@ class NearDuplicateEntityRule:
 
     name: str = "near_duplicate_entity"
     required_tiers: frozenset[int] = frozenset({1})
+    dimension: VerificationDimension = "ledger_consistency"
 
     def __init__(
         self,
         *,
         fuzzy_threshold: float = 88.0,
-        severity: AuditSeverity = "warning",
+        severity: VerificationSeverity = "warning",
         same_kind_only: bool = True,
         check_all_entities: bool = False,
     ) -> None:
         self.fuzzy_threshold = fuzzy_threshold
-        self.severity: AuditSeverity = severity
+        self.severity: VerificationSeverity = severity
         self.same_kind_only = same_kind_only
         self.check_all_entities = check_all_entities
 
@@ -104,7 +108,7 @@ class NearDuplicateEntityRule:
                     best = (score, c_src, e_src, e_lbl)
         return best
 
-    def check(self, ctx: AuditContext) -> list[AuditIssue]:
+    def check(self, ctx: VerifyContext) -> list[VerificationIssue]:
         if len(ctx.entities) < 2:
             return []
 
@@ -112,7 +116,7 @@ class NearDuplicateEntityRule:
         for al in ctx.aliases:
             aliases_by_entity.setdefault(al.entity_id, []).append(al)
 
-        issues: list[AuditIssue] = []
+        issues: list[VerificationIssue] = []
         seen_pairs: set[tuple[str, str]] = set()
 
         if self.check_all_entities:
@@ -169,7 +173,7 @@ class NearDuplicateEntityRule:
             score, c_src, e_src, matched_val = hit
             seen_pairs.add(pair_key)
             issues.append(
-                AuditIssue(
+                make_issue(
                     code="near_duplicate_entity",
                     rule_name=self.name,
                     severity=self.severity,
@@ -210,21 +214,22 @@ class UnexplainedRegisterFlipRule:
 
     name: str = "unexplained_register_flip"
     required_tiers: frozenset[int] = frozenset({2, 3})
+    dimension: VerificationDimension = "register_compliance"
 
     def __init__(
         self,
         *,
-        severity: AuditSeverity = "warning",
+        severity: VerificationSeverity = "warning",
         keys: Sequence[str] | None = None,
         skip_step_zero: bool = True,
         check_dangling_episode: bool = True,
     ) -> None:
-        self.severity: AuditSeverity = severity
+        self.severity: VerificationSeverity = severity
         self.keys: tuple[str, ...] | None = tuple(keys) if keys is not None else None
         self.skip_step_zero = skip_step_zero
         self.check_dangling_episode = check_dangling_episode
 
-    def check(self, ctx: AuditContext) -> list[AuditIssue]:
+    def check(self, ctx: VerifyContext) -> list[VerificationIssue]:
         if self.skip_step_zero and ctx.step == 0:
             return []
 
@@ -232,7 +237,7 @@ class UnexplainedRegisterFlipRule:
         if not tracked_keys:
             return []
 
-        issues: list[AuditIssue] = []
+        issues: list[VerificationIssue] = []
         for edge in ctx.mutated_edges:
             if edge.prior_state is None or edge.revision_count <= 1:
                 continue
@@ -251,7 +256,7 @@ class UnexplainedRegisterFlipRule:
 
                 if not has_ep and not has_reason:
                     issues.append(
-                        AuditIssue(
+                        make_issue(
                             code="unexplained_register_flip",
                             rule_name=self.name,
                             severity=self.severity,
@@ -271,6 +276,10 @@ class UnexplainedRegisterFlipRule:
                                 "prior_step": edge.prior_step,
                                 "caused_by_episode_id": edge.caused_by_episode_id,
                                 "reason": edge.reason,
+                                "source_id": edge.source_id,
+                                "target_id": edge.target_id,
+                                "relation_type": edge.relation_type,
+                                "current_edge_state": dict(edge.state),
                             },
                             suggestion=(
                                 "Attach caused_by_episode_id or a concise reason on the EdgeDelta "
@@ -285,7 +294,7 @@ class UnexplainedRegisterFlipRule:
                     and edge.caused_by_episode_id not in ctx.all_episode_ids
                 ):
                     issues.append(
-                        AuditIssue(
+                        make_issue(
                             code="dangling_causal_episode",
                             rule_name=self.name,
                             severity="error",
@@ -303,6 +312,10 @@ class UnexplainedRegisterFlipRule:
                                 "prior_value": prior_val,
                                 "new_value": new_val,
                                 "caused_by_episode_id": edge.caused_by_episode_id,
+                                "source_id": edge.source_id,
+                                "target_id": edge.target_id,
+                                "relation_type": edge.relation_type,
+                                "current_edge_state": dict(edge.state),
                             },
                             suggestion="Ensure caused_by_episode_id matches a committed EpisodeRecord.episode_id.",
                         )
@@ -316,15 +329,16 @@ class RegisterVocabularyDriftRule:
 
     name: str = "register_vocabulary_drift"
     required_tiers: frozenset[int] = frozenset({2})
+    dimension: VerificationDimension = "register_compliance"
 
     def __init__(
         self,
         *,
-        severity: AuditSeverity = "warning",
+        severity: VerificationSeverity = "warning",
         key: str = "register",
         allowed_values: Sequence[str] | None = None,
     ) -> None:
-        self.severity: AuditSeverity = severity
+        self.severity: VerificationSeverity = severity
         self.key = key
         self.allowed_values: frozenset[str] | None = (
             frozenset(v.strip().lower() for v in allowed_values if v.strip())
@@ -332,8 +346,8 @@ class RegisterVocabularyDriftRule:
             else None
         )
 
-    def check(self, ctx: AuditContext) -> list[AuditIssue]:
-        issues: list[AuditIssue] = []
+    def check(self, ctx: VerifyContext) -> list[VerificationIssue]:
+        issues: list[VerificationIssue] = []
 
         if self.allowed_values is not None:
             for edge in ctx.edges:
@@ -343,7 +357,7 @@ class RegisterVocabularyDriftRule:
                 if str(val).strip().lower() not in self.allowed_values:
                     subject_key = f"{edge.source_id}:{edge.relation_type}->{edge.target_id}"
                     issues.append(
-                        AuditIssue(
+                        make_issue(
                             code="register_vocabulary_drift",
                             rule_name=self.name,
                             severity=self.severity,
@@ -359,6 +373,10 @@ class RegisterVocabularyDriftRule:
                                 "key": self.key,
                                 "value": val,
                                 "allowed_values": sorted(self.allowed_values),
+                                "source_id": edge.source_id,
+                                "target_id": edge.target_id,
+                                "relation_type": edge.relation_type,
+                                "current_edge_state": dict(edge.state),
                             },
                             suggestion=f"Normalize '{val}' to one of {sorted(self.allowed_values)}.",
                         )
@@ -379,7 +397,7 @@ class RegisterVocabularyDriftRule:
 
         if tv_seen and generic_seen:
             issues.append(
-                AuditIssue(
+                make_issue(
                     code="register_vocabulary_drift",
                     rule_name=self.name,
                     severity=self.severity,
@@ -401,3 +419,202 @@ class RegisterVocabularyDriftRule:
                 )
             )
         return issues
+
+
+class VoiceTargetAlignmentRule:
+    """Measures draft dialogue alignment with the speaker's active dyadic voice target.
+
+    The rule resolves the focal speaker's active ``facade`` (preferred) or
+    ``stance`` edge toward the addressee, asks ``timeline.voice`` to rank the
+    relevant voice exemplars, and blends a normalized cosine similarity into the
+    ``voice_similarity`` dimension.  It never writes to the timeline.
+    """
+
+    name: str = "voice_target_alignment"
+    required_tiers: frozenset[int] = frozenset({2, 5})
+    dimension: VerificationDimension = "voice_similarity"
+
+    def __init__(
+        self,
+        *,
+        speaker_id: str | None = None,
+        addressee_id: str | None = None,
+        min_voice_similarity: float = 0.55,
+        severity: VerificationSeverity = "warning",
+        top_k: int = 5,
+        embedder: Embedder | None = None,
+    ) -> None:
+        if not 0.0 <= float(min_voice_similarity) <= 1.0:
+            raise ValueError("min_voice_similarity must be in [0.0, 1.0].")
+        self.speaker_id = speaker_id
+        self.addressee_id = addressee_id
+        self.min_voice_similarity = float(min_voice_similarity)
+        self.severity = severity
+        self.top_k = max(1, int(top_k))
+        self.embedder: Embedder = embedder or OfflineNgramEmbedder()
+
+    @staticmethod
+    def _resolve_speaker(ctx: VerifyContext) -> str | None:
+        step_context = ctx.step_context
+        if step_context is not None and isinstance(step_context.view, POVView):
+            if step_context.view.pov_chain:
+                return step_context.view.pov_chain[0]
+            if step_context.view.pov_entity_ids:
+                return step_context.view.pov_entity_ids[0]
+        if ctx.author_pov is not None:
+            if ctx.author_pov.chain:
+                return ctx.author_pov.chain[0]
+            if ctx.author_pov.entity_ids:
+                return ctx.author_pov.entity_ids[0]
+        return None
+
+    def _active_edges(self, ctx: VerifyContext) -> list[DirectedEdgeRecord]:
+        if ctx.step_context is not None:
+            return [*ctx.step_context.active_edges, *ctx.step_context.background_edges]
+        return [*ctx.edges, *ctx.background_edges]
+
+    def _resolve_targets(
+        self, ctx: VerifyContext, speaker_id: str
+    ) -> list[tuple[str | None, dict[str, str]]]:
+        if self.addressee_id:
+            constraints: dict[str, str] = {}
+            edges = [
+                edge
+                for edge in self._active_edges(ctx)
+                if edge.source_id == speaker_id
+                and edge.target_id == self.addressee_id
+                and edge.relation_type
+                in {
+                    ctx.config.graph.facade_relation,
+                    "stance",
+                }
+            ]
+            edges.sort(
+                key=lambda edge: (
+                    0 if edge.relation_type == ctx.config.graph.facade_relation else 1,
+                    edge.valid_from_step,
+                )
+            )
+            for edge in edges:
+                for key in (
+                    *ctx.config.voice.hard_filter_keys,
+                    *(k for k, _ in ctx.config.voice.soft_boost_weights),
+                ):
+                    value = edge.state.get(key)
+                    if value is not None and str(value).strip():
+                        constraints[key] = str(value)
+            return [(self.addressee_id, constraints)]
+
+        edges = self._active_edges(ctx)
+        if ctx.step_context is not None:
+            in_scene_ids = {
+                entity.entity_id for entity in ctx.step_context.entities
+            } | {mention.entity_id for mention in ctx.step_context.resolved_mentions}
+            mentions = ctx.step_context.resolved_mentions
+        else:
+            in_scene_ids = {entity.entity_id for entity in ctx.entities}
+            mentions = list(ctx.resolved_mentions)
+        return resolve_speaker_voice_targets(
+            real_speaker_id=speaker_id,
+            is_masked_speaker=False,
+            edges=edges,
+            in_scene_ids=in_scene_ids,
+            resolved_mentions=mentions,
+            text=ctx.target_text,
+            graph=ctx.config.graph,
+            voice=ctx.config.voice,
+        )
+
+    def _score(
+        self, ctx: VerifyContext
+    ) -> tuple[float, str, str, str] | None:
+        timeline = ctx.timeline
+        if timeline is None or not ctx.target_text.strip():
+            return None
+        if not timeline.policy.graph.has_tier(5) or not timeline.policy.graph.has_tier(2):
+            return None
+        speaker_id = self.speaker_id or self._resolve_speaker(ctx)
+        if not speaker_id:
+            return None
+        targets = self._resolve_targets(ctx, speaker_id)
+        if not targets:
+            return None
+        addressee_id, _constraints = targets[0]
+        if not addressee_id:
+            return None
+
+        cutoff_step = (
+            max(0, ctx.step) if ctx.step_context is None else max(0, ctx.step - 1)
+        )
+        exemplars = timeline.voice.rank_for_targets(
+            speaker_id,
+            targets,
+            at_step=cutoff_step,
+            query_text=ctx.target_text,
+            top_k=self.top_k,
+        )
+        if not exemplars:
+            return None
+        top = exemplars[0]
+        query_vec = self.embedder.embed_text(ctx.target_text)
+        query_norm = float(np.linalg.norm(query_vec))
+        if query_norm <= 1e-6:
+            return None
+        # The retrieved exemplar text is re-embedded by the same normalized
+        # embedder, giving a bounded [0.0, 1.0] alignment score.
+        similarity = cosine_similarity(
+            self.embedder, query_vec, query_norm, b"", top.text
+        )
+        similarity = max(0.0, min(1.0, float(similarity)))
+        exemplar_ref = top.exemplar_id or top.text[:60]
+        return similarity, speaker_id, addressee_id, exemplar_ref
+
+    def continuous_scores(self, ctx: VerifyContext) -> dict[str, float]:
+        result = self._score(ctx)
+        if result is None:
+            return {}
+        return {"voice_similarity": result[0]}
+
+    def check(self, ctx: VerifyContext) -> Sequence[VerificationIssue]:
+        result = self._score(ctx)
+        if result is None:
+            return []
+        similarity, speaker_id, addressee_id, exemplar_ref = result
+        if similarity >= self.min_voice_similarity:
+            return []
+        pair = f"{speaker_id}:{addressee_id}"
+        return [
+            make_issue(
+                code="voice_target_alignment",
+                rule_name=self.name,
+                severity=self.severity,
+                step=ctx.step,
+                timeline_id=ctx.timeline_id,
+                message=(
+                    f"Draft dialogue from {speaker_id} toward {addressee_id} has low "
+                    f"voice similarity ({similarity:.2f} < {self.min_voice_similarity:.2f}) "
+                    f"against exemplar {exemplar_ref}."
+                ),
+                subject_key=pair,
+                entity_ids=[speaker_id, addressee_id],
+                evidence={
+                    "speaker_id": speaker_id,
+                    "addressee_id": addressee_id,
+                    "voice_similarity": round(similarity, 4),
+                    "min_voice_similarity": self.min_voice_similarity,
+                    "exemplar": exemplar_ref,
+                },
+                suggestion=(
+                    f"Revise the line to match {speaker_id}'s established voice "
+                    f"toward {addressee_id} (facade/stance register and cadence)."
+                ),
+            )
+        ]
+
+
+__all__ = [
+    "NearDuplicateEntityRule",
+    "RegisterVocabularyDriftRule",
+    "UnexplainedRegisterFlipRule",
+    "VoiceTargetAlignmentRule",
+]

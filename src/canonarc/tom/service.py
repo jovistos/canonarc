@@ -1,25 +1,21 @@
-"""Facade that binds the conversational analysis helpers to a single timeline."""
+"""Timeline-bound Theory-of-Mind facade (Layer 3)."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..models import EpisodeRecord, EpistemicUpdate
-from .contradictions import (
-    ActionExtractor,
-    CommitmentExtractor,
-    ContradictionDetector,
+from ..models import (
+    CommitmentRecord,
     ContradictionRecord,
-    InterveningEvidencePredicate,
-    detect_contradictions,
+    DirectedEdgeRecord,
+    EpisodeRecord,
+    EpistemicUpdate,
+    ObservedBehavior,
 )
-from .inference import (
-    GoalInferenceClient,
-    GoalInferenceResult,
-    infer_actor_goals,
-    revise_edge_credence,
-)
+from .commitments import ContradictionDetector
+from .constraints import ConstraintSpace, revise_edge_credence
+from .goals import GoalInferenceClient, GoalInferenceResult, infer_actor_goals
 from .presence import (
     detect_joining_participants,
     detect_recently_joined_participants,
@@ -41,17 +37,18 @@ if TYPE_CHECKING:
     from ..engine.timeline import Timeline
 
 
-class ConversationalAnalysisService:
-    """Layer 3 multi-party conversational / Theory-of-Mind analysis facade.
+class ToMService:
+    """Layer 3 Theory-of-Mind analysis facade bound to a single timeline.
 
-    Consumes ``timeline.snapshot(...)``, ``timeline.policy``, and
-    ``timeline.text_processor`` through the underlying ``Timeline`` handle; never
-    reaches into the timeline's storage backend.
+    Consumes ``timeline.snapshot(...)``, ``timeline.retrieve_context(...)``,
+    ``timeline.policy``, and the timeline's public services; it never reaches
+    into the storage backend.
     """
 
     def __init__(self, timeline: Timeline) -> None:
         self.timeline = timeline
 
+    # -- Physical presence / absence cohorts ------------------------------
     def detect_joining_participants(
         self,
         step: int,
@@ -198,6 +195,7 @@ class ConversationalAnalysisService:
             require_testimony_summary=require_testimony_summary,
         )
 
+    # -- Abductive inversion / credence / constraints ----------------------
     def infer_actor_goals(
         self,
         *,
@@ -246,57 +244,187 @@ class ConversationalAnalysisService:
             metadata=metadata,
         )
 
-    def detect_contradictions(
+    def record_constraint_edges(
         self,
+        space: ConstraintSpace,
+        observer_id: str,
         *,
         at_step: int | None = None,
-        observer_id: str | None = None,
+        relation_type: str = "inferred_role",
+        group_labels: Mapping[str, Collection[str]] | None = None,
+        apply: bool = True,
+    ) -> list[EpistemicUpdate]:
+        """Writes a ``ConstraintSpace`` marginal posterior back as edge beliefs."""
+        updates = space.to_epistemic_updates(
+            observer_id,
+            relation_type=relation_type,
+            group_labels=group_labels,
+        )
+        if apply and updates:
+            commit_step = (
+                int(self.timeline.info().head_step)
+                if at_step is None
+                else int(at_step)
+            )
+            self.timeline.epistemics.record(commit_step, updates)
+        return updates
+
+    def record_constraint_space(
+        self,
+        space: ConstraintSpace,
+        observer_id: str,
+        *,
+        at_step: int | None = None,
+        relation_type: str = "inferred_role",
+        group_labels: Mapping[str, Collection[str]] | None = None,
+        apply: bool = True,
+    ) -> list[EpistemicUpdate]:
+        """Alias for :meth:`record_constraint_edges`."""
+        return self.record_constraint_edges(
+            space,
+            observer_id,
+            at_step=at_step,
+            relation_type=relation_type,
+            group_labels=group_labels,
+            apply=apply,
+        )
+
+    def write_constraint_edges(
+        self,
+        space: ConstraintSpace,
+        observer_id: str,
+        *,
+        at_step: int | None = None,
+        relation_type: str = "inferred_role",
+        group_labels: Mapping[str, Collection[str]] | None = None,
+        apply: bool = True,
+    ) -> list[EpistemicUpdate]:
+        """Alias for :meth:`record_constraint_edges`."""
+        return self.record_constraint_edges(
+            space,
+            observer_id,
+            at_step=at_step,
+            relation_type=relation_type,
+            group_labels=group_labels,
+            apply=apply,
+        )
+
+    def apply_constraint_space(
+        self,
+        space: ConstraintSpace,
+        observer_id: str,
+        *,
+        at_step: int | None = None,
+        relation_type: str = "inferred_role",
+        group_labels: Mapping[str, Collection[str]] | None = None,
+    ) -> list[EpistemicUpdate]:
+        """Alias for :meth:`record_constraint_edges` with write-back enabled."""
+        return self.record_constraint_edges(
+            space,
+            observer_id,
+            at_step=at_step,
+            relation_type=relation_type,
+            group_labels=group_labels,
+            apply=True,
+        )
+
+    # -- Commitment continuity / facade reversals --------------------------
+    def detect_contradictions(
+        self,
+        commitments: Sequence[CommitmentRecord] = (),
+        behaviors: Sequence[ObservedBehavior] = (),
+        *,
+        at_step: int | None = None,
         actor_ids: Sequence[str] | None = None,
         detector: ContradictionDetector | None = None,
-        commitment_extractor: CommitmentExtractor | None = None,
-        action_extractor: ActionExtractor | None = None,
-        intervening_evidence_predicate: InterveningEvidencePredicate | None = None,
-        max_step_window: int = 3,
+        edges: Sequence[DirectedEdgeRecord] | None = None,
+        max_step_window: int | None = None,
         flip_threshold: float = 0.60,
+        include_facade: bool = True,
     ) -> list[ContradictionRecord]:
-        """Detects say-vs-do and stance-reversal contradictions on this timeline.
+        """Detects commitment breaches and facade reversals on this timeline.
 
-        When ``observer_id`` is supplied, episodes are restricted to that
-        observer's epistemic visibility; otherwise all episodes up to the cutoff
-        are inspected.  Facade edges come from the timeline snapshot.
+        Intervening evidence is checked strictly through each actor's own POV,
+        so information the actor never received does not excuse a breach.
         """
         cutoff = (
             int(self.timeline.info().head_step)
             if at_step is None
             else int(at_step)
         )
-        if observer_id is not None:
-            episodes = self.timeline.episodes.query(
-                cutoff_step=cutoff, known_to=(observer_id,)
+        commitment_list = [
+            commitment
+            for commitment in commitments
+            if int(commitment.step) <= cutoff
+        ]
+        behavior_list = [
+            behavior for behavior in behaviors if int(behavior.step) <= cutoff
+        ]
+        if edges is None:
+            edge_list = (
+                list(self.timeline.snapshot(cutoff).edges)
+                if include_facade
+                else []
             )
         else:
-            episodes = list(
-                self.timeline.snapshot(cutoff, include_episodes=True).episodes
-            )
-        edges = list(self.timeline.snapshot(cutoff).edges)
-        if detector is not None:
-            return detector.detect(
-                episodes,
-                edges,
-                actor_ids=actor_ids,
-                observer_id=observer_id,
-            )
-        return detect_contradictions(
-            episodes,
-            edges,
-            observer_id=observer_id,
-            actor_ids=actor_ids,
-            commitment_extractor=commitment_extractor,
-            action_extractor=action_extractor,
-            intervening_evidence_predicate=intervening_evidence_predicate,
+            edge_list = [
+                edge
+                for edge in edges
+                if int(getattr(edge, "valid_from_step", 0) or 0) <= cutoff
+            ]
+        active_detector = detector or ContradictionDetector(
+            timeline=self.timeline,
             max_step_window=max_step_window,
             flip_threshold=flip_threshold,
         )
+        return active_detector.detect(
+            commitment_list,
+            behavior_list,
+            edge_list,
+            actor_ids=actor_ids,
+            timeline=self.timeline,
+            include_facade=include_facade,
+        )
+
+    def detect_commitment_breaches(
+        self,
+        commitments: Sequence[CommitmentRecord],
+        behaviors: Sequence[ObservedBehavior],
+        *,
+        at_step: int | None = None,
+        actor_ids: Sequence[str] | None = None,
+        detector: ContradictionDetector | None = None,
+        max_step_window: int | None = None,
+    ) -> list[ContradictionRecord]:
+        return self.detect_contradictions(
+            commitments,
+            behaviors,
+            at_step=at_step,
+            actor_ids=actor_ids,
+            detector=detector,
+            max_step_window=max_step_window,
+            include_facade=False,
+        )
+
+    def detect_facade_reversals(
+        self,
+        *,
+        at_step: int | None = None,
+        actor_ids: Sequence[str] | None = None,
+        detector: ContradictionDetector | None = None,
+        edges: Sequence[DirectedEdgeRecord] | None = None,
+        flip_threshold: float = 0.60,
+    ) -> list[ContradictionRecord]:
+        return self.detect_contradictions(
+            (),
+            (),
+            at_step=at_step,
+            actor_ids=actor_ids,
+            detector=detector,
+            edges=edges,
+            flip_threshold=flip_threshold,
+            include_facade=True,
+        )
 
 
-__all__ = ["ConversationalAnalysisService"]
+__all__ = ["ToMService"]

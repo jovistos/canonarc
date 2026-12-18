@@ -5,14 +5,6 @@ import re
 import pytest
 
 from canonarc import EntityRecord, World, WorldPlugins, WorldPolicy
-from canonarc.audit import (
-    AuditContext,
-    AuditService,
-    CallableAuditRule,
-    ExonymLeakRule,
-    ScriptConsistencyRule,
-    TargetTermComplianceRule,
-)
 from canonarc.engine import RetrievalQuery
 from canonarc.policy import TextPolicy
 from canonarc.resolver import DefaultLexicalResolver
@@ -24,6 +16,14 @@ from canonarc.text_masking import (
     compile_ignore_patterns,
     mask_ignored_spans,
     strip_ignored_spans,
+)
+from canonarc.verify import (
+    CallableVerificationRule,
+    ExonymLeakRule,
+    ScriptConsistencyRule,
+    TargetTermComplianceRule,
+    VerificationService,
+    VerifyContext,
 )
 from canonarc.voice import HeuristicVoiceQualityScorer, IngestionGate
 from compat import harvest_voice
@@ -108,7 +108,7 @@ def test_resolver_ignores_markup_and_fixes_multiword_fuzzy_windows() -> None:
 
 
 def test_engine_retrieve_context_and_halo_respect_ignore_patterns() -> None:
-    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))  # type: ignore[arg-type]
     tl = world.timeline("main")
     tl.entities.seed(
         [
@@ -167,7 +167,7 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
     assert "marble cathedral" in html_cands[0].text
 
     # Wire through harvest_voice(tl, StepTransaction,) end-to-end
-    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)), plugins=WorldPlugins(gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0), voice_scorer=HeuristicVoiceQualityScorer()))
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)), plugins=WorldPlugins(gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0), voice_scorer=HeuristicVoiceQualityScorer()))  # type: ignore[arg-type]
     tl = world.timeline("main")
     tl.entities.seed(
         [
@@ -199,7 +199,7 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
 
     # 4. Unexpected artifacts (not in ignore_patterns) STILL incur Gate-2 penalty
     unexpected_world = World(":memory:", policy=WorldPolicy(text=TextPolicy(
-            ignore_patterns=(MARKUP_HTML_TAGS, MARKUP_BRACKET_PLACEHOLDERS, MARKUP_MARKDOWN_IMAGES)
+            ignore_patterns=(MARKUP_HTML_TAGS, MARKUP_BRACKET_PLACEHOLDERS, MARKUP_MARKDOWN_IMAGES)  # type: ignore[arg-type]
         )), plugins=WorldPlugins(gate=IngestionGate(min_words=10, max_words=60, min_distinctiveness=0.35, min_quality=7.0), voice_scorer=HeuristicVoiceQualityScorer()))
     unexpected_tl = unexpected_world.timeline("main")
     unexpected_tl.entities.seed(
@@ -215,9 +215,9 @@ def test_voice_gate1_and_gate2_strip_markup_and_preserve_attribution() -> None:
 
 
 def test_audit_rules_respect_engine_ignore_patterns_and_preserve_snippets() -> None:
-    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    world = World(":memory:", policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))  # type: ignore[arg-type]
     tl = world.timeline("main")
-    audit = AuditService(
+    audit = VerificationService(
         tl,
         rules=[
             ExonymLeakRule(),
@@ -247,18 +247,18 @@ def test_audit_rules_respect_engine_ignore_patterns_and_preserve_snippets() -> N
     target_clean = "![Map of Vienna](vienna.png) <b>Еркил</b> <i>Поаро</i> је стигао. [[IMG_1]] {player_name}"
 
     with tl.step(1, RetrievalQuery(text=source_clean, lang="sr-Cyrl")) as tx:
-        report = audit.audit_draft(tx.context, target_clean, lang="sr-Cyrl", source_text=tx.text)
+        report = audit.verify_draft(tx.context, target_clean, lang="sr-Cyrl", source_text=tx.text)
         tx.set_checkpoint()
 
     assert report.passed, report.summary()
-    assert report.issues == []
+    assert report.issues == ()
 
     # 2. Real exonym leak AFTER markup still gets caught with exact original-text offsets/snippet
     source_leak = "Hercule Poirot left Vienna yesterday."
     target_leak = "[[IMG_1]] <b>Еркил Поаро</b> је напустио Vienna јуче."
 
     with tl.step(2, RetrievalQuery(text=source_leak, lang="sr-Cyrl")) as tx:
-        leak_report = audit.audit_draft(tx.context, target_leak, lang="sr-Cyrl", source_text=tx.text)
+        leak_report = audit.verify_draft(tx.context, target_leak, lang="sr-Cyrl", source_text=tx.text)
         tx.set_checkpoint()
 
     exonym_issues = leak_report.by_code("exonym_leak")
@@ -278,7 +278,7 @@ def test_custom_text_normalizer_and_audit_context_helpers() -> None:
 
     seen_masked: list[tuple[str, str]] = []
 
-    def inspect_rule(ctx: AuditContext) -> list:
+    def inspect_rule(ctx: VerifyContext) -> list:
         seen_masked.append((ctx.masked_source_text, ctx.masked_target_text))
         return []
 
@@ -286,11 +286,11 @@ def test_custom_text_normalizer_and_audit_context_helpers() -> None:
             text=TextPolicy(ignore_patterns=(r"\[\[IMG_\d+\]\]",)),
         ), plugins=WorldPlugins(text_normalizer=strip_custom_shortcodes))
     tl = world.timeline("main")
-    audit = AuditService(
+    audit = VerificationService(
         tl,
         rules=[
             ExonymLeakRule(),
-            CallableAuditRule("inspect", inspect_rule),
+            CallableVerificationRule("inspect", inspect_rule),
         ],
     )
     tl.entities.seed(
@@ -305,7 +305,7 @@ def test_custom_text_normalizer_and_audit_context_helpers() -> None:
     )
 
     with tl.step(1, RetrievalQuery(text="::SCENE_START:: [[IMG_1]] Vienna")) as tx:
-        report = audit.audit_draft(tx.context, "::SCENE_START:: [[IMG_1]] Vienna", source_text=tx.text)
+        report = audit.verify_draft(tx.context, "::SCENE_START:: [[IMG_1]] Vienna", source_text=tx.text)
         tx.set_checkpoint()
 
     assert not report.passed

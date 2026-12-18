@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from canonarc import StepDelta, World
-from canonarc.analysis import revise_edge_credence
 from canonarc.keys import edge_subject_key
 from canonarc.models import EntityDelta
+from canonarc.tom import revise_edge_credence
 
 
 def _timeline():

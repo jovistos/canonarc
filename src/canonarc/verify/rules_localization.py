@@ -8,18 +8,9 @@ from rapidfuzz import fuzz
 from ..embedders import _CJK_CHAR_RE
 from ..models import AliasRecord, EntityRecord, ResolvedMention
 from ..resolver import _VOWELS, DefaultLexicalResolver
-from .models import AuditContext, AuditIssue, AuditSeverity
-from .rules_script import ScriptConsistencyRule  # noqa: F401  (re-exported for compatibility)
-from .text_utils import (  # noqa: F401  (re-exported for compatibility)
-    _LETTER_TOKEN_RE,
-    _MARKUP_OR_PLACEHOLDER_RE,
-    _ROMAN_NUMERAL_RE,
-    _URL_OR_EMAIL_RE,
-    _char_script,
+from .models import VerificationDimension, VerificationIssue, VerificationSeverity, VerifyContext, make_issue
+from .text_utils import (
     _extract_snippet,
-    _infer_scripts_from_lang,
-    _mask_spans,
-    _normalize_script_name,
     _phrase_pattern,
 )
 
@@ -29,26 +20,27 @@ class ExonymLeakRule:
 
     name: str = "exonym_leak"
     required_tiers: frozenset[int] = frozenset({1})
+    dimension: VerificationDimension = "terminology_fidelity"
 
     def __init__(
         self,
         *,
-        severity: AuditSeverity = "error",
+        severity: VerificationSeverity = "error",
         case_sensitive: bool = True,
         only_source_mentioned: bool = True,
         snippet_radius: int = 30,
     ) -> None:
-        self.severity: AuditSeverity = severity
+        self.severity: VerificationSeverity = severity
         self.case_sensitive = case_sensitive
         self.only_source_mentioned = only_source_mentioned
         self.snippet_radius = snippet_radius
 
-    def check(self, ctx: AuditContext) -> list[AuditIssue]:
+    def check(self, ctx: VerifyContext) -> list[VerificationIssue]:
         target_text = ctx.masked_target_text
         if not target_text.strip():
             return []
 
-        issues: list[AuditIssue] = []
+        issues: list[VerificationIssue] = []
         aliases_by_entity: dict[str, list[str]] = {}
         for a in ctx.aliases:
             if a.alias.strip():
@@ -89,7 +81,7 @@ class ExonymLeakRule:
             spans = [(m.start(), m.end()) for m in matches]
             first = matches[0]
             issues.append(
-                AuditIssue(
+                make_issue(
                     code="exonym_leak",
                     rule_name=self.name,
                     severity=self.severity,
@@ -104,6 +96,8 @@ class ExonymLeakRule:
                     evidence={
                         "canonical_name": canonical,
                         "expected_target_name": target_name,
+                        "entity_kind": entity.kind,
+                        "current_base_attributes": dict(entity.base_attributes),
                         "occurrence_count": len(matches),
                         "matched_spans": spans,
                         "snippet": _extract_snippet(
@@ -122,12 +116,13 @@ class TargetTermComplianceRule:
 
     name: str = "target_term_compliance"
     required_tiers: frozenset[int] = frozenset({1})
+    dimension: VerificationDimension = "terminology_fidelity"
 
     def __init__(
         self,
         *,
-        mismatch_severity: AuditSeverity = "error",
-        missing_severity: AuditSeverity = "warning",
+        mismatch_severity: VerificationSeverity = "error",
+        missing_severity: VerificationSeverity = "warning",
         case_sensitive: bool = False,
         fuzzy_stem_threshold: float | None = 85.0,
         near_miss_threshold: float = 62.0,
@@ -135,8 +130,8 @@ class TargetTermComplianceRule:
         kinds: Sequence[str] | None = None,
         snippet_radius: int = 30,
     ) -> None:
-        self.mismatch_severity: AuditSeverity = mismatch_severity
-        self.missing_severity: AuditSeverity = missing_severity
+        self.mismatch_severity: VerificationSeverity = mismatch_severity
+        self.missing_severity: VerificationSeverity = missing_severity
         self.case_sensitive = case_sensitive
         self.fuzzy_stem_threshold = fuzzy_stem_threshold
         self.near_miss_threshold = near_miss_threshold
@@ -359,7 +354,7 @@ class TargetTermComplianceRule:
 
     def _build_compliance_issue(
         self,
-        ctx: AuditContext,
+        ctx: VerifyContext,
         *,
         entity: EntityRecord,
         canonical: str,
@@ -368,7 +363,7 @@ class TargetTermComplianceRule:
         accepted_forms: list[str],
         near_miss: tuple[str, int, int, float] | None,
         snippet_text: str,
-    ) -> AuditIssue:
+    ) -> VerificationIssue:
         inflection_examples = accepted_forms[1:5]
         inflection_hint = (
             f" (or valid inflections such as {', '.join(inflection_examples)})"
@@ -378,7 +373,7 @@ class TargetTermComplianceRule:
         if near_miss is not None:
             variant_str, start, end, score = near_miss
             snippet = _extract_snippet(snippet_text, start, end, self.snippet_radius)
-            return AuditIssue(
+            return make_issue(
                 code="target_term_mismatch",
                 rule_name=self.name,
                 severity=self.mismatch_severity,
@@ -395,6 +390,8 @@ class TargetTermComplianceRule:
                     "canonical_name": canonical,
                     "matched_source_cue": source_cue,
                     "expected_target_name": target_name,
+                    "entity_kind": entity.kind,
+                    "current_base_attributes": dict(entity.base_attributes),
                     "accepted_target_forms": accepted_forms[:8],
                     "suspected_variant": variant_str,
                     "variant_similarity": round(score, 2),
@@ -405,7 +402,7 @@ class TargetTermComplianceRule:
                     f"{inflection_hint}."
                 ),
             )
-        return AuditIssue(
+        return make_issue(
             code="target_term_missing",
             rule_name=self.name,
             severity=self.missing_severity,
@@ -421,6 +418,8 @@ class TargetTermComplianceRule:
                 "canonical_name": canonical,
                 "matched_source_cue": source_cue,
                 "expected_target_name": target_name,
+                "entity_kind": entity.kind,
+                "current_base_attributes": dict(entity.base_attributes),
                 "accepted_target_forms": accepted_forms[:8],
                 "suspected_variant": None,
             },
@@ -432,7 +431,7 @@ class TargetTermComplianceRule:
 
     def _check_entity(
         self,
-        ctx: AuditContext,
+        ctx: VerifyContext,
         entity: EntityRecord,
         *,
         source_text: str,
@@ -441,7 +440,7 @@ class TargetTermComplianceRule:
         aliases_by_entity: dict[str, list[AliasRecord]],
         mentions_by_entity: dict[str, list[ResolvedMention]],
         raw_token_spans: Sequence[tuple[str, str, int, int]],
-    ) -> AuditIssue | None:
+    ) -> VerificationIssue | None:
         """Returns the compliance issue for one entity, or ``None`` when it is exempt/covered."""
         if entity.base_attributes.get("allow_omission"):
             return None
@@ -498,7 +497,7 @@ class TargetTermComplianceRule:
             snippet_text=snippet_text,
         )
 
-    def check(self, ctx: AuditContext) -> list[AuditIssue]:
+    def check(self, ctx: VerifyContext) -> list[VerificationIssue]:
         source_text = ctx.masked_source_text
         target_text = ctx.masked_target_text
         if not source_text.strip() or not target_text.strip():
@@ -519,7 +518,7 @@ class TargetTermComplianceRule:
             for m in re.finditer(r"\w+", target_text)
         ]
 
-        issues: list[AuditIssue] = []
+        issues: list[VerificationIssue] = []
         for entity in ctx.entities:
             issue = self._check_entity(
                 ctx,
@@ -535,4 +534,3 @@ class TargetTermComplianceRule:
                 issues.append(issue)
 
         return issues
-

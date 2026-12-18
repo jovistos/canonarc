@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from ..policy import GraphPolicy, VoicePolicy, WorldPolicy
+from ..policy import GraphPolicy, VerificationPolicy, VoicePolicy, WorldPolicy
 from ..workflows.extraction import ExtractionSchemaOptions
 
 DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS = ExtractionSchemaOptions(
@@ -24,19 +24,50 @@ __all__ = [
     "interactive_fiction_config",
     "narrative_tom_config",
     "simulation_config",
-    "social_deduction_config",
     "translation_config",
 ]
 
 
 def translation_config(**overrides: Any) -> WorldPolicy:
-    """Pure ``WorldPolicy`` factory for the literary/localization domain (full tiers)."""
-    return replace(WorldPolicy.full(), **overrides)
+    """Pure ``WorldPolicy`` factory for the literary/localization domain (full tiers).
+
+    Verification defaults to a reader POV so disguise spoilers and forced-masculine
+    target-language morphology are caught before commit, with heavier weights on
+    terminology, script/structure, register, and voice alignment.
+    """
+    base = replace(
+        WorldPolicy.full(),
+        verification=VerificationPolicy(
+            default_observer_povs="reader",
+            dimension_weights={
+                "terminology_fidelity": 2.0,
+                "script_and_structure": 2.0,
+                "register_compliance": 2.0,
+                "voice_similarity": 2.0,
+            },
+        ),
+    )
+    return replace(base, **overrides)
 
 
 def interactive_fiction_config(**overrides: Any) -> WorldPolicy:
-    """Pure ``WorldPolicy`` factory for interactive fiction / RPG dialogue (full tiers)."""
-    return replace(WorldPolicy.full(), **overrides)
+    """Pure ``WorldPolicy`` factory for interactive fiction / RPG dialogue (full tiers).
+
+    Verification enables co-present bystander POV leak checks while emphasizing
+    voice similarity and ledger continuity.
+    """
+    base = replace(
+        WorldPolicy.full(),
+        verification=VerificationPolicy(
+            default_observer_povs="co_present",
+            dimension_weights={
+                "epistemic_safety": 2.0,
+                "voice_similarity": 2.0,
+                "ledger_consistency": 2.0,
+            },
+        ),
+    )
+    return replace(base, **overrides)
 
 
 def simulation_config(**overrides: Any) -> WorldPolicy:
@@ -46,6 +77,13 @@ def simulation_config(**overrides: Any) -> WorldPolicy:
         voice=VoicePolicy(
             hard_filter_keys=(),
             soft_boost_weights=(("stance", 0.15), ("tone", 0.10)),
+        ),
+        verification=VerificationPolicy(
+            default_observer_povs="co_present_and_public",
+            dimension_weights={
+                "epistemic_safety": 2.0,
+                "ledger_consistency": 2.0,
+            },
         ),
     )
     return replace(base, **overrides)
@@ -59,17 +97,13 @@ def conversational_config(**overrides: Any) -> WorldPolicy:
             hard_filter_keys=(),
             soft_boost_weights=(("tone", 0.10),),
         ),
-    )
-    return replace(base, **overrides)
-
-
-def social_deduction_config(**overrides: Any) -> WorldPolicy:
-    """Pure ``WorldPolicy`` factory for hidden-role / social-deduction domains."""
-    base = WorldPolicy(
-        graph=GraphPolicy.full(),
-        voice=VoicePolicy(
-            hard_filter_keys=(),
-            soft_boost_weights=(("tone", 0.10), ("stance", 0.08)),
+        verification=VerificationPolicy(
+            default_observer_povs="co_present",
+            dimension_weights={
+                "epistemic_safety": 2.0,
+                "voice_similarity": 2.0,
+                "ledger_consistency": 2.0,
+            },
         ),
     )
     return replace(base, **overrides)

@@ -6,22 +6,22 @@ from pathlib import Path
 import pytest
 
 from canonarc import AliasRecord, EntityRecord, EpisodeRecord, StepDelta, World, WorldPolicy
-from canonarc.audit import (
-    AuditContext,
-    AuditIssue,
-    AuditService,
-    CallableAuditRule,
+from canonarc.cli import main as cli_main
+from canonarc.engine import RetrievalQuery
+from canonarc.models import EdgeDelta, EntityDelta
+from canonarc.presets import translation_config
+from canonarc.verify import (
+    CallableVerificationRule,
     ExonymLeakRule,
     NearDuplicateEntityRule,
     RegisterVocabularyDriftRule,
     ScriptConsistencyRule,
     TargetTermComplianceRule,
     UnexplainedRegisterFlipRule,
+    VerificationIssue,
+    VerificationService,
+    VerifyContext,
 )
-from canonarc.cli import main as cli_main
-from canonarc.engine import RetrievalQuery
-from canonarc.models import EdgeDelta, EntityDelta
-from canonarc.presets import translation_config
 
 
 def _seed_translation_world(db_path: str | Path = ":memory:") -> World:
@@ -76,8 +76,8 @@ def _seed_translation_world(db_path: str | Path = ":memory:") -> World:
 
 def test_exonym_leak_rule_catches_leak_and_passes_clean_target() -> None:
     with _seed_translation_world() as world:
-        audit = AuditService(world.timeline("main"))
-        bad = audit.audit_step(
+        audit = VerificationService(world.timeline("main"))
+        bad = audit.verify_step(
             step=1,
             source_text="Elena turned to Julian.",
             target_text="Elena se okrenula ka Julijanu.",
@@ -86,11 +86,11 @@ def test_exonym_leak_rule_catches_leak_and_passes_clean_target() -> None:
         leaks = bad.by_code("exonym_leak")
         assert len(leaks) == 1
         assert leaks[0].severity == "error"
-        assert leaks[0].entity_ids == ["char_elena"]
+        assert leaks[0].entity_ids == ("char_elena",)
         assert leaks[0].evidence["expected_target_name"] == "Jelena"
         assert "Jelena" in (leaks[0].suggestion or "")
 
-        clean = audit.audit_step(
+        clean = audit.verify_step(
             step=1,
             source_text="Elena turned to Julian.",
             target_text="Jelena se okrenula ka Julijanu.",
@@ -102,7 +102,7 @@ def test_exonym_leak_rule_catches_leak_and_passes_clean_target() -> None:
 def test_exonym_leak_false_positive_guards_and_cjk() -> None:
     with World(":memory:", policy=translation_config()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_mark",
@@ -129,7 +129,7 @@ def test_exonym_leak_false_positive_guards_and_cjk() -> None:
         )
 
         # Lowercase 'mark' does not trigger case-sensitive ExonymLeakRule; allow_source_name skipped
-        report = audit.audit_step(
+        report = audit.verify_step(
             step=1,
             source_text="Mark visited the Guild.",
             target_text="Marko je ostavio mark u Guild dvorani.",
@@ -137,7 +137,7 @@ def test_exonym_leak_false_positive_guards_and_cjk() -> None:
         assert report.by_code("exonym_leak") == []
 
         # Source scoping: char_sakura not mentioned in source_text -> skipped
-        scoped = audit.audit_step(
+        scoped = audit.verify_step(
             step=1,
             source_text="Mark walked away.",
             target_text="桜の花が咲いた。",
@@ -145,7 +145,7 @@ def test_exonym_leak_false_positive_guards_and_cjk() -> None:
         assert scoped.by_code("exonym_leak") == []
 
         # CJK leak caught when mentioned in source_text (or when source_text omitted)
-        cjk_leak = audit.audit_step(
+        cjk_leak = audit.verify_step(
             step=1,
             source_text="桜は静かに微笑んだ。",
             target_text="桜 smiled quietly.",
@@ -156,7 +156,7 @@ def test_exonym_leak_false_positive_guards_and_cjk() -> None:
 def test_near_duplicate_entity_catches_alias_hijack_and_fuzzy_name() -> None:
     with _seed_translation_world() as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         # Step 1: LLM mistakenly creates char_courier despite 'hooded courier' alias on char_lyra
         tl.commit_step(
             step=1,
@@ -170,7 +170,7 @@ def test_near_duplicate_entity_catches_alias_hijack_and_fuzzy_name() -> None:
                 ]
             ),
         )
-        r1 = audit.audit_step(step=1)
+        r1 = audit.verify_step(step=1)
         dups1 = r1.by_code("near_duplicate_entity")
         assert len(dups1) == 1
         assert set(dups1[0].entity_ids) == {"char_courier", "char_lyra"}
@@ -189,7 +189,7 @@ def test_near_duplicate_entity_catches_alias_hijack_and_fuzzy_name() -> None:
                 ]
             ),
         )
-        r2 = audit.audit_step(step=2)
+        r2 = audit.verify_step(step=2)
         dups2 = r2.by_code("near_duplicate_entity")
         assert len(dups2) == 1
         assert set(dups2[0].entity_ids) == {"char_elenna", "char_elena"}
@@ -208,14 +208,14 @@ def test_near_duplicate_entity_catches_alias_hijack_and_fuzzy_name() -> None:
                 ]
             ),
         )
-        r3 = audit.audit_step(step=3)
+        r3 = audit.verify_step(step=3)
         assert r3.by_code("near_duplicate_entity") == []
 
 
 def test_unexplained_register_flip_and_dangling_causal_episode() -> None:
     with _seed_translation_world() as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         # Step 1: Flip Vi -> ti WITHOUT reason or caused_by_episode_id -> warning
         tl.commit_step(
             step=1,
@@ -229,7 +229,7 @@ def test_unexplained_register_flip_and_dangling_causal_episode() -> None:
                 ]
             ),
         )
-        r1 = audit.audit_step(step=1)
+        r1 = audit.verify_step(step=1)
         flips = r1.by_code("unexplained_register_flip")
         assert len(flips) == 1
         assert flips[0].severity == "warning"
@@ -260,7 +260,7 @@ def test_unexplained_register_flip_and_dangling_causal_episode() -> None:
                 ],
             ),
         )
-        r2 = audit.audit_step(step=2)
+        r2 = audit.verify_step(step=2)
         assert r2.by_code("unexplained_register_flip") == []
         assert r2.by_code("dangling_causal_episode") == []
 
@@ -278,7 +278,7 @@ def test_unexplained_register_flip_and_dangling_causal_episode() -> None:
                 ]
             ),
         )
-        r3 = audit.audit_step(step=3)
+        r3 = audit.verify_step(step=3)
         assert not r3.passed
         assert len(r3.by_code("dangling_causal_episode")) == 1
 
@@ -286,7 +286,7 @@ def test_unexplained_register_flip_and_dangling_causal_episode() -> None:
 def test_register_vocabulary_drift_detects_mixed_vocabularies() -> None:
     with _seed_translation_world() as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.commit_step(
             step=1,
             delta=StepDelta(
@@ -300,14 +300,14 @@ def test_register_vocabulary_drift_detects_mixed_vocabularies() -> None:
                 ]
             ),
         )
-        report = audit.audit_step(step=1)
+        report = audit.verify_step(step=1)
         drift = report.by_code("register_vocabulary_drift")
         assert len(drift) == 1
         assert "Vi" in drift[0].evidence["tv_values"]
         assert "informal" in drift[0].evidence["generic_values"]
 
         # Explicit allowed_values mode
-        strict = audit.audit_step(
+        strict = audit.verify_step(
             step=1,
             rules=[RegisterVocabularyDriftRule(allowed_values=("Vi", "ti"))],
         )
@@ -316,12 +316,13 @@ def test_register_vocabulary_drift_detects_mixed_vocabularies() -> None:
 
 
 def test_pluggable_callable_rule_and_lexicon_only_tier_gating() -> None:
-    def no_slang(ctx: AuditContext) -> list[AuditIssue]:
+    def no_slang(ctx: VerifyContext) -> list[VerificationIssue]:
         if "okay" in ctx.target_text.lower():
             return [
-                AuditIssue(
+                VerificationIssue(
+                    rule_id="no_slang",
                     code="modern_slang",
-                    rule_name="no_slang",
+                    dimension="terminology_fidelity",
                     severity="warning",
                     step=ctx.step,
                     timeline_id=ctx.timeline_id,
@@ -330,10 +331,10 @@ def test_pluggable_callable_rule_and_lexicon_only_tier_gating() -> None:
             ]
         return []
 
-    custom_rule = CallableAuditRule("no_slang", no_slang)
+    custom_rule = CallableVerificationRule("no_slang", no_slang)
     with World(":memory:", policy=WorldPolicy.lexicon_only()) as world:
         tl = world.timeline("main")
-        audit = AuditService(
+        audit = VerificationService(
             tl,
             rules=[
                 ExonymLeakRule(),
@@ -351,7 +352,7 @@ def test_pluggable_callable_rule_and_lexicon_only_tier_gating() -> None:
             ),
             step=0,
         )
-        report = audit.audit_step(
+        report = audit.verify_step(
             step=1,
             source_text="Elena nodded.",
             target_text="Jelena je rekla okay.",
@@ -378,7 +379,7 @@ def test_audit_timeline_and_session_and_summary() -> None:
                 ]
             ),
         )
-        report = AuditService(tl).audit_timeline(
+        report = VerificationService(tl).verify_timeline(
             texts={
                 1: ("Elena spoke to Julian.", "Elena je govorila Julijanu."),
             }
@@ -387,7 +388,7 @@ def test_audit_timeline_and_session_and_summary() -> None:
         assert len(report.by_code("exonym_leak")) == 1
         assert len(report.by_code("unexplained_register_flip")) == 1
         summary = report.summary()
-        assert "Audit [FAIL]" in summary
+        assert "Verification [FAIL]" in summary
         assert "exonym_leak" in summary
 
 
@@ -410,12 +411,12 @@ def test_cli_audit_subcommand_db_only_single_step_and_pairs_jsonl(
         )
 
     # 1. DB-only audit: warning only -> exit 0 with default --fail-on error, exit 1 with --fail-on warning
-    rc_ok = cli_main(["audit", str(db_path), "--json"])
+    rc_ok = cli_main(["verify", str(db_path), "--json"])
     assert rc_ok == 0
     payload = json.loads(capsys.readouterr().out)
     assert any(i["code"] == "unexplained_register_flip" for i in payload["issues"])
 
-    rc_warn = cli_main(["audit", str(db_path), "--fail-on", "warning"])
+    rc_warn = cli_main(["verify", str(db_path), "--fail-on", "warning"])
     assert rc_warn == 1
     assert "unexplained_register_flip" in capsys.readouterr().out
 
@@ -427,7 +428,7 @@ def test_cli_audit_subcommand_db_only_single_step_and_pairs_jsonl(
 
     rc_err = cli_main(
         [
-            "audit",
+            "verify",
             str(db_path),
             "--step",
             "1",
@@ -460,7 +461,7 @@ def test_cli_audit_subcommand_db_only_single_step_and_pairs_jsonl(
     )
     rc_none = cli_main(
         [
-            "audit",
+            "verify",
             str(db_path),
             "--pairs-jsonl",
             str(pairs_file),
@@ -469,13 +470,13 @@ def test_cli_audit_subcommand_db_only_single_step_and_pairs_jsonl(
         ]
     )
     assert rc_none == 0
-    assert "Audit [FAIL]" in capsys.readouterr().out
+    assert "Verification [FAIL]" in capsys.readouterr().out
 
 
 def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections() -> None:
     with World(":memory:", policy=translation_config()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_phoebe",
@@ -503,7 +504,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
         )
 
         # 1. Wrong phonetic spellings ("Febi" instead of "Fibi", "Herkul Poaro" instead of "Erkil Poaro") -> error
-        bad = audit.audit_step(
+        bad = audit.verify_step(
             step=1,
             source_text="Phoebe handed the letter to Hercule Poirot.",
             target_text="Febi je predala pismo inspektoru Herkul Poaro.",
@@ -520,7 +521,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
         assert by_ent["char_poirot"].evidence["suspected_variant"] == "Herkul Poaro"
 
         # 2. Valid inflected forms pass cleanly
-        clean_inflected = audit.audit_step(
+        clean_inflected = audit.verify_step(
             step=1,
             source_text="Phoebe handed the letter to Hercule Poirot.",
             target_text="Fibin osmeh je umirio Erkila Poaroa.",
@@ -531,7 +532,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
         assert clean_inflected.by_code("target_term_missing") == []
 
         # 3. Single-word source alias ("Poirot") allows partial target match ("Poaroa")
-        partial_ok = audit.audit_step(
+        partial_ok = audit.verify_step(
             step=1,
             source_text="Poirot raised an eyebrow.",
             target_text="Nije iznenadilo Poaroa.",
@@ -542,7 +543,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
         assert partial_ok.by_code("target_term_mismatch") == []
 
         # 4. Pure omission / pronominalization emits warning (not error) by default
-        pronoun = audit.audit_step(
+        pronoun = audit.verify_step(
             step=1,
             source_text="Phoebe smiled softly.",
             target_text="Ona se tiho nasmejala.",
@@ -556,7 +557,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
         assert pronoun.by_code("target_term_mismatch") == []
 
         # 5. Verbatim exonym leak is owned by ExonymLeakRule without double-firing TargetTermComplianceRule
-        verbatim = audit.audit_step(
+        verbatim = audit.verify_step(
             step=1,
             source_text="Phoebe smiled softly.",
             target_text="Phoebe se tiho nasmejala.",
@@ -571,7 +572,7 @@ def test_target_term_compliance_catches_wrong_spellings_and_allows_inflections()
 def test_target_term_compliance_opt_out_and_kinds_filter() -> None:
     with World(":memory:", policy=translation_config()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_phoebe",
@@ -592,19 +593,19 @@ def test_target_term_compliance_opt_out_and_kinds_filter() -> None:
         )
 
         # allow_omission skips char_phoebe; kinds=("character",) skips loc_abbey
-        report = audit.audit_step(
+        report = audit.verify_step(
             step=1,
             source_text="Phoebe left Blackwood Abbey.",
             target_text="Ona je otišla iz manastira.",
             rules=[TargetTermComplianceRule(kinds=("character",))],
         )
-        assert report.issues == []
+        assert report.issues == ()
 
 
 def test_tx_audit_draft_pre_commit_retry_loop_and_format_repair_instructions() -> None:
     with World(":memory:", policy=translation_config()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_phoebe",
@@ -627,7 +628,7 @@ def test_tx_audit_draft_pre_commit_retry_loop_and_format_repair_instructions() -
         tl.commit_step(step=0)
 
         # Simulate a stale prior run at step 1 introducing a bogus entity; rerun_clean=True
-        # must ensure audit.audit_draft() still audits against pre-commit state (step 0)
+        # must ensure audit.verify_draft() still audits against pre-commit state (step 0)
         tl.commit_step(
             step=1,
             delta=StepDelta(
@@ -645,7 +646,7 @@ def test_tx_audit_draft_pre_commit_retry_loop_and_format_repair_instructions() -
         with tl.step(1, RetrievalQuery(text=source_chunk, lang="sr"), rerun_clean=True) as tx:
             # Draft 1: one verbatim leak ("Phoebe") + one wrong transliteration ("Herkul Poaro")
             draft1 = "Phoebe je pitala inspektora Herkul Poaro za ključ."
-            r1 = audit.audit_draft(tx.context, draft1, source_text=tx.text)
+            r1 = audit.verify_draft(tx.context, draft1, source_text=tx.text)
             assert not r1.passed
             assert len(r1.by_code("exonym_leak")) == 1
             assert len(r1.by_code("target_term_mismatch")) == 1
@@ -665,14 +666,14 @@ def test_tx_audit_draft_pre_commit_retry_loop_and_format_repair_instructions() -
 
             # Draft 2: fixed translation passes cleanly before commit
             draft2 = "Fibi je pitala Erkila Poaroa za ključ."
-            r2 = audit.audit_draft(tx.context, draft2, source_text=tx.text)
+            r2 = audit.verify_draft(tx.context, draft2, source_text=tx.text)
             assert r2.passed
             assert r2.format_repair_instructions() == ""
 
             # Draft 3: warning-only omission -> format_repair_instructions() is "" at default min_severity="error",
             # but populated when min_severity="warning"
             draft3 = "Ona je pitala Erkila Poaroa za ključ."
-            r3 = audit.audit_draft(tx.context, draft3, source_text=tx.text)
+            r3 = audit.verify_draft(tx.context, draft3, source_text=tx.text)
             assert r3.passed
             assert r3.warning_count == 1
             assert r3.format_repair_instructions() == ""
@@ -684,7 +685,7 @@ def test_tx_audit_draft_pre_commit_retry_loop_and_format_repair_instructions() -
 def test_tx_audit_draft_works_under_lexicon_only_profile() -> None:
     with World(":memory:", policy=WorldPolicy.lexicon_only()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="char_phoebe",
@@ -694,7 +695,7 @@ def test_tx_audit_draft_works_under_lexicon_only_profile() -> None:
             step=0,
         )
         with tl.step(1, RetrievalQuery(text="Phoebe opened the gate.", lang="sr")) as tx:
-            report = audit.audit_draft(tx.context, "Febi je otvorila kapiju.", source_text=tx.text)
+            report = audit.verify_draft(tx.context, "Febi je otvorila kapiju.", source_text=tx.text)
             assert not report.passed
             assert len(report.by_code("target_term_mismatch")) == 1
             assert "unexplained_register_flip" not in report.rules_executed
@@ -705,18 +706,18 @@ def test_tx_audit_draft_works_under_lexicon_only_profile() -> None:
 def test_script_consistency_catches_drift_and_mixed_script_homoglyphs() -> None:
     rule = ScriptConsistencyRule(expected_script="latin")
     with World(":memory:", policy=translation_config()) as world:
-        audit = AuditService(world.timeline("main"))
+        audit = VerificationService(world.timeline("main"))
         # 1. Clean Serbian Latin passes
-        clean = audit.audit_step(
+        clean = audit.verify_step(
             step=1,
             target_text="Jelena je otvorila teška drvena vrata i nasmešila se.",
             rules=[rule],
         )
         assert clean.passed
-        assert clean.issues == []
+        assert clean.issues == ()
 
         # 2. Whole-word Cyrillic drift is aggregated into a single script_drift issue with snippet
-        drifted = audit.audit_step(
+        drifted = audit.verify_step(
             step=1,
             target_text="Jelena je rekla: Нисам сигурна да је то истина.",
             rules=[rule],
@@ -736,7 +737,7 @@ def test_script_consistency_catches_drift_and_mixed_script_homoglyphs() -> None:
 
         # 3. Mixed-script homoglyph (Cyrillic 'о' \u043e inside Latin 'policija')
         homoglyph_word = "p\u043elicija"
-        mixed = audit.audit_step(
+        mixed = audit.verify_step(
             step=1,
             target_text=f"Stigla je {homoglyph_word} ispred kuće.",
             rules=[ScriptConsistencyRule(expected_script="latin", severity="warning", mixed_script_severity="error")],
@@ -754,7 +755,7 @@ def test_script_consistency_catches_drift_and_mixed_script_homoglyphs() -> None:
 def test_script_consistency_false_positive_guards_and_exonym_dedup() -> None:
     with World(":memory:", policy=translation_config()) as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(
                 entity_id="org_fbi",
@@ -782,7 +783,7 @@ def test_script_consistency_false_positive_guards_and_exonym_dedup() -> None:
 
         # Roman numerals (IV, V), URLs, markup, placeholders, allowlisted tokens/phrases,
         # and canon-approved entity names (FBI) all pass cleanly in Russian Cyrillic
-        clean_ru = audit.audit_step(
+        clean_ru = audit.verify_step(
             step=1,
             source_text="The FBI checked Chapter IV.",
             target_text=(
@@ -792,11 +793,11 @@ def test_script_consistency_false_positive_guards_and_exonym_dedup() -> None:
             rules=[rule],
         )
         assert clean_ru.passed
-        assert clean_ru.issues == []
+        assert clean_ru.issues == ()
 
         # Verbatim exonym leak ("London" -> "Лондон") is owned by ExonymLeakRule
         # and not double-reported by ScriptConsistencyRule when skip_exonym_leaks=True
-        both = audit.audit_step(
+        both = audit.verify_step(
             step=1,
             source_text="He arrived in London.",
             target_text="Он прибыл в London вечером.",
@@ -807,7 +808,7 @@ def test_script_consistency_false_positive_guards_and_exonym_dedup() -> None:
         assert both.by_code("script_drift") == []
 
         # Unrelated non-entity Latin drift is still caught
-        stray = audit.audit_step(
+        stray = audit.verify_step(
             step=1,
             source_text="He arrived in London.",
             target_text="Он прибыл в Лондон actually вечером.",
@@ -826,18 +827,18 @@ def test_script_consistency_multiscript_and_lang_inference() -> None:
         ScriptConsistencyRule(expected_script="cyrilic")
 
     with World(":memory:", policy=translation_config()) as world:
-        audit = AuditService(world.timeline("main"))
+        audit = VerificationService(world.timeline("main"))
         # Japanese legitimately combines han + hiragana + katakana inside a single token (食べる)
         ja_rule = ScriptConsistencyRule(expected_script=("han", "hiragana", "katakana"))
-        ja_clean = audit.audit_step(
+        ja_clean = audit.verify_step(
             step=1,
             target_text="彼女はリンゴを食べる。",
             rules=[ja_rule],
         )
         assert ja_clean.passed
-        assert ja_clean.issues == []
+        assert ja_clean.issues == ()
 
-        ja_bad = audit.audit_step(
+        ja_bad = audit.verify_step(
             step=1,
             target_text="彼女はリンゴを食べる привет.",
             rules=[ja_rule],
@@ -848,7 +849,7 @@ def test_script_consistency_multiscript_and_lang_inference() -> None:
 
         # Auto-inference from unambiguous BCP-47 ctx.lang when expected_script=None
         auto_rule = ScriptConsistencyRule()
-        sr_latn = audit.audit_step(
+        sr_latn = audit.verify_step(
             step=1,
             target_text="Dobro jutro пријатељу.",
             lang="sr-Latn",
@@ -857,7 +858,7 @@ def test_script_consistency_multiscript_and_lang_inference() -> None:
         assert not sr_latn.passed
         assert sr_latn.by_code("script_drift")[0].evidence["found_script"] == "cyrillic"
 
-        sr_cyrl = audit.audit_step(
+        sr_cyrl = audit.verify_step(
             step=1,
             target_text="Добро јутро prijatelju.",
             lang="sr-Cyrl",
@@ -867,20 +868,20 @@ def test_script_consistency_multiscript_and_lang_inference() -> None:
         assert sr_cyrl.by_code("script_drift")[0].evidence["found_script"] == "latin"
 
         # Ambiguous 'sr' or None -> safe no-op
-        ambiguous = audit.audit_step(
+        ambiguous = audit.verify_step(
             step=1,
             target_text="Dobro jutro пријатељу.",
             lang="sr",
             rules=[auto_rule],
         )
         assert ambiguous.passed
-        assert ambiguous.issues == []
+        assert ambiguous.issues == ()
 
 
 def test_audit_timeline_text_provider_and_mutual_exclusion() -> None:
     with _seed_translation_world() as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.commit_step(
             step=1,
             delta=StepDelta(
@@ -906,20 +907,20 @@ def test_audit_timeline_text_provider_and_mutual_exclusion() -> None:
                 return "Jelena i Julijan su stigli."
             return None
 
-        report = audit.audit_timeline(
+        report = audit.verify_timeline(
             from_step=0,
             to_step=2,
             text_provider=provider,
             include_rules=["exonym_leak"],
         )
         assert calls == [0, 1, 2]
-        assert report.steps_audited == [0, 1, 2]
+        assert report.steps_audited == (0, 1, 2)
         assert not report.passed
         assert len(report.by_code("exonym_leak")) == 1
         assert report.by_code("exonym_leak")[0].step == 1
 
         with pytest.raises(ValueError, match="not both"):
-            audit.audit_timeline(
+            audit.verify_timeline(
                 texts={1: ("Elena", "Elena")},
                 text_provider=provider,
             )
@@ -930,7 +931,7 @@ def test_audit_tier_gated_episode_loading_and_dangling_ref_preserved(
 ) -> None:
     with _seed_translation_world() as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         ep_calls = 0
         orig_get_episodes = world.store.episodes.get_lineage_candidates
 
@@ -945,7 +946,7 @@ def test_audit_tier_gated_episode_loading_and_dangling_ref_preserved(
         tl.commit_step(step=1, delta=StepDelta())
         tl.commit_step(step=2, delta=StepDelta())
         ep_calls = 0
-        report = audit.audit_timeline(
+        report = audit.verify_timeline(
             from_step=0,
             to_step=2,
             text_provider=lambda s: ("Elena smiled.", "Jelena se osmehnula.") if s == 1 else None,
@@ -969,7 +970,7 @@ def test_audit_tier_gated_episode_loading_and_dangling_ref_preserved(
             ),
         )
         ep_calls = 0
-        dangling_report = audit.audit_step(
+        dangling_report = audit.verify_step(
             step=3,
             include_rules=["unexplained_register_flip"],
         )
@@ -978,13 +979,13 @@ def test_audit_tier_gated_episode_loading_and_dangling_ref_preserved(
 
         # 3. Custom Tier-6 rule always triggers episode loading
         seen_ep_counts: list[int] = []
-        ep_rule = CallableAuditRule(
+        ep_rule = CallableVerificationRule(
             "tier6_inspector",
-            lambda ctx: (seen_ep_counts.append(len(ctx.episodes)), [])[1],
+            lambda ctx: (seen_ep_counts.append(len(ctx.episodes)), [])[1],  # type: ignore[func-returns-value]
             required_tiers=frozenset({6}),
         )
         ep_calls = 0
-        audit.audit_step(step=1, rules=[ep_rule])
+        audit.verify_step(step=1, rules=[ep_rule])
         assert ep_calls == 1
         assert seen_ep_counts == [0]
 
@@ -1010,7 +1011,7 @@ def test_audit_report_export_formats_and_cli_output(
                 ]
             ),
         )
-        report = AuditService(tl).audit_timeline(
+        report = VerificationService(tl).verify_timeline(
             texts={1: ("Elena looked at Julian.", "Elena je pogledala Julijana.")},
             include_rules=["exonym_leak", "unexplained_register_flip"],
         )
@@ -1038,7 +1039,7 @@ def test_audit_report_export_formats_and_cli_output(
     report.export(jsonl_file)
     assert len(jsonl_file.read_text(encoding="utf-8").splitlines()) == 2
 
-    with pytest.raises(ValueError, match="Cannot infer audit export format"):
+    with pytest.raises(ValueError, match="Cannot infer verification export format"):
         report.export(tmp_path / "qa.unknown")
 
     # CLI: --output with extension auto-detection + --format jsonl to stdout + conflicting flags
@@ -1058,7 +1059,7 @@ def test_audit_report_export_formats_and_cli_output(
     cli_csv = tmp_path / "cli_report.csv"
     rc_csv = cli_main(
         [
-            "audit",
+            "verify",
             str(db_path),
             "--pairs-jsonl",
             str(pairs_file),
@@ -1075,7 +1076,7 @@ def test_audit_report_export_formats_and_cli_output(
 
     rc_jsonl = cli_main(
         [
-            "audit",
+            "verify",
             str(db_path),
             "--pairs-jsonl",
             str(pairs_file),
@@ -1092,7 +1093,7 @@ def test_audit_report_export_formats_and_cli_output(
     assert any(row["code"] == "exonym_leak" for row in stdout_lines)
 
     rc_conflict = cli_main(
-        ["audit", str(db_path), "--json", "--format", "csv"]
+        ["verify", str(db_path), "--json", "--format", "csv"]
     )
     assert rc_conflict == 2
     assert "cannot be combined" in capsys.readouterr().err

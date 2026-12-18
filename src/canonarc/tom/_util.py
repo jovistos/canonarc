@@ -1,4 +1,4 @@
-"""Small, dependency-free helpers shared inside :mod:`canonarc.analysis`."""
+"""Small, dependency-free helpers shared inside :mod:`canonarc.tom`."""
 
 from __future__ import annotations
 

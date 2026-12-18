@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 
 from ._cli_commands import (
-    _cmd_audit,
     _cmd_diff,
     _cmd_duplicates,
     _cmd_epistemic_diff,
@@ -14,6 +13,7 @@ from ._cli_commands import (
     _cmd_merge,
     _cmd_trace_gaps,
     _cmd_tree,
+    _cmd_verify,
 )
 
 
@@ -207,19 +207,19 @@ def _register_bible_parsers(sub: argparse._SubParsersAction[argparse.ArgumentPar
     _register_import_parser(sub)
 
 
-def _register_audit_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_audit = sub.add_parser("audit", help="Run continuity and localization QA audit rules.")
+def _register_verify_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_audit = sub.add_parser("verify", help="Run unified dimension-weighted verification rules.")
     p_audit.add_argument("db_path", help="Path to SQLite database file.")
     p_audit.add_argument("--timeline", default="main", help="Timeline ID (default: main).")
-    p_audit.add_argument("--step", type=int, default=None, help="Audit a single step (omit to audit timeline range).")
-    p_audit.add_argument("--from-step", type=int, default=0, help="Start step for timeline audit (default: 0).")
-    p_audit.add_argument("--to-step", type=int, default=None, help="End step for timeline audit (default: head).")
+    p_audit.add_argument("--step", type=int, default=None, help="Verify a single step (omit to verify timeline range).")
+    p_audit.add_argument("--from-step", type=int, default=0, help="Start step for timeline verification (default: 0).")
+    p_audit.add_argument("--to-step", type=int, default=None, help="End step for timeline verification (default: head).")
     p_audit.add_argument("--source", default=None, help="Source text file path (used with --step).")
     p_audit.add_argument("--target", default=None, help="Target text file path (used with --step).")
     p_audit.add_argument(
         "--pairs-jsonl",
         default=None,
-        help="JSONL file with {step, source, target} records for multi-step text auditing.",
+        help="JSONL file with {step, source, target} records for multi-step text verification.",
     )
     p_audit.add_argument("--rules", default=None, help="Comma-separated rule names to include.")
     p_audit.add_argument("--exclude-rules", default=None, help="Comma-separated rule names to exclude.")
@@ -240,12 +240,12 @@ def _register_audit_parser(sub: argparse._SubParsersAction[argparse.ArgumentPars
         "-o",
         "--output",
         default=None,
-        help="Write audit report to file path (or '-' for stdout).",
+        help="Write verification report to file path (or '-' for stdout).",
     )
     p_audit.add_argument(
         "--format",
         default="auto",
-        choices=["auto", "text", "json", "jsonl", "csv"],
+        choices=["auto", "text", "json", "jsonl", "csv", "markdown"],
         help="Output format (default: auto-detect from --output extension, or 'text').",
     )
     p_audit.add_argument(
@@ -253,8 +253,8 @@ def _register_audit_parser(sub: argparse._SubParsersAction[argparse.ArgumentPars
         action="store_true",
         help="Write UTF-8 BOM for Excel CSV compatibility when exporting CSV.",
     )
-    p_audit.add_argument("--json", action="store_true", help="Output audit report as JSON (alias for --format json).")
-    p_audit.set_defaults(func=_cmd_audit)
+    p_audit.add_argument("--json", action="store_true", help="Output verification report as JSON (alias for --format json).")
+    p_audit.set_defaults(func=_cmd_verify)
 
 
 def _register_duplicates_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -311,7 +311,7 @@ def _register_merge_parser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_merge.set_defaults(func=_cmd_merge)
 
 
-def _register_audit_and_merge_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    _register_audit_parser(sub)
+def _register_verify_and_merge_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    _register_verify_parser(sub)
     _register_duplicates_parser(sub)
     _register_merge_parser(sub)

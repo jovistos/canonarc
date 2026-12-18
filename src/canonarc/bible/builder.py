@@ -9,8 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..audit.models import DuplicateCandidate
-from ..audit.runner import find_duplicate_candidates
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
@@ -20,6 +18,8 @@ from ..extractors import (
 )
 from ..models import AliasRecord, EntityRecord
 from ..text_masking import compile_ignore_patterns
+from ..verify.models import DuplicateCandidate
+from ..verify.runner import find_duplicate_candidates
 from .accumulator import _BibleAccumulator
 from .draft import (
     BibleBootstrapReport,

@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from canonarc import EpisodeRecord, StepDelta, Timeline, World
-from canonarc.analysis import (
+from canonarc.models import EntityDelta
+from canonarc.presets import conversational_config
+from canonarc.tom import (
     AbsenceInterval,
     PresenceSegment,
     SegmentCohort,
@@ -11,8 +13,6 @@ from canonarc.analysis import (
     get_presence_segments,
     get_segment_cohort,
 )
-from canonarc.models import EntityDelta
-from canonarc.presets import conversational_config
 
 
 def _entity(entity_id: str, location_id: str, *, kind: str = "character") -> EntityDelta:
