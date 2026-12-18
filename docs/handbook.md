@@ -121,7 +121,7 @@ Before diving into the 6 tiers and SQL internals, keep two structural invariants
 
 ```mermaid
 flowchart TB
-    L3["Layer 3 — Workflows & Toolkits<br/>StepRunner • PromptAdapters • BibleService • AuditService • ConversationalAnalysisService"]
+    L3["Layer 3 — Workflows & Toolkits<br/>StepRunner • PromptAdapters • BibleService • VerificationService • ToMService"]
     L2["Layer 2 — Engine & Epistemics<br/>World (composition root) • Timeline handles • WritePipeline • EpistemicProjector"]
     L1["Layer 1 — Pluggable Storage<br/>StorageBackend protocol • Built-in SQLiteStore (Schema v3, 9 tables, recursive CTE, FTS5)"]
     L0["Layer 0 — Pure Policy & Models<br/>WorldPolicy (frozen, JSON-serializable) • Input / Delta / Record / Projected Pydantic schemas"]
@@ -628,6 +628,82 @@ with World("save.sqlite") as world:
 > [!WARNING]
 > **Branch Conflict Protection:** Rolling `main` back to Step 10 when `dark_pact` forked at Step 20 would silently amputate `dark_pact`'s inherited history. `canonarc` raises `TimelineBranchConflictError` unless you explicitly pass `force=True` or delete the descendant branch first with `delete_timeline("dark_pact", cascade=True)`.
 
+### 3.1a Full-Stack Speculative Overlays (`timeline.speculate()`)
+
+`timeline.overlay()` (`SnapshotOverlay`) is a lightweight state-only view. When a
+counterfactual rollout needs the **full Tier 1–6 engine** — POV projection,
+`epistemics.diff()`, voice harvesting, episodes, checkpoints, and nested
+speculation — use `timeline.speculate()` instead. It wraps the parent
+`StorageBackend` in an in-memory `SpeculativeStoreOverlay`; every read below the
+fork step comes from the parent, and every write stays in RAM until you choose:
+
+- `spec.promote(*, force=False)` — atomically flushes the buffered operations onto the parent timeline.
+- `spec.persist(timeline_id, metadata=...)` — materializes the overlay as a permanent child timeline.
+- `spec.discard()` — drops the buffers without touching parent storage.
+
+Speculative handles support the same API as `Timeline`, can be nested
+(`spec.speculate()`), and discard their buffered writes when a `with` block exits,
+unless the overlay was already promoted or persisted:
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import EntityDelta, EpisodeInput, EpistemicUpdate
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="alice",
+                    canonical_name="Alice",
+                    kind="character",
+                    state={"location": "hall"},
+                )
+            ]
+        ),
+    )
+
+    with tl.speculate(label="what-if") as spec:
+        spec.commit_step(
+            2,
+            delta=StepDelta(
+                entities=[EntityDelta(entity_id="alice", state={"mood": "afraid"})],
+                episodes=[
+                    EpisodeInput(
+                        episode_id="ep_whatif",
+                        predicate="event",
+                        summary="Alice found a hidden map.",
+                        participants={"alice": "actor"},
+                        salience=8.0,
+                    )
+                ],
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["alice"],
+                        target_type="episode",
+                        target_key="ep_whatif",
+                        source="perception",
+                    )
+                ],
+            ),
+        )
+        ctx = spec.retrieve_context(
+            3,
+            RetrievalQuery(text="Alice", pov=POVSpec.single("alice")),
+        )
+        assert any(ep.episode_id == "ep_whatif" for ep in ctx.episodes)
+        # The parent never observes the speculative write until promote().
+        assert tl.info().head_step == 1
+        spec.discard()
+```
+
+`SnapshotOverlay` and `TimelineSnapshot` remain available for Layer-3 read-only
+snapshots and lightweight rollouts; use them when you do not need Tier 6 projection
+or full write semantics.
+
 ### 3.2 Concurrency-Safe Timeline Handles
 
 There is no global active timeline to `checkout()` and no mutable shared session
@@ -915,6 +991,97 @@ flowchart LR
 - Use `timeline.epistemics.diff(observer_a, observer_b, at_step=..., perspective="subjective")` for anti-metagaming gap detection (comparing `[A]` vs. `[A, B]` without leaking ground truth) or `perspective="omniscient"` for evaluation/GM debugging (comparing `[A]` vs. `[B]` with `ground_truth_value` attached).
 - Inject `WorldPlugins(observability=CoLocationObservabilityPolicy(restricted_rooms=..., hidden_triggers=...))` to auto-emit $O(N)$ common-knowledge watermarks for co-located unrestricted agents on every committed `StepDelta` (default is `ExplicitWitnessPolicy`).
 
+### 5.2a Public/Reader Audience Views, Trajectory Tracing & ToM Toolkit
+
+Three POV scopes cover the common narrative audiences:
+
+- **`POVSpec.single(entity_id)` / `.nested(...)` / `.multi(...)`** — character-scoped POVs (`scope_mode="chains"`).
+- **`POVSpec.public(*, epistemic_default="closed")`** — matches only `scope == "public"` belief rows. Private state is always redacted and unpierced disguises stay masked, so this is a safely restricted spectator view (never an omniscient fallthrough).
+- **`POVSpec.reader(*, reader_id="__reader__", epistemic_default="open")`** — models audience/reader knowledge for localization and creative writing: public rows plus beliefs recorded for the reader chain. The open default lets narrated scene events through while preserving dramatic-irony disguise masks until the reader explicitly pierces them.
+
+`epistemics.diff()` and `epistemics.trace_gaps()` accept these scopes, entity IDs,
+higher-order chains, and the literal `"omniscient"` observer:
+
+```python
+from canonarc import POVSpec, RetrievalQuery, StepDelta, World
+from canonarc.models import AliasRecord, EntityRecord, EpisodeInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.entities.register(
+        EntityRecord(entity_id="alice", canonical_name="Alice"),
+        step=0,
+    )
+    tl.entities.register(
+        EntityRecord(entity_id="mordred", canonical_name="Mordred"),
+        aliases=[
+            AliasRecord(
+                alias="the bard",
+                entity_id="mordred",
+                kind="disguise",
+                persona_name="The Bard",
+            )
+        ],
+        step=0,
+    )
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_secret",
+                    predicate="event",
+                    summary="Alice hid the key.",
+                    participants={"alice": "actor"},
+                )
+            ]
+        ),
+    )
+    tl.epistemics.record_belief(
+        1,
+        observer_chain=["alice"],
+        target_type="episode",
+        target_key="ep_secret",
+        source="perception",
+    )
+    tl.epistemics.record_common_knowledge(
+        2,
+        public=True,
+        target_type="episode",
+        target_key="ep_secret",
+        source="testimony",
+        believed_payload={"summary": "Alice was reading quietly."},
+        is_deceptive=True,
+    )
+
+    public = tl.retrieve_context(
+        3,
+        RetrievalQuery(text="Alice met the bard.", pov=POVSpec.public(), top_k_episodes=0),
+    )
+    public_ids = {entity.entity_id for entity in public.entities}
+    assert "mordred" not in public_ids and "masked:mordred" in public_ids
+
+    report = tl.epistemics.trace_gaps("alice", POVSpec.public(), from_step=0, to_step=3)
+    assert any(
+        point.kind == "deception_started" and point.target_key == "ep_secret"
+        for point in report.turning_points
+    )
+    public_diff = tl.epistemics.diff("alice", POVSpec.public(), at_step=2)
+    assert public_diff.observer_b == "public"
+```
+
+`EpistemicTrajectoryReport` contains the observer labels, step range,
+`turning_points` (`gap_opened`, `gap_closed`, `deception_started`,
+`deception_pierced`, `stale_diverged`), and `final_diff`. The CLI exposes the
+same report: `canonarc trace-gaps world.sqlite alice public --from-step 0 --to-step 3 --json`.
+
+For Theory-of-Mind reasoning beyond projection, `canonarc.tom` provides
+`ToMService(timeline)` (presence/absence cohorts and recap linking), the finite
+`ConstraintSpace` engine with `revise_edge_credence()`, POV-conditioned
+`infer_actor_goals()`, and `ContradictionDetector` for commitment breaches and
+facade reversals. See [Epistemics & POV](epistemics-and-pov.md#10-theory-of-mind-toolkit-canonarctom)
+for worked examples.
+
 ### 5.3 The 4-Signal Tier 6 Episodic Ranker Math ([`episodic.py`](../src/canonarc/episodic.py))
 
 `DefaultEpisodeRanker` ranks POV-eligible candidates using `EpisodicScoringPolicy`. Its score combines **4 conceptual signal families** implemented as **6 additive terms**:
@@ -979,7 +1146,7 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
   )
   ```
   - **Built-in safety guards:**
-    - `preserve_provenance=True` (default) skips episodes currently referenced by active entity/edge `caused_by_episode_id` pins so causal provenance and `AuditService.audit_timeline()` stay intact.
+    - `preserve_provenance=True` (default) skips episodes currently referenced by active entity/edge `caused_by_episode_id` pins so causal provenance and `VerificationService.verify_timeline()` stay intact.
     - `preserve_deceived=True` (default) preserves episodes carrying `"deceived"` false beliefs.
     - `anchor_step="last_target"` (default in `consolidate_auto` / `consolidate_chapter`) stamps the summary at the last compacted episode's chronological step rather than `step`, preventing an Act 1 recap from outranking fresh Act 5 events.
     - **Branch safety:** Raises `TimelineBranchConflictError` *before* calling the LLM if a child timeline forked after the target episodes (override with `force=True`).
@@ -996,11 +1163,11 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
   )
   ```
 
-### 5.5 Relayed Testimony, Presence Cohorts & Recap Linking (`canonarc.analysis`)
+### 5.5 Relayed Testimony, Presence Cohorts & Recap Linking (`canonarc.tom`)
 
 In multi-party conversations and social-deduction scenarios, characters frequently leave a room, miss several turns, and later hear a secondhand recap:
 - **Secondhand Testimony Provenance:** `EpistemicProjector` populates `ctx.view.episode_provenance` (`EpisodeEpistemicMeta`), separating direct witnessing (`source="perception"`) from secondhand hearsay (`source="testimony"`). For testimony-only views, `location_id` and `location_bonus` are suppressed so the listener does not hallucinate having been in the room. Configure `EpisodicScoringPolicy.testimony_without_summary` (`"omit"` default, `"stub"`, or `"verbatim"`) to control how testimony without an explicit `believed_payload["summary"]` is handled.
-- **Presence/Absence Cohorts & Recap Linking:** `ConversationalAnalysisService(timeline)` ([`analysis/service.py`](../src/canonarc/analysis/service.py)) computes room presence segments (`get_presence_segments`), absence intervals (`get_absence_intervals`), and missed events (`find_unobserved_episodes`), and links later recaps or overhearing events back to unobserved episodes via `link_recap_or_overhearing(...)` without touching storage internals. See [`docs/epistemics-and-pov.md`](epistemics-and-pov.md) for worked multi-party ToM examples.
+- **Presence/Absence Cohorts & Recap Linking:** `ToMService(timeline)` ([`tom/service.py`](../src/canonarc/tom/service.py)) computes room presence segments (`get_presence_segments`), absence intervals (`get_absence_intervals`), and missed events (`find_unobserved_episodes`), and links later recaps or overhearing events back to unobserved episodes via `link_recap_or_overhearing(...)` without touching storage internals. See [`docs/epistemics-and-pov.md`](epistemics-and-pov.md) for worked multi-party ToM examples.
 
 ---
 
@@ -1290,7 +1457,7 @@ world.close()
 
 ## Chapter 7: Production Operations — Series Bibles, Deterministic QA Repair Loops & Entity Hygiene
 
-> **Learning Objectives:** Bootstrap and sync a human-editable Series Bible (`BibleService`), enforce zero-LLM pre-commit QA repair loops (`AuditService.audit_draft`), and prevent or atomically merge duplicate entities (`FuzzyEntityGuardConfig`, `timeline.entities.merge`).
+> **Learning Objectives:** Bootstrap and sync a human-editable Series Bible (`BibleService`), enforce zero-LLM pre-commit QA repair loops (`VerificationService.verify_draft`), and prevent or atomically merge duplicate entities (`FuzzyEntityGuardConfig`, `timeline.entities.merge`).
 
 Running `canonarc` across 500-chapter novels, multi-thousand-line localization spreadsheets, or long-running RPG campaigns requires three operational guardrails around the core loop.
 
@@ -1341,18 +1508,18 @@ with tempfile.TemporaryDirectory() as tmp, World(":memory:") as world:
 
 See [`docs/series-bible.md`](series-bible.md) for conflict resolution, JSON lossless round-tripping, and `canonarc export` / `canonarc import` CLI flags.
 
-### 7.2 Pre-Commit Deterministic QA & Draft Repair Loops (`canonarc.audit`)
+### 7.2 Pre-Commit Verification & Draft Repair Loops (`canonarc.verify`)
 
-`AuditService` ships **14 deterministic (zero-LLM) QA rules** (5 enabled by default via `default_audit_rules()`, plus 9 opt-in rules), automatically filtered to the active `GraphPolicy` tiers:
-- **5 Default Rules (`default_audit_rules()`):** `exonym_leak`, `target_term_compliance`, `near_duplicate_entity`, `unexplained_register_flip`, `register_vocabulary_drift`.
+`VerificationService` ships **14 verification rules** (9 enabled by default via `default_verification_rules()`, plus 5 opt-in rules), automatically filtered to the active `GraphPolicy` tiers:
+- **9 Default Rules (`default_verification_rules()`):** `exonym_leak`, `target_term_compliance`, `near_duplicate_entity`, `unexplained_register_flip`, `register_vocabulary_drift`, `voice_target_alignment`, `deterministic_pov_leak`, `ledger_fact_consistency`, and `commitment_continuity`.
 - **4 Opt-In Structural/Localization Rules:** `script_consistency`, `placeholder_preservation`, `untranslated_source`, `omission_guard`.
-- **5 Opt-In Epistemic, Contradiction & Board-Fact Rules:** `public_evidence_plausibility` (flags ungrounded private accusations and selective all-ally partitions), `private_episode_leak` (flags protected terms leaked from non-common-knowledge episodes), `self_contradiction` (flags abrupt stance reversals without intervening public evidence or ballots), `counterfactual_information_leak` (flags speech acts that shift the common public posterior toward a private secret), and `state_and_ledger_fact` (validates board slot invariants, public action-ledger claims, and non-deductive clearances).
+- **1 Opt-In Model-Assisted Rule:** `observer_inference_probe` (requires an injected `JsonCompletionClient`; it probes an isolated observer view and never receives the author POV).
 
-`AuditService.audit_draft()` is **pure**: call it inside `with timeline.step(...) as tx:` before staging a delta. If it fails, pass `report.format_repair_instructions()` back to your generator LLM for a targeted retry (or plug `CallableAuditRule` for domain-specific checks):
+`VerificationService.verify_draft()` is **pure**: call it inside `with timeline.step(...) as tx:` before staging a delta. If it fails, pass `report.format_repair_instructions()` back to your generator LLM for a targeted retry (or plug `CallableVerificationRule` for domain-specific checks):
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.audit import AuditService, PlaceholderPreservationRule, default_audit_rules
+from canonarc.verify import VerificationService, PlaceholderPreservationRule, default_verification_rules
 from canonarc.models import EntityInput
 
 with World(":memory:") as world:
@@ -1366,22 +1533,30 @@ with World(":memory:") as world:
         step=0,
     )
 
-    auditor = AuditService(tl, rules=[*default_audit_rules(), PlaceholderPreservationRule()])
+    verifier = VerificationService(tl, rules=[*default_verification_rules(), PlaceholderPreservationRule()])
     source = "Arthur entered the hall. [[IMG_1]]"
     bad_draft = "Arthur je ušao u dvoranu."  # Leaked English exonym + dropped [[IMG_1]]
 
     with tl.step(1, RetrievalQuery(text=source)) as tx:
-        report = auditor.audit_draft(tx.context, bad_draft, source_text=source)
-        assert not report.passed
-        repair_prompt = report.format_repair_instructions()  # Feed back to generator LLM
+        scorecard = verifier.verify_draft(tx.context, bad_draft, source_text=source)
+        assert not scorecard.passed
+        repair_prompt = scorecard.format_repair_instructions()  # Feed back to generator LLM
 
         fixed_draft = "Artur je ušao u dvoranu. [[IMG_1]]"
-        retry = auditor.audit_draft(tx.context, fixed_draft, source_text=source)
+        retry = verifier.verify_draft(tx.context, fixed_draft, source_text=source)
         assert retry.passed
         tx.stage_delta(StepDelta())
 ```
 
-You can also pass `auditor=AuditService(tl)` directly into `StepRunner(tl, auditor=...)` and run `canonarc audit story.sqlite --fail-on error` in CI.
+`VerificationScorecard` exposes per-dimension scores (`terminology_fidelity` through
+`ledger_consistency`), `overall_score`, severity-grouped issues, `render()`/`export()`,
+and the deterministic `repair_brief`. You can also pass `verifier=VerificationService(tl)`
+directly into `StepRunner(tl, verifier=...)` and call `run_step(..., verify_draft=True)`
+— a failing draft aborts the transaction with `VerificationBlockedError` unless
+`on_verify_failure="sanitize"` and a `sanitizer` produce a re-verified draft. For
+counterfactual candidate selection, `StepRunner.run_best_of_n(...)` evaluates drafts in
+isolated `timeline.speculate()` branches and promotes the highest-scoring clean one.
+Run `canonarc verify story.sqlite --fail-on error` in CI.
 
 ### 7.3 Long-Horizon Entity Hygiene: Inflections, Fuzzy Guards & Atomic Merges
 
@@ -1393,7 +1568,7 @@ Over hundreds of scenes, extractors can misspell names or mint duplicate IDs (`c
 
 ```python
 from canonarc import World, WorldPolicy
-from canonarc.audit import AuditService
+from canonarc.verify import VerificationService
 from canonarc.models import EntityInput
 from canonarc.policy import FuzzyEntityGuardConfig
 
@@ -1409,7 +1584,7 @@ with World(":memory:", policy=policy) as world:
 
     # Post-hoc scan catches title-prefixed duplicates ("Sir Merlin") that exceed edit distance 2:
     tl.entities.register(EntityInput(entity_id="char_sir_merlin", canonical_name="Sir Merlin"), step=1)
-    dups = AuditService(tl).find_duplicate_candidates(at_step=1, fuzzy_threshold=70.0)
+    dups = VerificationService(tl).find_duplicate_candidates(at_step=1, fuzzy_threshold=70.0)
     assert len(dups) == 1
 
     # Always preview with dry_run=True before mutating a production save:
@@ -1424,7 +1599,7 @@ with World(":memory:", policy=policy) as world:
     assert "Sir Merlin" in report.aliases_added
 ```
 
-See [`docs/auditing-and-entity-hygiene.md`](auditing-and-entity-hygiene.md) for all 9 audit rules, inflection caching, and CLI `canonarc duplicates` / `canonarc merge` commands.
+See [`docs/auditing-and-entity-hygiene.md`](auditing-and-entity-hygiene.md) for all 14 verification rules, inflection caching, and CLI `canonarc duplicates` / `canonarc merge` commands.
 
 ---
 
@@ -1734,7 +1909,7 @@ canonarc import arthur_study.sqlite glossary.csv --step 0 --dry-run
 canonarc import arthur_study.sqlite glossary.csv --step 0 --mode upsert --if-changed
 
 # 8. Run deterministic continuity QA, scan for near-duplicates, and preview an atomic merge
-canonarc audit arthur_study.sqlite --from-step 0 --to-step 95 --fail-on error
+canonarc verify arthur_study.sqlite --from-step 0 --to-step 95 --fail-on error
 canonarc duplicates arthur_study.sqlite --threshold 88.0
 canonarc merge arthur_study.sqlite char_merlyn char_merlin --dry-run
 ```
@@ -1761,11 +1936,11 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 
 | Symptom | Root Cause | Built-in `canonarc` Cure |
 | :--- | :--- | :--- |
-| **NPC metagames an off-screen secret** | Extractor added an absent character to `witnesses`, or `epistemic_default="open"` exposed an unrecorded entity/edge. | Use `WorldPolicy(epistemic_default="closed")` for strict ToM, inject `CoLocationObservabilityPolicy` to derive room witnesses automatically, and audit with `timeline.epistemics.diff(..., perspective="omniscient")`. |
+| **NPC metagames an off-screen secret** | Extractor added an absent character to `witnesses`, or `epistemic_default="open"` exposed an unrecorded entity/edge. | Use `WorldPolicy(epistemic_default="closed")` for strict ToM, inject `CoLocationObservabilityPolicy` to derive room witnesses automatically, and verify with `timeline.epistemics.diff(..., perspective="omniscient")`. |
 | **Flashback overwrites present-day mood** | Extractor emitted `EntityDelta` mutations for a flashback without setting `is_flashback=True`. | Prompt for `StepDelta(is_flashback=True, story_time=...)` so episodes & new flashback-only entities index without clobbering present-day state. |
 | **Long-horizon token growth or mood drift** | Hundreds of low-salience episodes accumulate or partial reruns leave stale tail steps. | Use `timeline.step(..., rerun_clean=True)`, periodic `timeline.episodes.consolidate_auto()` / `consolidate_chapter()`, and `TranslationAdapter(max_context_chars=...)`. |
 | **Mid-book duplicate entities (`char_merlin` + `char_merlyn`)** | Extractor hallucinated a new ID for a returning or inflected character. | Enable `WorldPolicy(fuzzy_guard=FuzzyEntityGuardConfig(max_edit_distance=2))`, pass `known_entity_scope="characters_compact"`, run `find_duplicate_candidates()`, and merge atomically via `timeline.entities.merge()`. |
-| **Exonym leaks, dropped placeholders, or silent `Vi` $\leftrightarrow$ `ti` flips** | Generator LLM ignored glossary constraints or changed register without a causal episode. | Run `AuditService.audit_draft()` inside `with timeline.step(...) as tx:` and feed `report.format_repair_instructions()` back before committing; gate CI with `canonarc audit --fail-on error`. |
+| **Exonym leaks, dropped placeholders, or silent `Vi` $\leftrightarrow$ `ti` flips** | Generator LLM ignored glossary constraints or changed register without a causal episode. | Run `VerificationService.verify_draft()` inside `with timeline.step(...) as tx:` and feed `report.format_repair_instructions()` back before committing; gate CI with `canonarc verify --fail-on error`. |
 | **Closed-door plot secret appears in another POV's Voice Bank** | Verbatim secret dialogue was harvested into Tier 5 `VoiceExemplar` (which is stylistic, not witness-gated). | Skip `harvest_voice=True` on secret revelation scenes (or filter secret nouns) and ensure public/disguised scenes have explicit outward `register` edges. |
 
 ### 9.3 Component Mapping (`src/canonarc/`)
@@ -1779,18 +1954,18 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 | **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & offline episode consolidation (`LLMEpisodeConsolidator` lives in `canonarc.workflows`) |
 | **Observability** | [`src/canonarc/observability.py`](../src/canonarc/observability.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy`, `CoLocationObservabilityPolicy` | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
 | **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
-| **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and audits |
+| **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and verification |
 | **Inflections** | [`src/canonarc/inflections.py`](../src/canonarc/inflections.py) + [`src/canonarc/workflows/inflection.py`](../src/canonarc/workflows/inflection.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `generate_inflections_batch` (pure Layer 2) and `LLMInflectionGenerator` (Layer 3) | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
 | **LLM Extractors** | [`src/canonarc/extractors/`](../src/canonarc/extractors) | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor`, `TokenUsage`, `load_dotenv` | Zero-dep OpenAI/Gemini/DeepSeek/LM Studio clients, unified JSON completion protocol, `<think>` stripping, retry loop, SHA-256 cache, cost estimation |
 | **Lifecycle Hooks** | [`src/canonarc/hooks.py`](../src/canonarc/hooks.py) | `EngineHooks`, `BaseEngineHooks` | Observability callbacks for commit, rollback, branch, Gate 1/2 rejections, entity merges, and episode consolidation |
-| **Prompt Adapters** | [`src/canonarc/presets/`](../src/canonarc/presets) | `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SocialDeductionAdapter`, `SituatedPromptAdapter`, `PhaseDigestConsolidator`, `build_phase_digest_episode`, `interactive_fiction_config`, `translation_config`, `simulation_config`, `conversational_config`, `narrative_tom_config`, `social_deduction_config` | Prompt rendering (including stable cacheable prefixes, board invariants, tentative turn plans, and zero-LLM phase digests), situated intent block wrapping, extraction instructions/schema pruning, and pure domain `WorldPolicy` factories |
+| **Prompt Adapters** | [`src/canonarc/presets/`](../src/canonarc/presets) | `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SituatedPromptAdapter`, `interactive_fiction_config`, `translation_config`, `simulation_config`, `conversational_config`, `narrative_tom_config` | Prompt rendering, situated intent block wrapping, extraction instructions/schema pruning, and pure domain `WorldPolicy` factories with tailored `VerificationPolicy` defaults |
 | **Engine** | [`src/canonarc/engine/`](../src/canonarc/engine) | `World`, `WorldPlugins`, `Timeline`, `StepTransaction`, `WritePipeline`, `EntityService`, `EpistemicService`, `EpisodeService`, `VoiceService`, `CheckpointService`, `TimelineSnapshot`, `SnapshotOverlay` | Immutable composition root, concurrency-safe timeline handles/services, `ephemeral_branch()` lookahead & zero-SQL `timeline.overlay()` rollouts, Tier 1–6 retrieval, two-phase write pipeline, snapshots, `plan_resume` |
 | **Epistemics & POV** | [`src/canonarc/epistemics/`](../src/canonarc/epistemics) | `POVSpec`, `ResolvedPOV`, `EpistemicProjector`, `PrefixSupport`, `PrefixSupportTrace`, `resolve_pov`, `epistemic_diff`, `query_awareness`, `trace_prefixes`, `collect_omniscient_beliefs` | POV mention/graph/episode projection, belief resolution and `truth_status`, common knowledge, Order-2 witness/informer awareness, per-prefix support tracing, epistemic diffs |
 | **Workflows (Layer 3)** | [`src/canonarc/workflows/`](../src/canonarc/workflows) | `StepRunner`, `StepTrace`, `ExtractionConfig`, `VocabularyConfig`, `SituatedDigest`, `SituatedIntent`, `LLMIntentSynthesizer`, `build_extraction_messages_for_timeline`, `normalize_delta_for_timeline`, `LLMEpisodeConsolidator`, `LLMVoiceQualityScorer`, `LLMInflectionGenerator` | End-to-end LLM orchestration, situated intent synthesis, causal vocabulary registry, prompting/schema pruning, provenance traces, and usage/cost accounting |
-| **Analysis & Game Theory** | [`src/canonarc/analysis/`](../src/canonarc/analysis) | `ConversationalAnalysisService`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`, `find_unobserved_episodes`, `link_recap_or_overhearing`, `JointAssignmentSpace`, `DualEpistemicSpace`, `RoundEvidenceAccumulator`, `SubsetCountConstraint`, `infer_actor_goals`, `revise_edge_credence`, `CanonicalSpeechActParser`, `SpeechAct`, `ContradictionDetector`, `detect_contradictions`, `GameMechanicsSpec`, `QuantalBestResponseEngine` | Physical presence/absence cohorts, recap/overhearing linking, abductive goal & dual-space joint-assignment inference, canonical speech-act parsing, say-vs-do contradiction detection, and domain-general level-$k$ quantal best response |
+| **Theory of Mind** | [`src/canonarc/tom/`](../src/canonarc/tom) | `ToMService`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`, `find_unobserved_episodes`, `link_recap_or_overhearing`, `ConstraintSpace`, `JointAssignmentSpace`, `SubsetCountConstraint`, `infer_actor_goals`, `revise_edge_credence`, `CommitmentRecord`, `ContradictionDetector`, `detect_contradictions` | Physical presence/absence cohorts, recap/overhearing linking, constrained-assignment inference, POV-grounded abductive goal inversion, and commitment/facade contradiction detection |
 | **Series Bible I/O** | [`src/canonarc/bible/`](../src/canonarc/bible) | `BibleService`, `BibleBuilder`, `bootstrap_bible`, `BibleSection`, `BibleDraft`, `BibleConflict`, `BibleBootstrapReport`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed`, `BibleExportResult`, `BibleSyncReport` | Sequential LLM Series Bible bootstrapping (disk cache, conflict logging, duplicate scan), CSV/JSON/Markdown export with optional provenance, and change-aware diff/upsert/merge/replace sync |
-| **QA Audits** | [`src/canonarc/audit/`](../src/canonarc/audit) | `AuditService`, `AuditRule`, `AuditReport`, `default_audit_rules`, `PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`, `SelfContradictionRule`, `CounterfactualInformationLeakRule`, `StateAndLedgerFactRule`, `run_audit_draft`, `run_audit_step`, `run_audit_timeline`, `find_duplicate_candidates` | Pre-commit draft and timeline continuity/localization/epistemic/fact QA rules (5 default + 9 opt-in: exonym leaks, register flips, placeholders, omissions, near-duplicates, epistemic plausibility, private-episode leaks, self-contradictions, counterfactual leaks, and board/ledger facts) |
-| **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / epistemic-diff / diff / history / export / import / audit / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing, QA auditing, duplicate merging, and Series Bible I/O for `.sqlite` saves |
+| **Verification** | [`src/canonarc/verify/`](../src/canonarc/verify) | `VerificationService`, `VerificationRule`, `VerificationScorecard`, `default_verification_rules`, `DeterministicPOVLeakRule`, `ObserverInferenceProbeRule`, `VoiceTargetAlignmentRule`, `LedgerFactConsistencyRule`, `CommitmentContinuityRule`, `run_verify_draft`, `run_verify_step`, `run_verify_timeline`, `find_duplicate_candidates` | Pre-commit draft and timeline verification across terminology, structure, register/voice, epistemic safety, and ledger consistency (9 default + 5 opt-in rules) |
+| **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / epistemic-diff / trace-gaps / diff / history / export / import / verify / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing and trajectory tracing, verification, duplicate merging, and Series Bible I/O for `.sqlite` saves |
 
 ### 9.4 "Break It & Fix It" Diagnostic Labs & Interactive Notebooks
 
@@ -1825,7 +2000,7 @@ The Step 30 `StepDelta` omitted `is_flashback=True`. Roll back to Step 29 (`time
 <details>
 <summary>Solution & Explanation</summary>
 
-1. Run `canonarc audit novel.sqlite --from-step 0 --to-step 60` (`UnexplainedRegisterFlipRule` flags the flip; `NearDuplicateEntityRule` flags `char_merlyn`).
+1. Run `canonarc verify novel.sqlite --from-step 0 --to-step 60` (`UnexplainedRegisterFlipRule` flags the flip; `NearDuplicateEntityRule` flags `char_merlyn`).
 2. Preview and merge the duplicate atomically: `canonarc merge novel.sqlite char_merlyn char_merlin --dry-run` then without `--dry-run`.
 3. Enable `WorldPolicy(fuzzy_guard=FuzzyEntityGuardConfig(max_edit_distance=2, mode="canonicalize"))` and pass `known_entity_scope="characters_compact"` on future extraction calls.
 

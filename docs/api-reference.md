@@ -6,9 +6,9 @@ architecture:
 | Layer | Package | Responsibility |
 | :--- | :--- | :--- |
 | **Layer 0** | `canonarc.policy`, `canonarc.models` | Pure, serializable policy values and Input / Record / Projected Pydantic schemas. No I/O. |
-| **Layer 1** | `canonarc.store` | `StorageBackend` protocol with typed repositories and the SQLite implementation. Never imports `World`/`Timeline`. |
+| **Layer 1** | `canonarc.store` | `StorageBackend` protocol with typed repositories, the SQLite implementation, and the backend-agnostic `SpeculativeStoreOverlay`. Never imports `World`/`Timeline`. |
 | **Layer 2** | `canonarc.engine`, `canonarc.epistemics` | Immutable `World` composition root, `Timeline` handles and services, retrieval, the two-phase `WritePipeline`, snapshot API, and the POV/epistemic subsystem. |
-| **Layer 3** | `canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.audit`, `canonarc.analysis` | Prompt adapters, LLM orchestration (`StepRunner`), Series Bible I/O, deterministic QA, and conversational analysis toolkits. |
+| **Layer 3** | `canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.verify`, `canonarc.tom` | Prompt adapters, LLM orchestration (`StepRunner`), Series Bible I/O, dimension-weighted verification, and Theory-of-Mind toolkits. |
 
 ### Contents
 
@@ -21,8 +21,8 @@ architecture:
 - [Layer 3 — Workflows (`canonarc.workflows`)](#layer-3--workflows-canonarcworkflows)
 - [Layer 3 — Prompt Adapters (`canonarc.presets`)](#layer-3--prompt-adapters-canonarcpresets)
 - [Layer 3 — Series Bible (`canonarc.bible`)](#layer-3--series-bible-canonarcbible)
-- [Layer 3 — Audit (`canonarc.audit`)](#layer-3--audit-canonarcaudit)
-- [Layer 3 — Conversational Analysis & Abductive Inference (`canonarc.analysis`)](#layer-3--conversational-analysis--abductive-inference-canonarcanalysis)
+- [Layer 3 — Verification (`canonarc.verify`)](#layer-3--verification-canonarcverify)
+- [Layer 3 — Theory of Mind (`canonarc.tom`)](#layer-3--theory-of-mind-canonarctom)
 - [Extension Protocols, Plugins & Adapters](#extension-protocols-plugins--adapters)
 - [CLI Reference (`canonarc`)](#cli-reference-canonarc)
 
@@ -48,8 +48,9 @@ with World("story_save.sqlite") as world:
 from canonarc import (
     # Layer 2 composition, timeline handles & overlays
     World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot, SnapshotOverlay,
-    StepTransaction, POVSpec, PrefixSupport, PrefixSupportTrace,
+    SpeculativeTimeline, StepTransaction, POVSpec, PrefixSupport, PrefixSupportTrace,
     RetrievalQuery, StepCoordinates, TextProcessor,
+    VerificationPolicy, VerificationScorecard, VerificationIssue,
     # Layer 1 storage
     SQLiteStore, StorageBackend,
     # Model surface (Layer 0)
@@ -63,7 +64,7 @@ from canonarc import (
 
 The package root intentionally exposes only Layer 0–2 entrypoints. Layer 3
 toolkits live in their subpackages (`canonarc.workflows`, `canonarc.presets`,
-`canonarc.bible`, `canonarc.audit`, `canonarc.analysis`) so importing the core
+`canonarc.bible`, `canonarc.verify`, `canonarc.tom`) so importing the core
 never pulls in prompt/LLM code.
 
 ---
@@ -80,6 +81,7 @@ class WorldPolicy:
     epistemic_default: Literal["closed", "open"] = "open"
     voice: VoicePolicy = VoicePolicy()
     episodic: EpisodicPolicy = EpisodicPolicy()
+    verification: VerificationPolicy = VerificationPolicy()
     fuzzy_guard: FuzzyEntityGuardConfig = FuzzyEntityGuardConfig()
     text: TextPolicy = TextPolicy()
     on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn"
@@ -208,6 +210,26 @@ class ConsolidationConfig:
     anchor_step: Literal["last_target", "current"] = "last_target"
     force: bool = False
 ```
+
+### `VerificationPolicy`
+
+```python
+@dataclass(frozen=True)
+class VerificationPolicy:
+    dimension_weights: Mapping[VerificationDimension, float] = {d: 1.0 for d in ...}
+    fail_on: VerificationSeverity = "error"
+    check_masked_morphology: bool = True
+    default_observer_povs: Literal[
+        "co_present", "public", "reader", "co_present_and_public"
+    ] = "co_present"
+    fact_predicates: tuple[str, ...] = ()
+```
+
+- `dimension_weights` weights the six verification dimensions; `weight(dimension)` reads a weight with a `1.0` fallback.
+- `fail_on` is the minimum issue severity that makes `VerificationScorecard.passed` false.
+- `check_masked_morphology` enables the disguised-entity morphological-agreement gate for gendered/honorific target languages.
+- `default_observer_povs` selects the Dual-POV leak gate's observers when a caller does not pass `observer_povs`.
+- `fact_predicates` declares domain `EpisodeRecord` predicates checked by `LedgerFactConsistencyRule`.
 
 ### `TextPolicy`
 
@@ -479,6 +501,101 @@ class TargetAwarenessReport(BaseModel):
 
 `extract_episode_override_summary(believed_payload, metadata=None) -> str | None`
 returns `believed_payload["summary"]` or `metadata["relayed_summary"]`.
+
+```python
+EpistemicTransitionKind = Literal[
+    "gap_opened", "gap_closed", "deception_started", "deception_pierced", "stale_diverged"
+]
+
+class EpistemicTurningPoint(BaseModel):
+    step: int
+    kind: EpistemicTransitionKind
+    target_type: TargetType
+    target_key: str
+    status_a: str
+    status_b: str
+    summary_a: str | None = None
+    summary_b: str | None = None
+    caused_by_episode_id: str | None = None
+
+class EpistemicTrajectoryReport(BaseModel):
+    timeline_id: str
+    observer_a_label: str
+    observer_b_label: str
+    start_step: int
+    end_step: int
+    turning_points: tuple[EpistemicTurningPoint, ...] = ()
+    final_diff: EpistemicDiffReport
+```
+
+### Commitment, contradiction & verification models
+
+```python
+CommitmentPolarity = Literal["affirm", "deny", "include", "exclude", "promise"]
+
+class CommitmentRecord(BaseModel):
+    commitment_id: str
+    actor_id: str
+    predicate: str
+    polarity: CommitmentPolarity
+    target_ids: tuple[str, ...] = ()
+    scope: str | None = None
+    step: int
+    episode_id: str | None = None
+    metadata: dict[str, Any] = {}
+
+class ObservedBehavior(BaseModel):
+    actor_id: str
+    predicate: str
+    polarity: CommitmentPolarity
+    target_ids: tuple[str, ...] = ()
+    step: int
+    episode_id: str | None = None
+
+class ContradictionRecord(BaseModel):
+    actor_id: str
+    kind: Literal["commitment_breach", "facade_reversal"]
+    prior_step: int
+    step: int
+    target_ids: tuple[str, ...]
+    commitment: CommitmentRecord | None = None
+    behavior: ObservedBehavior | None = None
+    intervening_episode_ids: tuple[str, ...] = ()
+    summary: str = ""
+
+VerificationDimension = Literal[
+    "terminology_fidelity", "script_and_structure", "register_compliance",
+    "voice_similarity", "epistemic_safety", "ledger_consistency",
+]
+VerificationSeverity = Literal["info", "warning", "error"]
+
+class VerificationIssue(BaseModel):
+    rule_id: str
+    code: str | None = None
+    dimension: VerificationDimension
+    severity: VerificationSeverity
+    message: str
+    step: int | None = None
+    entity_ids: tuple[str, ...] = ()
+    episode_id: str | None = None
+    target_key: str | None = None
+    span: str | None = None
+    repair_hint: str = ""
+    evidence: dict[str, Any] = {}
+    timeline_id: str = "main"
+
+class VerificationScorecard(BaseModel):
+    passed: bool
+    overall_score: float
+    scores: dict[VerificationDimension, float]
+    issues: tuple[VerificationIssue, ...] = ()
+    repair_brief: str = ""
+    timeline_id: str = "main"
+    steps_audited: tuple[int, ...] = ()
+    rules_executed: tuple[str, ...] = ()
+    # error_count / warning_count / info_count, by_severity/by_code/by_dimension,
+    # duplicate_candidates(), format_repair_instructions(), render()/export()
+```
 
 ### Context models
 
@@ -1040,6 +1157,8 @@ class Timeline:
     def export_snapshot(self, target_path: str | Path, *, at_step: int) -> Path: ...
     def overlay(self, at_step: int | None = None, *, include_edges: bool = True,
                 include_episodes: bool = True) -> SnapshotOverlay: ...
+    def speculate(self, *, at_step: int | None = None,
+                  label: str | None = None) -> SpeculativeTimeline: ...
 ```
 
 `commit_step()` merges `episodes` into `delta.episodes` before entering the
@@ -1114,7 +1233,7 @@ ctx = timeline.retrieve_context(85, query, coordinates=StepCoordinates(chapter_i
 ### `StepTransaction`
 
 `StepTransaction` owns retrieval, mutation staging, and one atomic commit/rollback.
-It deliberately contains no LLM extraction, voice harvesting, auditing, or trace
+It deliberately contains no LLM extraction, voice harvesting, verification, or trace
 bookkeeping — those live in `canonarc.workflows.StepRunner`.
 
 ```python
@@ -1184,6 +1303,42 @@ zero-SQL hypothetical rollouts and action evaluation. `apply_delta()` mutates
 the overlay in place (entities, aliases, directed edges, tombstones, episodes);
 `fork()` clones it for branching lookahead; `to_snapshot()` freezes it back into
 an immutable `TimelineSnapshot`.
+
+### `SpeculativeTimeline` (`timeline.speculate()`)
+
+`timeline.speculate(at_step=None, label=None)` returns a `SpeculativeTimeline`
+subclass of `Timeline` backed by `SpeculativeStoreOverlay` (Layer 1). It supports
+the entire Tier 1–6 engine — `retrieve_context()` with POV projection,
+`epistemics.diff()` / `trace_gaps()`, voice harvesting, episodes, and checkpoints —
+entirely in memory:
+
+```python
+class SpeculativeTimeline(Timeline):
+    def promote(self, *, force: bool = False) -> None:
+        """Atomically flushes buffered speculative operations onto the parent timeline."""
+    def persist(self, timeline_id: str, *, metadata: Mapping[str, Any] | None = None) -> Timeline:
+        """Materializes this speculative overlay into a permanent child timeline."""
+    def discard(self) -> None:
+        """Drops in-memory overlay buffers without touching parent storage."""
+```
+
+- Reads below the fork step come from the parent `StorageBackend`; writes at or after
+  the fork remain buffered in overlay repositories (timeline, graph, epistemic,
+  episode, voice, checkpoint, metadata).
+- `transaction()` snapshots the in-memory buffers and restores them on exception;
+  base storage receives **zero writes and zero locks**.
+- Speculation nests (`spec_branch.speculate()`), enabling multi-ply counterfactual
+  rollouts completely in RAM. A `with spec:` block discards buffered state on exit
+  unless the overlay was already promoted or persisted.
+- `promote()`, `persist()`, and `discard()` remain available outside a context
+  manager. `promote(*, force=False)` rolls the parent back to the fork step when
+  needed; unrelated child branches forked after that step raise
+  `TimelineBranchConflictError` unless `force=True` is explicit. `persist()` and
+  `discard()` remain explicit alternatives, and `StepRunner.run_best_of_n()`
+  evaluates candidates in isolated speculative branches and promotes only the
+  highest-scoring clean winner.
+- `TimelineSnapshot` and `SnapshotOverlay` remain the lightweight read-only
+  alternatives; use `speculate()` when you need full POV/epistemic/voice semantics.
 
 ### `EngineContext` & `TextProcessor` (internal)
 
@@ -1273,10 +1428,20 @@ def resolve_pov(self, observer_chain: Sequence[str], *, at_step: int | None = No
                 epistemic_default: Literal["closed", "open"] | None = None,
                 include_ground_truth: bool = False) -> list[ResolvedBelief]: ...
 
-def diff(self, observer_a: str, observer_b: str, *, at_step: int | None = None,
+ObserverArg = str | Sequence[str] | POVSpec
+
+def diff(self, observer_a: ObserverArg, observer_b: ObserverArg, *,
+         at_step: int | None = None,
          perspective: Literal["subjective", "omniscient"] = "subjective",
          target_types: Sequence[TargetType] | None = None,
          epistemic_default: Literal["closed", "open"] | None = None) -> EpistemicDiffReport: ...
+
+def trace_gaps(self, observer_a: ObserverArg, observer_b: ObserverArg, *,
+               from_step: int = 0, to_step: int | None = None,
+               perspective: Literal["subjective", "omniscient"] = "subjective",
+               target_types: Sequence[TargetType] | None = None,
+               epistemic_default: Literal["closed", "open"] | None = None
+               ) -> EpistemicTrajectoryReport: ...
 
 def query_awareness(self, target_type: TargetType, target_key: str, *,
                     at_step: int | None = None,
@@ -1309,9 +1474,15 @@ between listeners, informers, and co-present witnesses; `record_presumed_observa
 records that `observer_id` believes each `presumed_observer` observed the target.
 `trace_prefixes()` resolves every prefix of `observer_chain` plus lower-order
 shortcuts (`PrefixSupportTrace`, `PrefixSupport`).
-`diff()` with `perspective="subjective"` compares `[A]` against `[A, B]` without
-exposing ground truth; `perspective="omniscient"` compares `[A]` against `[B]`
-and attaches `ground_truth_value`.
+`diff()` accepts each observer as an entity ID, an observer chain, a `POVSpec`
+(`single`, `nested`, `public`, `reader`), or the literal `"omniscient"`.
+`perspective="subjective"` compares `[A]` against `[A, B]` without exposing
+ground truth; `perspective="omniscient"` compares `[A]` against `[B]` and
+attaches `ground_truth_value`.
+`trace_gaps()` samples the distinct mutation steps in `[from_step, to_step]`,
+diffs the two observers after each active step, and emits
+`EpistemicTurningPoint` records (`gap_opened`, `gap_closed`,
+`deception_started`, `deception_pierced`, `stale_diverged`) plus the `final_diff`.
 
 ### `EpisodeService` (`timeline.episodes`)
 
@@ -1445,6 +1616,7 @@ class POVSpec:
     mode: Literal["any", "all"] = "any"
     epistemic_default: Literal["closed", "open"] | None = None
     include_epistemic_gaps: bool = False
+    scope_mode: Literal["chains", "public", "reader"] = "chains"
 
     @classmethod
     def single(cls, entity_id, *, epistemic_default=None,
@@ -1455,6 +1627,13 @@ class POVSpec:
     @classmethod
     def nested(cls, *chain, epistemic_default=None,
                include_epistemic_gaps=False) -> POVSpec: ...
+    @classmethod
+    def public(cls, *, epistemic_default: Literal["closed", "open"] = "closed",
+               include_epistemic_gaps: bool = False) -> POVSpec: ...
+    @classmethod
+    def reader(cls, *, reader_id: str = "__reader__",
+               epistemic_default: Literal["closed", "open"] = "open",
+               include_epistemic_gaps: bool = False) -> POVSpec: ...
 
 @dataclass(frozen=True)
 class ResolvedPOV:
@@ -1464,8 +1643,9 @@ class ResolvedPOV:
     pov_mode: Literal["any", "all"]
     pov_root_ids: frozenset[str]
     epistemic_default: Literal["closed", "open"]
+    scope_mode: Literal["omniscient", "chains", "public", "reader"] = "omniscient"
     @property
-    def is_pov(self) -> bool: ...
+    def is_pov(self) -> bool: ...      # scope_mode != "omniscient"
     @classmethod
     def from_spec(cls, pov, *, default_visibility) -> ResolvedPOV: ...
 ```
@@ -1473,6 +1653,21 @@ class ResolvedPOV:
 `POVSpec.nested("bob", "alice")` resolves as a single higher-order chain and
 always uses `mode="all"`. Multiple first-order observers use
 `POVSpec.multi([...], mode="any" | "all")`.
+
+`POVSpec.public()` is a strictly restricted spectator view: it matches only
+`scope == "public"` belief rows, always redacts `private_state`, and keeps
+`disguise` aliases masked unless a public belief pierces them. Because its
+`scope_mode` is `"public"`, `ResolvedPOV.is_pov` is `True` even though
+`observer_chains == ()`, so it never falls through to the omniscient view.
+`POVSpec.reader(reader_id="__reader__")` maps audience/reader knowledge for
+localization and creative writing: public rows plus rows whose chain is exactly
+`(reader_id,)`; it defaults to `epistemic_default="open"` so narrated scene
+events pass through while private state and unpierced disguises stay hidden.
+
+`epistemic_diff`, `resolve_observer_view`, and `epistemics.diff()` accept
+`ObserverArg = str | Sequence[str] | POVSpec`; use `"omniscient"` for the
+ground-truth side. `trace_gaps()` combines consecutive diffs into an
+`EpistemicTrajectoryReport`.
 
 ### `EpistemicProjector`
 
@@ -1537,12 +1732,20 @@ and `.trace_prefixes(...)`.
 ### `StepRunner`
 
 ```python
+DraftSanitizer = Callable[[StepContext, str, VerificationScorecard], str]
+
+class VerificationBlockedError(RuntimeError):
+    scorecard: VerificationScorecard
+    trace: StepTrace | None
+
 class StepRunner:
     def __init__(self, timeline: Timeline, *, adapter: PromptAdapter | None = None,
                  extractor: DeltaExtractor | None = None,
-                 auditor: AuditService | None = None,
+                 verifier: VerificationService | None = None,
                  extraction: ExtractionConfig | None = None,
-                 intent_synthesizer: IntentSynthesizer | None = None) -> None: ...
+                 intent_synthesizer: IntentSynthesizer | None = None,
+                 on_verify_failure: Literal["raise", "sanitize"] = "raise",
+                 sanitizer: DraftSanitizer | None = None) -> None: ...
 
     def extract_delta(self, ctx: StepContext, scene_text: str, *,
                       prev_text: str = "", next_text: str = "",
@@ -1565,7 +1768,7 @@ class StepRunner:
                  query: RetrievalQuery | None = None,
                  coordinates: StepCoordinates | None = None,
                  draft_text: str | None = None,
-                 harvest_voice: bool = False, audit_draft: bool = False,
+                 harvest_voice: bool = False, verify_draft: bool = False,
                  rerun_clean: bool = True, content_hash: str | None = None,
                  checkpoint_metadata: dict[str, Any] | None = None,
                  prev_text: str = "", next_text: str = "",
@@ -1574,15 +1777,52 @@ class StepRunner:
                  prepared_turn: PreparedTurn | None = None,
                  digest: SituatedDigest | None = None,
                  intent: SituatedIntent | None = None) -> StepRunResult: ...
+
+    def run_best_of_n(self, step: int, candidate_texts: Sequence[str], *,
+                      query: RetrievalQuery | None = None,
+                      coordinates: StepCoordinates | None = None,
+                      extract_on_candidates: bool = False,
+                      harvest_voice: bool = False,
+                      promote_winner: bool = True,
+                      prepared_turn: PreparedTurn | None = None) -> BestOfNRunResult: ...
 ```
 
 `prepare_turn()` retrieves a context, builds a deterministic `SituatedDigest`,
 optionally runs `intent_synthesizer` under the `"intent_synthesis"` usage stage,
 projects the intent onto a copy of the context, and renders the prompt—without
-writing to the timeline. `run_step()` executes retrieve → optional draft audit →
+writing to the timeline. `run_step()` executes retrieve → optional verification →
 extract → optional voice harvest → one atomic commit, merges `prepared_turn.usage`
 when provided, and returns the commit plus a `StepTrace` (explicit `digest=` /
 `intent=` overrides win over `prepared_turn` for counterfactual tweaks).
+
+**Zero-error verification gate:** with `verify_draft=True`, a failing
+`VerificationScorecard` aborts the `StepTransaction` before any state, episode, or
+voice writes are committed and raises `VerificationBlockedError` (carrying
+`.scorecard` and `.trace`). With `on_verify_failure="sanitize"` and a `sanitizer`,
+the draft is replaced by `sanitizer(ctx, draft_text, scorecard)` and re-verified;
+the commit proceeds only if the sanitized draft passes.
+
+```python
+class CandidateEvaluation:
+    index: int
+    draft_text: str
+    scorecard: VerificationScorecard
+    speculative_trace: StepTrace | None
+
+class BestOfNRunResult:
+    winner_index: int | None
+    winner_text: str | None
+    commit: CommitResult | None
+    trace: StepTrace | None
+    candidates: tuple[CandidateEvaluation, ...]
+```
+
+`run_best_of_n()` evaluates each candidate in its own isolated
+`timeline.speculate()` branch (no base-storage writes), filters
+to `scorecard.passed == True`, and promotes the highest `overall_score` winner.
+When `extract_on_candidates=True` each candidate is extracted and staged inside its
+branch; otherwise extraction and voice harvesting happen only for the winner.
+Losing branches are discarded, leaving zero orphan rows in SQLite.
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -1623,14 +1863,11 @@ class VoiceHarvestTrace(BaseModel):
     staged_count: int = 0
     staged_exemplar_ids: list[str] = []
 
-class DraftAuditTrace(BaseModel):
+class DraftVerificationTrace(BaseModel):
     attempt: int
     label: str | None = None
-    passed: bool
-    error_count: int = 0
-    warning_count: int = 0
-    info_count: int = 0
-    report: Any
+    scorecard: VerificationScorecard
+    # passed / error_count / warning_count / info_count properties delegate to scorecard
 
 class StepTrace(BaseModel):
     schema_version: str = "1.0"
@@ -1643,7 +1880,7 @@ class StepTrace(BaseModel):
     checkpoint_metadata: dict[str, Any] = {}
     duration_ms: float | None = None
     context: StepContextSummary
-    audit_reports: list[DraftAuditTrace] = []
+    verification_traces: list[DraftVerificationTrace] = []
     extraction_skipped_by_policy: bool = False
     raw_delta: StepDelta | None = None
     staged_delta: StepDelta | None = None
@@ -1838,7 +2075,6 @@ Every adapter implements:
 | `SimulationAdapter` | Multi-agent simulations | `include_background_edges`, `order_episodes_by`, `show_awareness`, `show_ignorant` |
 | `ConversationalAdapter` | Multi-party / Theory-of-Mind transcripts | `default_location_id`, `away_location_id`, `order_episodes_by="step"`, `deduplicate_voice_against_episodes=True`, epistemic-safe defaults |
 | `NarrativeToMAdapter` | Prose Theory-of-Mind | slim extraction schema (see `DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS`) |
-| `SocialDeductionAdapter` | Hidden-role, courtroom & negotiation games | `focal_entity_id`, `action_predicates`, `private_predicates`, `max_discussion_episodes`, `include_tentative_turn_plan`, `include_board_invariants`, `tentative_turn_plan`, `board_invariants`, `digest_predicates`, `include_phase_digests`, `max_digest_episodes`, `exclude_consolidated_discussion`, stable cacheable prompt prefix |
 | `SituatedPromptAdapter` | Composable wrapper for any `PromptAdapter` | `include_digest_when_no_intent`, `section_header`, `render_turn(ctx, *, digest=None, intent=None)` (+ `format_situated_block`, `DEFAULT_SITUATED_SECTION_HEADER`) |
 
 Pure policy factories (`canonarc.presets`):
@@ -1849,15 +2085,13 @@ translation_config(**overrides) -> WorldPolicy
 simulation_config(**overrides) -> WorldPolicy
 conversational_config(**overrides) -> WorldPolicy
 narrative_tom_config(**overrides) -> WorldPolicy
-social_deduction_config(**overrides) -> WorldPolicy
 ```
 
-Zero-LLM phase consolidation helpers (`canonarc.presets`):
-`PhaseDigestConsolidator` (implements `EpisodeConsolidator` using
-`CanonicalSpeechActParser` to condense a completed phase's discussion without
-dropping public mechanical actions or private knowledge),
-`build_phase_digest_episode(episodes, *, phase_id, episode_id=None, predicate="phase_digest", consolidator=None, entity_names=...) -> EpisodeInput | None`,
-and `DEFAULT_DIGEST_PREDICATES`.
+Domain factories differ from `WorldPolicy.full()` through tailored
+`VerificationPolicy` defaults: `translation_config()` uses a `reader` observer and
+weights terminology/script/register/voice; `interactive_fiction_config()` and
+`conversational_config()` use `co_present` observers; `simulation_config()` uses
+`co_present_and_public` observers.
 
 Custom adapters implement the `PromptAdapter` protocol
 (`ContextRenderer.render` + `extraction_instructions` + `extraction_schema`) and
@@ -1902,16 +2136,33 @@ class BibleService:
                         target_lang=None, auto_inflect=True, batch_size=25,
                         dry_run=False, column_map=None, ignore_columns=None,
                         force=False) -> BibleSyncReport: ...
+
+    @staticmethod
+    def propose_drift_rules(scorecards: Sequence[VerificationScorecard], *,
+                            min_occurrences: int = 2) -> BibleDriftProposal: ...
+    @staticmethod
+    def write_drift_proposal(proposal: BibleDriftProposal, path) -> Path: ...
 ```
 
 The module-level functions `bootstrap_bible(timeline, sections, ...)`,
 `export_bible(timeline, path, ...)`, `render_bible(timeline, *, format, ...)`,
-`sync_bible(timeline, path, ...)`, and `sync_bible_if_changed(timeline, path, ...)`
-accept a `Timeline` as their first argument.
+`sync_bible(timeline, path, ...)`, `sync_bible_if_changed(timeline, path, ...)`, and
+`propose_drift_rules(scorecards, *, min_occurrences=2)` are available from
+`canonarc.bible`.
+
+`propose_drift_rules()` aggregates repeated `terminology_fidelity` issues into
+glossary/exonym lock suggestions and repeated `register_compliance` issues with
+edge evidence into dyadic register edge patches. A suggestion is emitted only when
+the same target/edge appears in at least `min_occurrences` distinct scorecards; the
+returned `BibleDriftProposal` (`glossary`/`exonym_locks`,
+`register_edges`/`edge_patches`, `summary()`, `has_changes`) can be written as a
+JSON Bible patch via `write_drift_proposal()` and applied with
+`BibleService.sync_if_changed(..., mode="merge")`.
 
 Supporting types & helpers: `BibleSection`, `BibleBuilder`, `BibleDraft`,
 `BibleConflict`, `BibleBootstrapReport`, `BibleExportResult`, `BibleSyncReport`,
-`BibleExportFormat`, `BibleImportFormat`, `BibleSyncMode`,
+`BibleExportFormat`, `BibleImportFormat`, `BibleSyncMode`, `BibleDriftProposal`,
+`BibleGlossarySuggestion`, `BibleRegisterEdgeSuggestion`,
 `infer_export_format`, `infer_import_format`, `BIBLE_SCHEMA_VERSION`,
 `DEFAULT_ALLOWED_KINDS`.
 
@@ -1924,67 +2175,106 @@ defaults to `True` for JSON and `False` for CSV/Markdown.
 
 ---
 
-## Layer 3 — Audit (`canonarc.audit`)
+## Layer 3 — Verification (`canonarc.verify`)
 
 ```python
-class AuditService:
+class VerificationService:
     def __init__(self, timeline: Timeline, *,
-                 rules: Sequence[AuditRule] | None = None) -> None: ...
+                 rules: Sequence[VerificationRule] | None = None,
+                 inference_client: JsonCompletionClient | None = None,
+                 observer_inference_client: JsonCompletionClient | None = None) -> None: ...
 
-    def audit_step(self, step: int, source_text: str = "", target_text: str = "", *,
+    def verify_step(self, step: int, source_text: str = "", target_text: str = "", *,
                    rules=None, include_rules=None, exclude_rules=None,
-                   min_severity="info", lang=None) -> AuditReport: ...
+                   min_severity="info", lang=None, author_pov=None,
+                   observer_povs=None, staged_facts=(), staged_commitments=(),
+                   committed_commitments=(), committed_behaviors=()) -> VerificationScorecard: ...
 
-    def audit_draft(self, ctx: StepContext, target_text: str, *,
+    def verify_draft(self, ctx: StepContext, target_text: str, *,
                     source_text: str | None = None, rules=None,
                     include_rules=None, exclude_rules=None,
                     min_severity="info", lang=None,
                     include_all_timeline_entities=False,
-                    label=None, speech_acts: Sequence[object] = ()) -> AuditReport: ...
+                    author_pov=None, observer_povs=None,
+                    staged_facts=(), staged_commitments=(),
+                    committed_commitments=(), committed_behaviors=()) -> VerificationScorecard: ...
 
-    def audit_timeline(self, *, from_step=0, to_step=None, texts=None,
+    def verify_timeline(self, *, from_step=0, to_step=None, texts=None,
                        text_provider=None, rules=None, include_rules=None,
                        exclude_rules=None, min_severity="info",
-                       lang=None) -> AuditReport: ...
+                       lang=None, load_episodes=None) -> VerificationScorecard: ...
 
     def find_duplicate_candidates(self, *, at_step=None, fuzzy_threshold=88.0,
                                   same_kind_only=True) -> list[DuplicateCandidate]: ...
 ```
 
-`audit_draft()` is pure: it reads the pre-commit state (`step - 1` / the supplied
+`verify_draft()` is pure: it reads the pre-commit state (`step - 1` / the supplied
 `StepContext`) and never mutates a transaction, so it can be retried inside a
-`StepRunner` repair loop. `StepRunner.run_step(audit_draft=True, draft_text=...)`
-records each attempt on `StepTrace.audit_reports`.
+`StepRunner` repair loop. `StepRunner.run_step(verify_draft=True, draft_text=...)`
+records each attempt on `StepTrace.verification_traces` (full scorecards); a
+failing draft raises `VerificationBlockedError` before any write unless
+`on_verify_failure="sanitize"` and a sanitizer produce a passing re-verification.
+`verify_timeline()` returns one scorecard for the range with `steps_audited` and
+`rules_executed` populated.
 
-Built-in rules: `ExonymLeakRule`, `TargetTermComplianceRule`,
-`NearDuplicateEntityRule`, `UnexplainedRegisterFlipRule`,
-`RegisterVocabularyDriftRule` (`default_audit_rules()`), plus opt-in
+Every entry point returns a dimension-weighted `VerificationScorecard`:
+`scores` per `VerificationDimension`, weighted `overall_score`, `passed` against
+`WorldPolicy.verification.fail_on`, structured `issues`, and `repair_brief`.
+Weights, `fail_on`, `check_masked_morphology`, `fact_predicates`, and the fallback
+Dual-POV observer selection (`default_observer_povs`) come from
+`WorldPolicy.verification` (`VerificationPolicy`). Callers may instead pass
+`author_pov` / `observer_povs` (e.g. `POVSpec.reader()`, `POVSpec.public()`, or
+`POVSpec.single(entity_id)`) explicitly; `VerifyContext` precomputes
+`belief_gaps`, `staged_commitments`, and `staged_facts`.
+
+Built-in rules (9 default via `default_verification_rules()`):
+`ExonymLeakRule`, `TargetTermComplianceRule`, `NearDuplicateEntityRule`,
+`UnexplainedRegisterFlipRule`, `RegisterVocabularyDriftRule`,
+`VoiceTargetAlignmentRule`, `DeterministicPOVLeakRule`,
+`LedgerFactConsistencyRule`, and `CommitmentContinuityRule`. Opt-in rules:
 `ScriptConsistencyRule`, `PlaceholderPreservationRule`,
-`UntranslatedSourceRule`, `OmissionGuardRule`,
-`PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`,
-`SelfContradictionRule`, `CounterfactualInformationLeakRule`, and
-`StateAndLedgerFactRule` (with helper `soften_non_deductive_clearance()`).
-Rules whose `required_tiers` are disabled by the active `GraphPolicy` are
-skipped automatically. `run_audit_draft()` forwards `StepContext.view`,
-`background_edges`, optional `speech_acts`, and (when a Tier-6 rule is active)
-`all_episodes` onto `AuditContext`.
+`UntranslatedSourceRule`, `OmissionGuardRule`, and the model-assisted
+`ObserverInferenceProbeRule` (requires a `JsonCompletionClient` and receives only
+the isolated observer POV + draft, never `author_pov`). Rules whose
+`required_tiers` are disabled by the active `GraphPolicy` are skipped
+automatically. `DeterministicPOVLeakRule` checks disguise real names/aliases,
+masked gender/honorific morphology, private state, and hidden episode anchors;
+`LedgerFactConsistencyRule` uses schema-driven `VerificationPolicy.fact_predicates`.
 
-Typed reports & helpers: `AuditIssue`, `AuditReport` (with `passed`,
-`error_count`, `format_repair_instructions()`, `render()`, `export()`,
-`to_json()`/`to_jsonl()`/`to_csv()`), `DuplicateCandidate`, `AuditContext`
-(including `view`, `all_episodes`, `background_edges`, `speech_acts`),
-`CallableAuditRule`, `AuditSeverity`, `AuditExportFormat`, `StepTextEntry`,
-`StepTextProvider`, `build_audit_context`, `infer_audit_export_format`.
+Typed reports & helpers: `VerificationIssue` (with `code`, `dimension`, `severity`,
+`step`, `entity_ids`, `episode_id`, `target_key`, `span`, `repair_hint`,
+`evidence`, and `rule_name`/`subject_key`/`suggestion` compatibility properties),
+`VerificationScorecard`, `DuplicateCandidate`, `VerifyContext` (including
+`belief_gaps`, `staged_commitments`, `staged_facts`, `author_pov`, `observer_povs`),
+`CallableVerificationRule`, `VerificationSeverity`, `VerificationExportFormat`,
+`StepTextEntry`, `StepTextProvider`, `build_verify_context`,
+`infer_verification_export_format`. Export with `render("text" | "json" |
+"jsonl" | "csv" | "markdown")` or `export(path, format="auto")`.
 
 ---
 
-## Layer 3 — Conversational Analysis & Abductive Inference (`canonarc.analysis`)
+## Layer 3 — Theory of Mind (`canonarc.tom`)
+
+```python
+from canonarc.tom import (
+    ToMService,
+    detect_joining_participants, detect_recently_joined_participants,
+    find_unobserved_episodes, get_presence_segments, get_absence_intervals,
+    get_segment_cohort, build_recap_overhearing_prompt, link_recap_or_overhearing,
+    ConstraintSpace, JointAssignmentSpace, SubsetCountConstraint,
+    revise_edge_credence, infer_actor_goals,
+    CommitmentRecord, ObservedBehavior, ContradictionRecord,
+    ContradictionDetector, detect_contradictions,
+)
+```
+
+`canonarc.tom` is the domain-general Layer 3 Theory-of-Mind toolkit. All helpers
+consume only the public `Timeline` surface (snapshots, retrieval, epistemics,
+policy) and never reach into `.store`. Game-theory, speech-act, and
+hidden-role/social-deduction modules moved to the separate `counterarc` project
+in `0.4`.
 
 ### Presence, absence cohorts & recap linking
-
-Importable from `canonarc.analysis` (most helpers take a `Timeline` as their
-first argument; `build_recap_overhearing_prompt` is a pure prompt builder that
-takes no `Timeline`):
 
 ```text
 PresenceSource = Literal["combined", "location", "witnesses"]
@@ -1996,7 +2286,6 @@ class PresenceSegment:
     start_step: int
     end_step: int
     location_id: str = "room"
-    # properties: steps -> tuple[int, ...], length -> int
 
 @dataclass(frozen=True)
 class AbsenceInterval:
@@ -2006,7 +2295,6 @@ class AbsenceInterval:
     location_id: str = "room"
     prior_present_step: int | None = None
     return_step: int | None = None
-    # properties: steps -> tuple[int, ...], length -> int
 
 @dataclass(frozen=True)
 class SegmentCohort:
@@ -2017,136 +2305,106 @@ class SegmentCohort:
     always_absent: tuple[str, ...]
     per_step_present: dict[int, tuple[str, ...]]
 
-detect_joining_participants(timeline, step, *, location_id="room", speakers=(),
-                            agent_kinds=("character", "agent")) -> list[str]
-detect_recently_joined_participants(timeline, step, *, window_steps=2, ...) -> list[str]
-find_unobserved_episodes(timeline, participant_id, *, before_step, limit=20) -> list[EpisodeRecord]
-get_presence_segments(timeline, entity_id, *, start_step=None, end_step=None,
-                      location_id="room", agent_kinds=("character", "agent"),
-                      source: PresenceSource = "combined") -> list[PresenceSegment]
-get_absence_intervals(timeline, entity_id, *, ..., include_leading=False,
-                      include_trailing=True) -> list[AbsenceInterval]
-get_segment_cohort(timeline, steps, *, location_id=None, ...) -> SegmentCohort
-build_recap_overhearing_prompt(*, turn_text, joining_participants,
-                               present_participants,
-                               candidate_episodes_by_participant,
-                               prior_turns=()) -> str
-link_recap_or_overhearing(timeline, step, turn_text, client, *,
-                          joining_participants=None, present_participants=None,
-                          location_id="room", speakers=(), agent_kinds=(...),
-                          max_candidate_episodes=20, recap_window_steps=2,
-                          prior_turns=(), apply=False, max_tokens=512,
-                          temperature=0.0, require_testimony_summary=True)
-    -> list[EpistemicUpdate]
+def detect_joining_participants(timeline, step, *, location_id="room",
+                                speakers=(), agent_kinds=("character", "agent")) -> list[str]: ...
+def detect_recently_joined_participants(timeline, step, *, window_steps=2, ...) -> list[str]: ...
+def find_unobserved_episodes(timeline, participant_id, *, before_step, limit=20) -> list[EpisodeRecord]: ...
+def get_presence_segments(timeline, entity_id, *, start_step=None, end_step=None,
+                          location_id="room", agent_kinds=..., source="combined") -> list[PresenceSegment]: ...
+def get_absence_intervals(timeline, entity_id, *, start_step=None, end_step=None,
+                          location_id="room", agent_kinds=..., source="combined",
+                          include_leading=False, include_trailing=True) -> list[AbsenceInterval]: ...
+def get_segment_cohort(timeline, steps, *, location_id=None,
+                       agent_kinds=..., source="combined") -> SegmentCohort: ...
+
+def build_recap_overhearing_prompt(*, turn_text, joining_participants,
+                                   present_participants,
+                                   candidate_episodes_by_participant,
+                                   prior_turns=()) -> str: ...
+def link_recap_or_overhearing(timeline, step, turn_text, client, *,
+                              joining_participants=None, present_participants=None,
+                              location_id="room", speakers=(),
+                              agent_kinds=("character", "agent"),
+                              max_candidate_episodes=20, recap_window_steps=2,
+                              prior_turns=(), apply=False, max_tokens=512,
+                              temperature=0.0, require_testimony_summary=True) -> list[EpistemicUpdate]: ...
 ```
 
-### Joint-assignment factor engine & actor-goal inversion
+Presence/cohort helpers report *physical presence and direct episode witnesses*
+on a timeline (zero LLM calls); later recaps or testimony do not alter past
+`AbsenceInterval` spans. Use `find_unobserved_episodes()` or
+`timeline.epistemics.resolve_pov()` for epistemic knowledge. `link_recap_or_overhearing`
+runs zero LLM calls when nobody recently joined or no candidate episodes exist,
+strictly validates returned episode IDs/listeners, and optionally commits the
+updates (`apply=True`).
 
-Exported from `canonarc.analysis` (`canonarc.analysis.inference`):
+### Constraint-space inference & credence revision
+
+`ConstraintSpace` (alias `JointAssignmentSpace`) maintains a vectorized NumPy
+log-weight distribution over finite hidden-role or latent-trait assignment worlds:
 
 ```python
-GoalInferenceClient = RecapLinkerClient
+class ConstraintSpace:
+    @classmethod
+    def from_label_counts(cls, entities, label_counts, *, pinned_labels=None,
+                          world_predicate=None) -> ConstraintSpace: ...
+    @classmethod
+    def from_assignments(cls, entities, assignments, *, prior_weights=None) -> ConstraintSpace: ...
+    def copy(self) -> ConstraintSpace: ...
+    def add_constraint(self, constraint: SubsetCountConstraint, *,
+                       allow_empty_fallback: bool = True) -> bool: ...
+    def apply_world_log_likelihoods(self, ...) -> ...: ...
+    def apply_world_likelihoods(self, ..., likelihood_floor=1e-3, temperature=1.0) -> ...: ...
+    def apply_entity_likelihoods(self, entity_id, label_likelihoods, ...) -> ...: ...
+    def apply_evidence_log_odds(self, log_odds, *, weight=1.0,
+                                max_abs_delta=None, center=True) -> ...: ...
+    def conditioned_on_mask(self, valid_mask) -> ConstraintSpace: ...
+    def partition_posteriors(self, partition_ids) -> dict[Hashable, ConstraintSpace]: ...
+    def marginals(self) -> dict[str, dict[str, float]]: ...
+    def group_marginals(self, target_labels) -> ...: ...
+    def prob_subset_count(self, subset, target_labels, *, min_count=0, max_count=None) -> float: ...
+    def prob_entity_label(self, entity_id, labels) -> float: ...
+    def entropy(self, normalized: bool = True) -> float: ...
+    def map_assignment(self) -> dict[str, str]: ...
+    def support_size(self) -> int: ...
+    def to_epistemic_updates(self, observer_id, *, relation_type="inferred_role",
+                             group_labels=None) -> list[EpistemicUpdate]: ...
 
 @dataclass(frozen=True)
 class SubsetCountConstraint:
     entities: frozenset[str]
     target_labels: frozenset[str]
-    min_count: int = 0
+    min_count: int | None = None
     max_count: int | None = None
     reason: str = ""
-    def count_in(self, assignment: Mapping[str, str]) -> int: ...
-    def is_satisfied(self, assignment: Mapping[str, str]) -> bool: ...
-    def violated_assignment_indices(self, assignments: Sequence[Mapping[str, str]]) -> np.ndarray: ...
 
-class JointAssignmentSpace:
-    # Exact finite NumPy distribution over hidden multi-label assignments
-    entities: tuple[str, ...]
-    labels: tuple[str, ...]
-    assignments: tuple[dict[str, str], ...]
-    log_weights: np.ndarray
-    constraints: list[SubsetCountConstraint]
-    conflict_detected: bool
+def revise_edge_credence(timeline, *, observer_id, target_id, relation_type="credence",
+                         likelihood_ratio=1.0, default_credence=None,
+                         min_credence=0.05, max_credence=1.0, reason="",
+                         apply=False, at_step=None, step=None, metadata=None) -> float: ...
+```
 
-    @classmethod
-    def from_label_counts(cls, entities, label_counts, *,
-                          pinned_labels=None,
-                          world_predicate=None) -> JointAssignmentSpace: ...
-    @classmethod
-    def from_assignments(cls, entities, assignments, *,
-                         prior_weights=None) -> JointAssignmentSpace: ...
-    def copy(self) -> JointAssignmentSpace: ...
-    def support_size(self) -> int: ...
-    def entity_label_mask(self, entity_id, labels) -> np.ndarray: ...
-    def conditioned_on_mask(self, valid_mask: np.ndarray) -> JointAssignmentSpace: ...
-    def partition_posteriors(self, partition_ids) -> dict[Hashable, JointAssignmentSpace]: ...
-    def add_constraint(self, constraint: SubsetCountConstraint, *,
-                       allow_empty_fallback: bool = True) -> bool: ...
-    def apply_evidence_log_odds(self, log_odds, *, weight=1.0,
-                                max_abs_delta=None, center=True) -> bool: ...
-    def apply_world_log_likelihoods(self, log_likelihoods, *, temperature=1.0) -> bool: ...
-    def apply_world_likelihoods(self, likelihoods, *, likelihood_floor=1e-3,
-                                temperature=1.0) -> bool: ...
-    def apply_entity_likelihoods(self, entity_id, label_likelihoods, *,
-                                 likelihood_floor=1e-3, temperature=1.0) -> bool: ...
-    def marginals(self) -> dict[str, dict[str, float]]: ...
-    def group_marginals(self, target_labels) -> dict[str, float]: ...
-    def prob_subset_count(self, subset, target_labels, *, min_count=0,
-                          max_count=None) -> float: ...
-    def subset_count_bounds(self, subset, target_labels) -> tuple[int, int]: ...
-    def prob_entity_label(self, entity_id, labels) -> float: ...
-    def entropy(self, normalized: bool = True) -> float: ...
-    def map_assignment(self) -> dict[str, str]: ...
-    def to_epistemic_updates(self, observer_id, *, relation_type="inferred_role",
-                             group_labels=None) -> list[EpistemicUpdate]: ...
+`SubsetCountConstraint` hard-eliminates violating worlds (`-inf` log-weight);
+with `allow_empty_fallback=True` a conflicting constraint preserves the
+pre-conflict distribution and sets `space.conflict_detected = True`.
+`to_epistemic_updates()` emits edge-targeted `source="inference"` updates so later
+perceptions do not clobber inferred-role posteriors. `revise_edge_credence()`
+updates an `observer_id -> target_id` edge in log-odds space and, with
+`apply=True`, writes it back via the public API.
 
-class DualEpistemicSpace:
-    # Pairs a common public JointAssignmentSpace with a focal observer's private space
-    def __init__(self, common_public_space: JointAssignmentSpace,
-                 focal_space: JointAssignmentSpace) -> None: ...
-    def public_exposure(self, entity_id, target_labels) -> float: ...
-    def focal_exposure(self, entity_id, target_labels) -> float: ...
-    def partition_exposure(self, observer_partition_fn, target_entity_id,
-                           target_labels, *, aggregation="focal_expected",
-                           assignment=None, partition_id=None) -> float: ...
-    def partition_exposure_by_world(self, observer_partition_fn, target_entity_id,
-                                    target_labels, *, space="public") -> np.ndarray: ...
-    def project_public_log_odds(self, public_values, *, center=True) -> np.ndarray: ...
-    def counterfactual_exposure_delta(self, hypothetical_log_odds, entity_id=None,
-                                      target_labels=None, *, target_entity_id=None,
-                                      perspective="auto", view=None,
-                                      observer_partition_fn=None,
-                                      aggregation="focal_expected",
-                                      assignment=None, partition_id=None,
-                                      apply_to="auto", weight=1.0,
-                                      max_abs_delta=None, center=True) -> float: ...
+### POV-conditioned actor-goal inversion
 
-class RoundEvidenceAccumulator:
-    # Batches and caps per-round log-odds / likelihood / constraint updates before commit
-    def __init__(self, space: JointAssignmentSpace | None = None, *,
-                 max_abs_delta: float | None = 1.0, weight: float = 1.0,
-                 center: bool = True) -> None: ...
-    def add(self, round_key, log_odds, *, weight=1.0, space=None) -> None: ...
-    def add_log_odds(self, round_key, log_odds, *, weight=1.0, space=None) -> None: ...
-    def add_world_likelihoods(self, round_key, likelihoods, *,
-                              likelihood_floor=1e-3, weight=1.0, space=None) -> None: ...
-    def add_world_log_likelihoods(self, round_key, log_likelihoods, *,
-                                  weight=1.0, space=None) -> None: ...
-    def add_constraint(self, round_key, constraint: SubsetCountConstraint) -> None: ...
-    def preview_space(self, round_key=None, *, space=None) -> JointAssignmentSpace: ...
-    def commit(self, round_key, *, space=None) -> bool: ...
-    def commit_round(self, round_key, *, space=None) -> bool: ...
-    def commit_all(self, *, space=None) -> list[bool]: ...
-    def flush(self, *, space=None) -> list[bool]: ...
-    def discard(self, round_key) -> bool: ...
+```python
+GoalInferenceClient = RecapLinkerClient
 
 @dataclass(frozen=True)
 class GoalInferenceResult:
     observer_id: str
     actor_id: str
     hypotheses: tuple[str, ...] = ()
-    posterior: dict[str, float] = ...
-    prior: dict[str, float] = ...
-    likelihoods: dict[str, float] = ...
+    posterior: dict[str, float] = {}
+    prior: dict[str, float] = {}
+    likelihoods: dict[str, float] = {}
     entropy: float = 0.0
     normalized_entropy: float = 0.0
     map_hypothesis: str = ""
@@ -2155,228 +2413,83 @@ class GoalInferenceResult:
     evidence_episode_ids: tuple[str, ...] = ()
     attributed_belief_episode_ids: tuple[str, ...] = ()
     open_set: bool = False
+
+def infer_actor_goals(timeline, *, observer_id, actor_id, client,
+                      candidate_hypotheses=(), num_generated_hypotheses=4,
+                      null_hypothesis="routine behavior / no hidden agenda",
+                      max_episodes=20, prior=None, likelihood_floor=1e-3,
+                      posterior_temperature=1.0, commit_entropy_threshold=0.5,
+                      min_posterior=0.65, relation_type="inferred_goal",
+                      apply=False, max_tokens=1024,
+                      llm_temperature=0.0) -> GoalInferenceResult: ...
 ```
 
-```text
-infer_actor_goals(timeline, *, observer_id, actor_id, client,
-                  candidate_hypotheses=(), num_generated_hypotheses=4,
-                  null_hypothesis="routine behavior / no hidden agenda",
-                  max_episodes=20, prior=None, likelihood_floor=1e-3,
-                  posterior_temperature=1.0, commit_entropy_threshold=0.5,
-                  min_posterior=0.65, relation_type="inferred_goal",
-                  apply=False, max_tokens=1024, llm_temperature=0.0)
-    -> GoalInferenceResult
+Collects observed actor actions from `POVSpec.single(observer_id,
+epistemic_default="closed", include_epistemic_gaps=True)` and attributed actor
+beliefs from `POVSpec.nested(observer_id, actor_id, epistemic_default="closed",
+include_epistemic_gaps=True)`. Closed-set callers (with `candidate_hypotheses`)
+pay one JSON LLM call; open-set callers pay two (propose + score). The Bayesian
+update is exact NumPy math; when the posterior is sharp enough and `apply=True`,
+an edge-targeted `inferred_goal` belief is committed.
 
-revise_edge_credence(timeline, *, observer_id, target_id,
-                     relation_type="credence", likelihood_ratio=1.0,
-                     default_credence=None, min_credence=0.05,
-                     max_credence=1.0, reason="", apply=False,
-                     at_step=None, step=None, metadata=None) -> float
-```
-
-### Canonical speech-act parser (`canonarc.analysis.speech_acts`)
-
-Exported from `canonarc.analysis`:
+### Commitment continuity & facade reversals
 
 ```python
-SpeechActKind = Literal[...]  # endorse, oppose, propose, vote, accuse, clear, claim_action, ...
-
-@dataclass(frozen=True)
-class SpeechAct:
-    kind: SpeechActKind
-    actor_id: str = ""
-    targets: tuple[str, ...] = ()
-    candidate_target_sets: tuple[tuple[str, ...], ...] = ()
-    claimed_actor_id: str | None = None
-    action: str | None = None
-    scope_ref: str | None = None
-    confidence: float = 1.0
-    source_text: str = ""
-    metadata: dict[str, Any] = ...
-    # helpers: coerce(), from_json(), from_mapping(), to_dict(), to_json(),
-    #          semantic_key(), without_self_targets(), to_commitment(...)
-
-class CanonicalSpeechActParser:
-    def __init__(self, *, entity_id_for_index=None, num_players=None,
-                 entity_patterns=None, entity_aliases=None,
-                 default_scope_ref=None) -> None: ...
-    def parse(self, text: str, *, actor_id="", scope_ref=None,
-              structured_acts=None, structured_json=None,
-              speech_acts=None) -> list[SpeechAct]: ...
-    def parse_surface(self, text: str, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
-    def parse_structured(self, payload: Any, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
-    def merge(self, text: str, structured_acts: Any, *, actor_id="", scope_ref=None) -> list[SpeechAct]: ...
-    # aliases: extract(), extract_surface(), parse_json(), merge_json(),
-    #          resolve_index(), resolve_target()
-```
-
-Bridge & normalization helpers: `speech_acts_to_commitments(speech_acts, *, actor_id=None, step=0, episode_id="", scope_key=None) -> list[StatedCommitment]`, `coerce_candidate_target_sets(...)`, `normalize_action_name(value)`, `normalize_scope_ref(value)`.
-
-### Contradiction detection (`canonarc.analysis.contradictions`)
-
-Exported from `canonarc.analysis`:
-
-```python
-ContradictionKind = Literal["say_vs_do", "stance_reversal"]
-CommitmentKind = Literal[...]
-ActionPolarity = Literal["support", "oppose", "neutral"]
-
-@dataclass(frozen=True)
-class StatedCommitment:
-    actor_id: str
-    step: int
-    episode_id: str
-    kind: CommitmentKind
-    candidate_target_sets: tuple[frozenset[str], ...]
-    polarity: float = 1.0
-    scope_key: Hashable | None = None
-    summary: str = ""
-
-@dataclass(frozen=True)
-class ObservedAction:
-    actor_id: str
-    step: int
-    episode_id: str
-    action_kind: str
-    target_ids: frozenset[str]
-    polarity: ActionPolarity
-    forced: bool = False
-    scope_key: Hashable | None = None
-    summary: str = ""
-
-@dataclass(frozen=True)
-class ContradictionRecord:
-    contradiction_id: str
-    kind: ContradictionKind
-    actor_id: str
-    target_ids: frozenset[str]
-    commitment_step: int
-    action_step: int
-    commitment_episode_id: str
-    action_episode_id: str
-    severity: float
-    summary: str
-    metadata: dict[str, Any] = ...
-    scope_key: Hashable | None = None
-
 class ContradictionDetector:
-    def __init__(self, *, commitment_extractor: CommitmentExtractor | None = None,
-                 action_extractor: ActionExtractor | None = None,
-                 intervening_evidence_predicate: InterveningEvidencePredicate | None = None,
-                 max_step_window: int = 3, flip_threshold: float = 0.6,
-                 min_prior_stance: float = 0.0) -> None: ...
-    def detect(self, episodes=(), edges=(), *, actor_ids=None,
-               observer_id=None) -> list[ContradictionRecord]: ...
+    def __init__(self, timeline: Timeline | None = None, *,
+                 max_step_window: int | None = None, flip_threshold: float = 0.60,
+                 min_prior_stance: float = 0.0,
+                 require_same_predicate: bool = False,
+                 facade_relation: str = "facade") -> None: ...
+    def detect(self, commitments=(), behaviors=(), edges=None, *,
+               actor_ids=None, timeline=None, include_commitments=True,
+               include_facade=True,
+               facade_edges=None) -> list[ContradictionRecord]: ...
+    def intervening_episode_ids(self, *, actor_id, target_ids, prior_step, step,
+                                timeline=None, exclude_episode_ids=()) -> tuple[str, ...]: ...
+
+def detect_contradictions(...) -> list[ContradictionRecord]: ...
 ```
 
-Helpers: `detect_contradictions(episodes=(), edges=(), ...) -> list[ContradictionRecord]`, `contradictions_to_edge_deltas(observer_id, records, *, existing_edges=(), relation_type="contradiction") -> list[EdgeDelta]`, `contradictions_to_epistemic_updates(observer_id, records, *, relation_type="contradiction") -> list[EpistemicUpdate]`. Callable protocols: `CommitmentExtractor`, `ActionExtractor`, `InterveningEvidencePredicate`.
+The detector compares `CommitmentRecord`s against later `ObservedBehavior`s
+(opposite polarity, optionally same predicate) and abrupt Tier-2 `facade` edge
+polarity flips. When bound to a timeline, every candidate breach is checked
+through the **actor's own POV**; if the actor witnessed or received testimony
+about an intervening episode involving the targets between `prior_step` and
+`step`, the breach is suppressed. `ContradictionRecord` carries
+`kind="commitment_breach" | "facade_reversal"`, the commitment/behavior records,
+and `intervening_episode_ids`.
 
-### Quantal best-response engine (`canonarc.analysis.game_theory`)
-
-Exported from `canonarc.analysis`:
+### `ToMService`
 
 ```python
-class GameMechanicsSpec(Protocol):
-    def entities(self, config: Any) -> tuple[str, ...]: ...
-    def label_counts(self, config: Any) -> Mapping[str, int]: ...
-    def initial_observation(self, assignment: Mapping[str, str], entity_id: str, config: Any) -> Hashable: ...
-    def hard_constraints(self, event: Any, config: Any) -> Sequence[SubsetCountConstraint]: ...
-    def legal_actions(self, decision_kind: str, public_state: Any, actor_id: str) -> Sequence[Any]: ...
-    def evaluate_primitive_payoff(self, decision_kind: str, action: Any, public_state: Any,
-                                  actor_id: str, world_beliefs: JointAssignmentSpace,
-                                  exposure_view: DualEpistemicSpace) -> ActionValuation: ...
-
-@dataclass(frozen=True)
-class CollectiveMechanism:
-    mode: Literal["proposal", "ratification"]
-    voters: tuple[str, ...]
-    approval_threshold: int
-    ratify_decision_kind: str = "vote_on_team"
-    approve_action: Any = True
-    reject_action: Any = False
-    forced_approval: bool = False
-    proposal_state: Any = None
-
-@dataclass(frozen=True)
-class ActionValuation:
-    action: Any
-    decision_kind: str = ""
-    mechanical_value: float = 0.0
-    continuation_value: float = 0.0
-    terminal_exposure_value: float = 0.0
-    exposure_delta: float = 0.0
-    exposure_rent: float = 0.0
-    mimicry_penalty: float = 0.0
-    breach_penalty: float = 0.0
-    payoff_adjustment: float = 0.0
-    approval_probability: float = 1.0
-    pivotality: float = 1.0
-    total_value: float = 0.0
-    breach: bool = False
-    breakdown: Mapping[str, Any] = ...
-
-@dataclass(frozen=True)
-class PolicyDistribution:
-    decision_kind: str
-    actor_id: str
-    actions: tuple[Any, ...]
-    valuations: tuple[ActionValuation, ...]
-    probabilities: tuple[float, ...]
-    beta: float = 1.0
-    epsilon: float = 0.0
-    # helpers: probability(action), value(action), ranked()
-
-@dataclass(frozen=True)
-class PolicyDecision:
-    action: Any
-    margin: float
-    confident: bool
-    ranked_valuations: tuple[ActionValuation, ...] = ()
-    near_tied_valuations: tuple[ActionValuation, ...] = ()
-    distribution: PolicyDistribution | None = None
-    # helpers: admissible_valuations(max_regret), to_dict()
-
-class QuantalBestResponseEngine:
-    def __init__(self, spec: GameMechanicsSpec, config: Any = None, *,
-                 beta=4.0, likelihood_beta=None, speech_likelihood_beta=None,
-                 epsilon=0.05, level=2, world_beliefs=None, exposure_view=None,
-                 exposure_weight=exposure_weight, breach_cost=1.0,
-                 urgency_fn=None, commitment_provider=None,
-                 intervening_evidence_predicate=None, likelihood_level=None,
-                 illegal_likelihood=1e-4, entity_id_for_index=None,
-                 max_ranked=None, committee_beta=None, mimicry_weight=0.0,
-                 speech_evidence_weight=0.2) -> None: ...
-    def bind(self, *, world_beliefs=None, exposure_view=None) -> QuantalBestResponseEngine: ...
-    def action_policy(self, decision_kind, public_state, actor_id, **kwargs) -> PolicyDistribution: ...
-    def valuate_action(self, decision_kind, action, public_state, actor_id, **kwargs) -> ActionValuation: ...
-    def choose_action(self, decision_kind, public_state, actor_id, **kwargs) -> Any: ...
-    def decide_or_escalate(self, decision_kind, public_state, actor_id, margin_threshold, **kwargs) -> PolicyDecision: ...
-    def action_log_odds(self, actor_id, decision_kind=None, chosen_action=None, **kwargs) -> np.ndarray: ...
-    def speech_act_log_odds(self, speech_act, **kwargs) -> np.ndarray: ...
-    def observe_action(self, accumulator, round_key, actor_id, ...) -> np.ndarray: ...
-    def observe_speech_act(self, accumulator, round_key, speech_act, ...) -> np.ndarray: ...
-    def observe_speech_acts(self, accumulator, round_key, speech_acts, ...) -> list[np.ndarray]: ...
-    def observe_dual_action(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[np.ndarray, np.ndarray | None]: ...
-    def observe_dual_speech_acts(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[list[np.ndarray], list[np.ndarray]]: ...
-    def observe_dual_outcome(self, public_accumulator, focal_accumulator, dual_space, ...) -> tuple[np.ndarray | None, np.ndarray | None]: ...
-    def counterfactual_outcome_space(self, space, event, *, weight=1.0, likelihood_floor=1e-3) -> JointAssignmentSpace: ...
+class ToMService:
+    def __init__(self, timeline: Timeline) -> None: ...
+    def detect_joining_participants(self, step, *, location_id="room", speakers=(),
+                                    agent_kinds=("character", "agent")) -> list[str]: ...
+    def detect_recently_joined_participants(self, step, *, window_steps=3, ...) -> list[str]: ...
+    def find_unobserved_episodes(self, participant_id, *, before_step, limit=20) -> list[EpisodeRecord]: ...
+    def get_presence_segments(self, entity_id, *, ...) -> list[PresenceSegment]: ...
+    def get_absence_intervals(self, entity_id, *, ...) -> list[AbsenceInterval]: ...
+    def get_segment_cohort(self, steps, *, ...) -> SegmentCohort: ...
+    def link_recap_or_overhearing(self, step, turn_text, client, *, apply=False,
+                                  ...) -> list[EpistemicUpdate]: ...
+    def infer_actor_goals(self, *, observer_id, actor_id, client, **kwargs) -> GoalInferenceResult: ...
+    def revise_edge_credence(self, *, observer_id, target_id, relation_type="credence",
+                             likelihood_ratio=1.0, ...) -> float: ...
+    def record_constraint_edges(self, space, observer_id, *, at_step=None,
+                                relation_type="inferred_role", group_labels=None,
+                                apply=True) -> list[EpistemicUpdate]: ...
+    def detect_contradictions(self, commitments=(), behaviors=(), *, at_step=None,
+                              actor_ids=None, detector=None, edges=None,
+                              max_step_window=None, flip_threshold=0.60,
+                              include_facade=True) -> list[ContradictionRecord]: ...
+    def detect_commitment_breaches(self, commitments, behaviors, **kwargs) -> list[ContradictionRecord]: ...
+    def detect_facade_reversals(self, **kwargs) -> list[ContradictionRecord]: ...
 ```
 
-Default urgency curve helper: `exposure_weight(urgency, *, base=1.0, slope=2.0, cap=6.0) -> float`.
-
-### `ConversationalAnalysisService`
-
-`ConversationalAnalysisService(timeline)` binds the timeline-taking analysis
-helpers as methods: `detect_joining_participants`,
-`detect_recently_joined_participants` *(note: defaults to `window_steps=3` on
-the service vs. `window_steps=2` on the standalone function)*,
-`find_unobserved_episodes`, `get_presence_segments`, `get_absence_intervals`,
-`get_segment_cohort`, `link_recap_or_overhearing`, `infer_actor_goals`,
-`detect_contradictions`, and `revise_edge_credence`.
-(It does not expose the standalone `build_recap_overhearing_prompt` helper.)
-The presence/cohort helpers report *physical presence/witness cohorts*; for
-*epistemic knowledge* use `timeline.epistemics.resolve_pov()` or
-`find_unobserved_episodes()`.
+`ToMService(timeline)` binds the module helpers to one timeline; `timeline` is
+exposed as `.timeline`. The facade never exposes the storage backend.
 
 ---
 
@@ -2533,6 +2646,9 @@ canonarc inspect story_save.sqlite [--timeline main] [--step 85] [--inclusive] [
 # Compare epistemic beliefs between two observers (subjective anti-metagaming or omniscient)
 canonarc epistemic-diff story_save.sqlite char_alice char_bob [--timeline main] [--step 85] [--perspective subjective|omniscient] [--target-types entity,episode] [--epistemic-default open|closed] [--json]
 
+# Trace epistemic alignment changes between two observers across steps
+canonarc trace-gaps story_save.sqlite char_alice public [--timeline main] [--from-step 0] [--to-step 85] [--perspective subjective|omniscient] [--json]
+
 # Diff active entities, edges, and aliases between two branches at a specific step
 canonarc diff story_save.sqlite timeline_a timeline_b --step 85 [--json]
 
@@ -2545,8 +2661,8 @@ canonarc export story_save.sqlite bible.csv [--format auto|csv|json|md] [--timel
 # Sync a CSV or JSON Series Bible into the database (offline; auto_inflect disabled in CLI)
 canonarc import story_save.sqlite bible.csv [--format auto|csv|json] [--timeline main] [--step 0] [--mode upsert|merge|replace] [--target-lang sr] [--column-map SRC=DST] [--ignore-column COL] [--if-changed] [--force] [--dry-run] [--json]
 
-# Run deterministic continuity and localization QA audit rules (exits 1 if --fail-on threshold matched)
-canonarc audit story_save.sqlite [--timeline main] [--step 2 --source s2_en.txt --target s2_sr.txt] [--from-step 0 --to-step 10] [--pairs-jsonl pairs.jsonl] [--rules exonym_leak,near_duplicate_entity] [--exclude-rules ...] [--min-severity info|warning|error] [--fail-on error|warning|none] [--format auto|text|json|jsonl|csv] [-o report.csv] [--excel-bom] [--json]
+# Run dimension-weighted deterministic verification rules (exits 1 if --fail-on threshold matched)
+canonarc verify story_save.sqlite [--timeline main] [--step 2 --source s2_en.txt --target s2_sr.txt] [--from-step 0 --to-step 10] [--pairs-jsonl pairs.jsonl] [--rules exonym_leak,near_duplicate_entity] [--exclude-rules ...] [--min-severity info|warning|error] [--fail-on error|warning|none] [--format auto|text|json|jsonl|csv|markdown] [-o report.csv] [--excel-bom] [--json]
 
 # Scan all active entities for near-duplicate merge candidates (read-only; prints ready-to-run merge hints)
 canonarc duplicates story_save.sqlite [--timeline main] [--step N] [--threshold 88.0] [--allow-cross-kind] [--json]
