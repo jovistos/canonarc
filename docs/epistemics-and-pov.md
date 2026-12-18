@@ -348,6 +348,10 @@ When a POV (`POVSpec`/`POVView`) is active, `retrieve_context()` enforces four b
 - **Multiple 1st-Order Observers (`POVSpec.multi(["char_arthur", "char_lancelot"], mode=...)`):**
   - **`mode="any"` *(default — union)*:** An episode, pierced disguise, or provenance link is visible if **at least one** of the listed POV entities knows it. Direct witnessing (`source="perception"` without an override) dominates secondhand testimony when combining observers.
   - **`mode="all"` *(shared intersection / common ground)*:** Visible **only if every** listed POV entity knows it (and shares the same believed value). If one observer directly witnessed an episode while another only received a truthful relayed recap, conservative common ground projects only the relayed summary (never leaking unwitnessed details).
+- **Audience Scopes — `POVSpec.public()` and `POVSpec.reader()`:**
+  - `POVSpec.public(*, epistemic_default="closed", include_epistemic_gaps=False)` matches **only** `scope == "public"` belief rows. It is a strictly restricted spectator view (`scope_mode="public"`, `is_pov=True`) that always redacts `private_state` and keeps unpierced `disguise` aliases masked unless a public belief pierces them.
+  - `POVSpec.reader(*, reader_id="__reader__", epistemic_default="open", include_epistemic_gaps=False)` models audience/reader knowledge for localization and creative writing: `scope == "public"` rows plus beliefs whose observer chain is exactly `(reader_id,)`. The open default lets narrated scene events through, while `private_state` and unpierced disguises stay hidden until explicitly pierced for the reader chain or publicly.
+  - Both scopes use `ResolvedPOV.is_pov == True`; the public scope has no entity chain and resolves through an internal sentinel so it can never fall through to the omniscient view.
 - **Orientation Metadata on `StepContext`:**
   - Orientation-specific metadata lives behind the discriminated `ctx.view` union, with `ctx.is_pov` as the convenience flag. POV contexts carry a `POVView` with `pov_chain`, `pov_entity_ids`, `pov_mode`, `episode_gaps`, `common_knowledge_episode_ids`, and `episode_provenance`. Omniscient (no-POV) contexts carry an `OmniscientView` with `episode_awareness` and `epistemic_beliefs`; their `ctx.episodes` are ground-truth `EpisodeRecord`s. In a POV context, `ctx.episodes` are the projected records returned by the ranker, so a deceptive or relayed episode carries the believed summary rather than the stored one.
   - `retrieve_context()` preserves those fields on `ctx.view`, resolves canonical names for POV entities in `entity_names` (even if off-screen), populates `ctx.view.common_knowledge_episode_ids` with the subset of returned episodes backed by active `scope in ("group", "public")` beliefs, and populates `ctx.view.episode_provenance: dict[str, EpisodeEpistemicMeta]` recording `source`, `formed_at_step`, `is_direct_witness`, `is_relayed_summary`, `is_deceived`, `is_common_knowledge`, optional `informed_by`, and `recap_completeness`.
@@ -363,7 +367,7 @@ When a POV (`POVSpec`/`POVView`) is active, `retrieve_context()` enforces four b
 
 ## 7. Epistemic Diff & Introspection (`tl.epistemics.diff`)
 
-Use `tl.epistemics.diff(observer_a, observer_b, *, at_step=..., perspective=...) -> EpistemicDiffReport` (also available via CLI) to detect knowledge gaps and communication needs between two agents:
+Use `tl.epistemics.diff(observer_a, observer_b, *, at_step=..., perspective=...) -> EpistemicDiffReport` (also available via CLI) to detect knowledge gaps and communication needs between two agents. Each observer accepts an entity ID, an observer chain (`Sequence[str]`), a `POVSpec` (`single`, `nested`, `public`, `reader`), or the literal `"omniscient"` (`ObserverArg = str | Sequence[str] | POVSpec`);
 
 - **`perspective="subjective"` *(default — anti-metagaming)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_a, observer_b])`. Returns only the discrepancies `observer_a` *believes* exist between itself and `observer_b`, with `ground_truth_value=None`. If `observer_a` is unaware that `observer_b` secretly moved an object, the diff reports **zero gaps**.
 - **`perspective="omniscient"` *(evaluation / GM debugging)*:** Compares `resolve_pov([observer_a])` against `resolve_pov([observer_b])` and attaches `ground_truth_value` to every `BeliefGap` where truth is available.
@@ -388,6 +392,49 @@ omni_diff = tl.epistemics.diff("char_sally", "char_anne", at_step=2, perspective
 assert omni_diff.gaps[0].ground_truth_value == {"location": "box"}
 ```
 
+### 7.1 Trajectory-Wide Gap Tracing (`trace_gaps`)
+
+`tl.epistemics.trace_gaps(observer_a, observer_b, *, from_step=0, to_step=None, perspective="subjective", target_types=None, epistemic_default=None) -> EpistemicTrajectoryReport` samples the distinct mutation steps in the range, diffs the two observers' epistemic states after each active step, and emits turning points when a target's alignment, visibility, or deception state changes:
+
+- `kind` is one of `"gap_opened"`, `"gap_closed"`, `"deception_started"`, `"deception_pierced"`, or `"stale_diverged"`.
+- Each `EpistemicTurningPoint` carries the step, target (`target_type`, `target_key`), per-observer status/summary, and the causal `caused_by_episode_id` when available.
+- The report includes `observer_a_label`, `observer_b_label`, `start_step`, `end_step`, `turning_points`, and the `final_diff`.
+
+```python
+from canonarc import POVSpec, StepDelta, World
+from canonarc.models import EpisodeInput
+
+with World(":memory:") as world:
+    tl = world.timeline("main")
+    tl.commit_step(
+        1,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_secret",
+                    predicate="event",
+                    summary="Alice hid the key.",
+                    participants={"alice": "actor"},
+                )
+            ]
+        ),
+    )
+    tl.epistemics.record_belief(
+        1, observer_chain=["alice"], target_type="episode",
+        target_key="ep_secret", source="perception",
+    )
+    tl.epistemics.record_common_knowledge(
+        2, public=True, target_type="episode", target_key="ep_secret",
+        source="testimony",
+        believed_payload={"summary": "Alice was reading quietly."},
+        is_deceptive=True,
+    )
+    report = tl.epistemics.trace_gaps("alice", POVSpec.public(), from_step=0, to_step=2)
+    kinds = {(point.step, point.kind) for point in report.turning_points}
+    assert (1, "gap_opened") in kinds
+    assert (2, "deception_started") in kinds
+```
+
 **CLI Inspection & Diff:**
 
 ```bash
@@ -397,6 +444,9 @@ canonarc inspect world.sqlite --pov-chain char_anne>char_sally --step 4 --episte
 # Compare subjective (anti-metagaming) or omniscient belief gaps
 canonarc epistemic-diff world.sqlite char_anne char_sally --step 2 --perspective subjective
 canonarc epistemic-diff world.sqlite char_sally char_anne --step 2 --perspective omniscient --target-types entity --json
+
+# Trace alignment/deception turning points across a step range (accepts "public", "reader", "omniscient")
+canonarc trace-gaps world.sqlite char_anne public --from-step 0 --to-step 20 --perspective subjective --json
 ```
 
 ---
@@ -542,11 +592,11 @@ assert charlie["ep_distrust"].truth_status == "aligned"
    For conversational pipelines that want automatic linking without brittle text regexes:
    - Uses `detect_joining_participants()` (pure graph `location_id` transition check) and `find_unobserved_episodes()` to trigger **only** when a previously absent participant joins or speaks (0 LLM calls on normal turns).
    - Prompts any `JsonCompletionClient` or callable with the current turn, the joining/present participants, and the joining participant's missed episodes (plus optional `prior_turns`), strictly validates returned `episode_id`s and listeners against the candidate set, and emits `EpistemicUpdate` items only for the specific episodes actually recapped or overheard — pairing overhearing listeners with room witnesses for Order-2 awareness.
-   - `ConversationalAnalysisService(timeline)` wraps these helpers as methods, and `build_recap_overhearing_prompt(...)` builds the linker prompt directly if you manage completion calls yourself.
+   - `ToMService(timeline)` wraps these helpers as methods, and `build_recap_overhearing_prompt(...)` builds the linker prompt directly if you manage completion calls yourself.
 
 ```python
 # Alternative to the manual propagation above: link only on join/re-entry turns.
-from canonarc.analysis import link_recap_or_overhearing
+from canonarc.tom import link_recap_or_overhearing
 
 # client: any JsonCompletionClient or callable returning strict JSON
 updates = link_recap_or_overhearing(
@@ -563,7 +613,7 @@ updates = link_recap_or_overhearing(
 
 ```python
 # Continuing the co-location world from §8
-from canonarc.analysis import get_absence_intervals, get_segment_cohort
+from canonarc.tom import get_absence_intervals, get_segment_cohort
 
 gaps = get_absence_intervals(
     tl,
@@ -582,33 +632,63 @@ assert cohort.always_absent == ("char_sally",)
 
 ---
 
-## 10. Abductive Inference, Strategic Reasoning & Contradiction Detection (`canonarc.analysis`)
+## 10. Theory-of-Mind Toolkit (`canonarc.tom`)
 
-Theory-of-Mind reasoning often requires working *backward* from observed actions, public speech acts, and group constraints to hidden roles, motives, or optimal strategic responses. `canonarc.analysis` ships a complete Layer 3 strategic-inference stack (all built purely on top of the public `Timeline` API):
+Theory-of-Mind reasoning also needs to work *backward* from observed actions and
+group constraints toward hidden goals, roles, and commitments. `0.4` keeps the
+domain-general primitives in `canonarc.tom` (all built strictly on the public
+`Timeline` API):
 
-### 10.1 Exact Finite Joint-Assignment Engine, Dual Epistemic Spaces & Credence Revision (`canonarc.analysis.inference`)
+- physical presence/absence cohorts and recap/overhearing linking (section 9),
+- exact finite `ConstraintSpace` inference and Bayesian edge-credence revision,
+- POV-conditioned abductive `infer_actor_goals`,
+- domain-general `ContradictionDetector` over commitments, observed behaviors,
+  and Tier-2 facade edges.
 
-`JointAssignmentSpace` maintains a vectorized NumPy log-weight distribution over finite hidden-role or latent-trait assignment worlds (e.g. culprit hypotheses in a mystery or role layouts in social deduction):
+Domain-specific game theory, speech-act parsing, and social-deduction tooling
+have moved to the separate `counterarc` project; `canonarc` core contains no
+hidden-role vocabulary or game-specific keys.
 
-- **Constructors:** `JointAssignmentSpace.from_label_counts(entities, label_counts, *, pinned_labels=None, world_predicate=None)` enumerates all multiset permutations satisfying global counts, pins, and optional predicates; `JointAssignmentSpace.from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
-- **Hard N-ary constraints (`SubsetCountConstraint`):** `space.add_constraint(SubsetCountConstraint(entities=..., target_labels=..., min_count=..., max_count=..., reason=...))` hard-eliminates violating worlds (`-inf` log-weight). With `allow_empty_fallback=True` (default), a conflicting constraint preserves the pre-conflict distribution and sets `space.conflict_detected = True` instead of collapsing to `NaN`.
-- **Log-space Bayesian updates & conditioning:** `apply_evidence_log_odds(log_odds, *, weight=1.0, max_abs_delta=None, center=True)`, `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, `apply_entity_likelihoods(entity_id, label_likelihoods, ...)`, `conditioned_on_mask(valid_mask)`, and `partition_posteriors(partition_ids)`.
-- **Exact queries:** `marginals()`, `group_marginals(target_labels)`, `prob_subset_count(subset, target_labels, *, min_count=0, max_count=None)`, `subset_count_bounds(...)`, `prob_entity_label(entity_id, labels)`, `entity_label_mask(...)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
-- **Dual epistemic spaces (`DualEpistemicSpace`):** Pairs a `common_public_space` with a focal observer's private `focal_space` to measure `public_exposure(...)`, `focal_exposure(...)`, `partition_exposure(...)`, and `counterfactual_exposure_delta(hypothetical_log_odds, ...)` — quantifying how much a candidate public action or utterance would expose a private secret to other observers.
-- **Per-round evidence batching (`RoundEvidenceAccumulator`):** Buffers per-round log-odds, world likelihoods, and hard constraints (`add_log_odds`, `add_world_likelihoods`, `add_constraint`, `preview_space`) and commits them with capped per-round shift (`max_abs_delta`) via `commit(round_key)` / `flush()`.
-- **Bayesian edge credence revision (`revise_edge_credence`):** Updates an `observer_id -> target_id` edge's scalar credence in log-odds space given a `likelihood_ratio` (clamped to `[min_credence, max_credence]`), with `apply=True` writing back an `EdgeDelta` (also bound on `ConversationalAnalysisService.revise_edge_credence(...)`).
-- **Edge-targeted write-back (`to_epistemic_updates`):** Emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(observer_id, entity_id, relation_type), source="inference", ...)` for each non-self entity. Targeting an edge (`relation_type="inferred_role"` by default) ensures later direct perceptions of the entity never clobber the observer's inferred-role posterior.
+### 10.1 Timeline-Bound Facade (`ToMService`)
 
 ```python
-from canonarc.analysis import JointAssignmentSpace, SubsetCountConstraint
+from canonarc.tom import ToMService
 
-# 4 suspects, 1 culprit; investigator already knows they are innocent
-space = JointAssignmentSpace.from_label_counts(
+tom = ToMService(tl)
+segments = tom.get_presence_segments("char_sally", start_step=0, end_step=3)
+missed = tom.find_unobserved_episodes("char_sally", before_step=3)
+```
+
+`ToMService` exposes `detect_joining_participants()`,
+`detect_recently_joined_participants()`, `find_unobserved_episodes()`,
+`get_presence_segments()`, `get_absence_intervals()`, `get_segment_cohort()`,
+`link_recap_or_overhearing()`, `infer_actor_goals()`, `revise_edge_credence()`,
+`record_constraint_edges()`, and `detect_contradictions()` (plus
+`detect_commitment_breaches()` / `detect_facade_reversals()`). All helpers read
+through `timeline.snapshot()` / `timeline.retrieve_context()` and never touch
+`.store`.
+
+### 10.2 Exact Finite Constraint Space & Credence Revision (`ConstraintSpace`)
+
+`ConstraintSpace` (a clean rename of `JointAssignmentSpace`, which remains an
+alias) maintains a vectorized NumPy log-weight distribution over finite
+hidden-role or latent-trait assignment worlds:
+
+- **Constructors:** `ConstraintSpace.from_label_counts(entities, label_counts, *, pinned_labels=None, world_predicate=None)` enumerates multiset permutations satisfying global counts, pins, and optional predicates; `from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
+- **Hard N-ary constraints (`SubsetCountConstraint`):** `space.add_constraint(SubsetCountConstraint(entities=..., target_labels=..., min_count=..., max_count=..., reason=...))` hard-eliminates violating worlds (`-inf` log-weight). With `allow_empty_fallback=True` (default), a conflicting constraint preserves the pre-conflict distribution and sets `space.conflict_detected = True` instead of collapsing to `NaN`.
+- **Log-space Bayesian updates & conditioning:** `apply_evidence_log_odds(...)`, `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, `apply_entity_likelihoods(...)`, `conditioned_on_mask(valid_mask)`, and `partition_posteriors(partition_ids)`.
+- **Exact queries:** `marginals()`, `group_marginals(...)`, `prob_subset_count(...)`, `subset_count_bounds(...)`, `prob_entity_label(...)`, `entity_label_mask(...)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
+- **Bayesian edge credence revision (`revise_edge_credence`):** updates an `observer_id -> target_id` edge's scalar credence in log-odds space given a `likelihood_ratio` (clamped to `[min_credence, max_credence]`), with `apply=True` writing back an `EdgeDelta` (also available on `ToMService.revise_edge_credence(...)`).
+- **Edge-targeted write-back (`to_epistemic_updates`):** emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(...), source="inference", ...)` (or use `ToMService.record_constraint_edges(space, observer_id, apply=True)`). Targeting an edge preserves later direct perceptions from clobbering the observer's inferred-role posterior.
+
+```python
+from canonarc.tom import ConstraintSpace, SubsetCountConstraint
+
+space = ConstraintSpace.from_label_counts(
     entities=["char_investigator", "char_alice", "char_bob", "char_carol"],
     label_counts={"innocent": 3, "culprit": 1},
     pinned_labels={"char_investigator": ["innocent"]},
 )
-# Hard N-ary cue: at least 1 culprit among {alice, bob}
 space.add_constraint(
     SubsetCountConstraint(
         entities=frozenset({"char_alice", "char_bob"}),
@@ -617,50 +697,78 @@ space.add_constraint(
         reason="Only Alice or Bob had vault access",
     )
 )
-# Soft behavioral likelihood cue favoring Alice as culprit
 space.apply_entity_likelihoods("char_alice", {"culprit": 0.85, "innocent": 0.25})
-p_alice = space.prob_entity_label("char_alice", {"culprit"})
+assert space.prob_entity_label("char_alice", {"culprit"}) > 0.0
 updates = space.to_epistemic_updates("char_investigator")
 ```
 
-### 10.2 POV-Conditioned Actor-Goal Inversion (`infer_actor_goals`)
+### 10.3 POV-Conditioned Actor-Goal Inversion (`infer_actor_goals`)
 
-`infer_actor_goals(timeline, *, observer_id, actor_id, client, ...)` (also exposed as `ConversationalAnalysisService(timeline).infer_actor_goals(...)`) performs AutoToM-inspired abductive goal inference strictly from the observer's POV:
+`infer_actor_goals(timeline, *, observer_id, actor_id, client, ...)` (also
+`ToMService(timeline).infer_actor_goals(...)`) performs AutoToM-inspired abductive
+goal inference strictly from the observer's POV:
 
 1. **Two POV queries (zero metagaming):** Collects (a) episodes involving `actor_id` visible to `POVSpec.single(observer_id, epistemic_default="closed", include_epistemic_gaps=True)` and (b) attributed actor beliefs via `POVSpec.nested(observer_id, actor_id, epistemic_default="closed", include_epistemic_gaps=True)` (both using `skip_semantic_scoring=True` and `top_k_voice=0`).
 2. **Closed-set (1 LLM call) vs. open-set (2 LLM calls):** Pass `candidate_hypotheses=(...)` for a single likelihood-scoring JSON call, or omit it to first propose up to `num_generated_hypotheses=4` hypotheses (a `null_hypothesis="routine behavior / no hidden agenda"` baseline is appended automatically unless set to `None`).
 3. **Exact NumPy Bayesian update & thresholded write-back:** Computes `posterior`, `entropy`, `normalized_entropy`, and `map_hypothesis` in log space. When `normalized_entropy <= commit_entropy_threshold` (default `0.5`) or `max(posterior) >= min_posterior` (default `0.65`), it builds an edge-targeted `EpistemicUpdate` (`relation_type="inferred_goal"`, `source="inference"`). Pass `apply=True` to commit it via `timeline.epistemics.record(...)` (`result.committed == True`).
 
 ```python
-from canonarc.analysis import ConversationalAnalysisService, infer_actor_goals
+from canonarc.tom import ToMService
 
-# Closed-set goal inversion (1 JSON LLM call)
-result = infer_actor_goals(
-    tl,
+result = ToMService(tl).infer_actor_goals(
     observer_id="char_arthur",
     actor_id="char_mordred",
-    client=llm_client,
+    client=llm_client,  # any JsonCompletionClient or callable returning strict JSON
     candidate_hypotheses=("sabotage the council", "protect the border"),
     apply=False,  # inspect result.posterior / result.updates before committing
 )
-# Equivalent via the bound service facade:
-svc = ConversationalAnalysisService(tl)
-result = svc.infer_actor_goals(
-    observer_id="char_arthur",
-    actor_id="char_mordred",
-    client=llm_client,
-    candidate_hypotheses=("sabotage the council", "protect the border"),
-)
 ```
 
-### 10.3 Canonical Speech-Act Parsing & Contradiction Detection (`speech_acts`, `contradictions`)
+### 10.4 Commitment Breaches & Facade Reversals (`ContradictionDetector`)
 
-- **`CanonicalSpeechActParser` (`canonarc.analysis.speech_acts`):** Deterministically parses public dialogue into structured `SpeechAct` records (endorsements, oppositions, roster proposals, accusations, clearances, action claims) and merges optional LLM-emitted JSON acts (`parse`, `parse_surface`, `parse_structured`, `merge`), with guards that avoid misparsing ordinary discussion prose as hard roster commitments. `speech_acts_to_commitments(...)` bridges `SpeechAct` records directly into `StatedCommitment` records.
-- **`ContradictionDetector` (`canonarc.analysis.contradictions`):** Deterministically flags `say_vs_do` breaches (e.g., publicly endorsing a roster then voting against it without intervening evidence) and `stance_reversal` flips across `EpisodeRecord` and `DirectedEdgeRecord` histories. Exposed as `detect_contradictions(...)` and `ConversationalAnalysisService(tl).detect_contradictions(...)`, with `contradictions_to_edge_deltas(...)` and `contradictions_to_epistemic_updates(...)` for graph write-back.
+`ContradictionDetector` compares explicit `CommitmentRecord` rows against later
+`ObservedBehavior` rows and abrupt Tier-2 `facade` edge polarity flips. It is
+domain-general: no game-specific metadata keys or role names are interpreted.
 
-### 10.4 Domain-General Quantal Best-Response Engine (`canonarc.analysis.game_theory`)
+- **Commitment breach:** A later behavior whose `actor_id` and `target_ids`
+  overlap a commitment but whose polarity is opposite (`affirm`/`include`/
+  `promise` vs. `deny`/`exclude`) yields a `ContradictionRecord` with
+  `kind="commitment_breach"`, carrying the originating `commitment` and
+  `behavior` records.
+- **Facade reversal:** An abrupt high-magnitude polarity flip on a `facade` edge
+  between active revisions yields `kind="facade_reversal"` with the reason and
+  edge provenance attached.
+- **POV-grounded intervening evidence check:** When bound to a timeline, each
+  candidate breach is checked through the *actor's own* POV via
+  `timeline.retrieve_context(step, RetrievalQuery(mentions=target_ids, pov=POVSpec.single(actor_id)))`.
+  If the actor witnessed, or received testimony about, an intervening episode
+  involving the targets between `prior_step` and `step`, the breach is suppressed
+  (a stance change grounded in new information is not a contradiction). The
+  returned `ContradictionRecord.intervening_episode_ids` records that evidence.
 
-For hidden-role games, negotiation, and strategic multi-agent simulations, `QuantalBestResponseEngine` pairs any declarative `GameMechanicsSpec` (entities, label counts, initial observations, hard constraints, legal actions, primitive payoffs, optional `CollectiveMechanism` ratification) with `JointAssignmentSpace` and `DualEpistemicSpace`:
+```python
+from canonarc.models import CommitmentRecord, ObservedBehavior
+from canonarc.tom import ContradictionDetector
 
-- **Level-$k$ quantal best response:** `action_policy()`, `valuate_action()`, `choose_action()`, and `decide_or_escalate(decision_kind, public_state, actor_id, margin_threshold)` compute `ActionValuation` breakdowns (mechanical value, continuation value, counterfactual exposure rent weighted by `exposure_weight(urgency)`, mimicry penalty, commitment breach penalty, approval probability, and pivotality) and return a `PolicyDistribution` or `PolicyDecision` (so high-confidence moves can execute zero-LLM while near-ties escalate to an LLM).
-- **Self-consistent observation updates:** `action_log_odds()`, `speech_act_log_odds()`, `observe_action()`, `observe_speech_acts()`, and dual-space helpers (`observe_dual_action()`, `observe_dual_speech_acts()`, `observe_dual_outcome()`) invert the same behavioral model into `RoundEvidenceAccumulator` Bayesian updates — keeping public and private belief spaces synchronized without ad-hoc heuristics.
+commitment = CommitmentRecord(
+    commitment_id="c1",
+    actor_id="char_alice",
+    predicate="support",
+    polarity="affirm",
+    target_ids=("char_bob",),
+    step=1,
+)
+behavior = ObservedBehavior(
+    actor_id="char_alice",
+    predicate="support",
+    polarity="deny",
+    target_ids=("char_bob",),
+    step=2,
+)
+records = ContradictionDetector().detect([commitment], [behavior])
+assert records and records[0].kind == "commitment_breach"
+
+# On a Timeline, the detector additionally checks the actor's POV for
+# intervening evidence and returns facade reversals from committed edges.
+records = ToMService(tl).detect_contradictions([commitment], [behavior])
+```

@@ -13,9 +13,9 @@
 >   1. Project scoped **disguises** (`masked:<id>`) and outward **facades** through different characters' eyes.
 >   2. Model **deceptive cover stories** (`believed_payload`, `is_deceptive=True`) and explain why **zero-leak vector isolation** (`believed_embedding`) prevents adversarial queries from exposing hidden truth.
 >   3. Represent **shared common knowledge** in $O(N)$ space (`record_common_knowledge`) and query **higher-order nested minds** (`POVSpec.nested`) and **common ground** (`POVSpec.multi(mode="all")`).
->   4. Compare minds safely with `epistemics.diff(perspective="subjective" | "omniscient")`, retract beliefs (`status="forgotten"`), and link **secondhand recaps** using `ConversationalAnalysisService`.
+>   4. Compare minds safely with `epistemics.diff(perspective="subjective" | "omniscient")`, retract beliefs (`status="forgotten"`), and link **secondhand recaps** using `ToMService`.
 > - **Theoretical Concepts:** Scoped Disguises & Facade Shielding; Deceptive Testimony & Zero-Leak Vector Isolation; Common Knowledge vs. Nested Beliefs; Common Ground Intersection; Subjective vs. Omniscient Belief Diffs; Belief Retraction; Secondhand Testimony & Absence Analysis.
-> - **New `canonarc` API Unlocked:** `AliasRecord(kind="disguise", persona_name=...)`, `timeline.epistemics.record_common_knowledge()`, `timeline.epistemics.record_belief(..., believed_payload=..., is_deceptive=..., status=...)`, `timeline.epistemics.propagate_episode_awareness()`, `POVSpec.nested()`, `POVSpec.multi(mode="any" | "all")`, `timeline.epistemics.diff()`, `ConversationalAnalysisService`.
+> - **New `canonarc` API Unlocked:** `AliasRecord(kind="disguise", persona_name=...)`, `timeline.epistemics.record_common_knowledge()`, `timeline.epistemics.record_belief(..., believed_payload=..., is_deceptive=..., status=...)`, `timeline.epistemics.propagate_episode_awareness()`, `POVSpec.nested()`, `POVSpec.multi(mode="any" | "all")`, `timeline.epistemics.diff()`, `ToMService`.
 
 ---
 
@@ -101,8 +101,8 @@ Three final tools complete our Theory-of-Mind toolkit:
 - **Omniscient vs. Subjective Diffs (`timeline.epistemics.diff`):**
   - `perspective="omniscient"`: Compares `[Arthur]` vs. `[Mordred]` against ground truth—perfect for Game Masters, debugging, and benchmarks (`gap_kind="deceived"`, `"stale"`, `"missing"`).
   - `perspective="subjective"`: Compares `[Arthur]` vs. `[Arthur, Mordred]` (what Arthur knows vs. what Arthur *believes* Mordred knows)—zero metagaming!
-- **Absence Detection & Secondhand Recaps (`ConversationalAnalysisService`):**
-  - When Guinevere leaves the room and returns later, `ConversationalAnalysisService(tl).find_unobserved_episodes("char_guinevere", before_step=...)` finds exactly what she missed, and `tl.epistemics.propagate_episode_awareness(..., source="testimony")` updates her mind when someone briefs her!
+- **Absence Detection & Secondhand Recaps (`ToMService`):**
+  - When Guinevere leaves the room and returns later, `ToMService(tl).find_unobserved_episodes("char_guinevere", before_step=...)` finds exactly what she missed, and `tl.epistemics.propagate_episode_awareness(..., source="testimony")` updates her mind when someone briefs her!
 
 ---
 
@@ -227,7 +227,7 @@ with World(":memory:") as world:
 
 ```python
 from canonarc import EpisodeInput, POVSpec, RetrievalQuery, StepDelta, World
-from canonarc.analysis import ConversationalAnalysisService
+from canonarc.tom import ToMService
 from canonarc.models import EntityInput
 
 with World(":memory:") as world:
@@ -257,8 +257,8 @@ with World(":memory:") as world:
     )
 
     # 1. Detect what Guinevere missed while absent
-    analysis = ConversationalAnalysisService(tl)
-    missed = analysis.find_unobserved_episodes("char_guinevere", before_step=12)
+    tom = ToMService(tl)
+    missed = tom.find_unobserved_episodes("char_guinevere", before_step=12)
     assert [ep.episode_id for ep in missed] == ["ep_border_alert"]
 
     # 2. Arthur briefs Guinevere secondhand at Step 12
@@ -279,7 +279,7 @@ with World(":memory:") as world:
 
 ### Example 3 — Presence Segments, Absence Cohorts & Automated Recap Linking
 
-In multi-party conversations where characters leave and re-enter a room, `canonarc.analysis` (and `ConversationalAnalysisService`) provides deterministic presence/absence cohort helpers plus an optional LLM-backed recap linker:
+In multi-party conversations where characters leave and re-enter a room, `canonarc.tom` (and `ToMService`) provides deterministic presence/absence cohort helpers plus an optional LLM-backed recap linker:
 
 - **`get_presence_segments(...)` / `get_absence_intervals(...)` / `get_segment_cohort(...)`**: compute contiguous physical presence spans, absence gaps, and segment-level participant cohorts (`always_present`, `partially_present`, `always_absent`) directly from committed `location_id` state and episode witnesses (zero LLM calls).
 - **`detect_joining_participants(...)` / `detect_recently_joined_participants(...)`**: detect room re-entry turns so the linker runs *only* when someone actually joins or returns.
@@ -287,7 +287,7 @@ In multi-party conversations where characters leave and re-enter a room, `canona
 
 ```python
 from canonarc import EpisodeInput, StepDelta, World
-from canonarc.analysis import (
+from canonarc.tom import (
     build_recap_overhearing_prompt,
     detect_joining_participants,
     detect_recently_joined_participants,
@@ -358,26 +358,26 @@ with World(":memory:") as world:
     assert len(updates) == 1 and updates[0].target_key == "ep_secret_1"
 ```
 
-### Example 4 — Abductive Goal Inversion & Joint-Assignment Inference
+### Example 4 — Constraint-Space Inference & Abductive Goal Inversion
 
-Theory of Mind is not only *forward* projection ("what does Mordred know?"): it is also *abductive* inversion ("given what Arthur observed Mordred do—and what Arthur thinks Mordred knew—what is Mordred's hidden goal or role?"). `canonarc.analysis` provides two Layer 3 primitives for this:
+Theory of Mind is not only *forward* projection ("what does Mordred know?"): it is also *abductive* inversion ("given what Arthur observed Mordred do—and what Arthur thinks Mordred knew—what is Mordred's hidden goal or role?"). `canonarc.tom` provides the domain-general Layer 3 primitives for this:
 
-1. **`JointAssignmentSpace`, `DualEpistemicSpace`, `RoundEvidenceAccumulator` & `SubsetCountConstraint`** — a vectorized finite NumPy factor engine over hidden-role assignments supporting hard N-ary cardinality elimination (with safe `allow_empty_fallback=True` conflict detection), log-space Bayesian updates with a likelihood floor, per-round capped evidence batching, public-vs-focal counterfactual exposure measurement (`DualEpistemicSpace`), Bayesian edge credence updates (`revise_edge_credence`), and edge-targeted `to_epistemic_updates()` write-back (`target_type="edge"`, `source="inference"`).
-2. **`infer_actor_goals(...)`** *(and `ConversationalAnalysisService.infer_actor_goals(...)`)* — collects observed actor actions from `POVSpec.single(observer_id, epistemic_default="closed")` and attributed actor beliefs from `POVSpec.nested(observer_id, actor_id, epistemic_default="closed")`, scores closed-set (1 LLM call) or open-set (2 LLM calls) hypothesis likelihoods, performs an exact NumPy Bayesian update, and emits an edge-targeted `EpistemicUpdate` when `normalized_entropy <= commit_entropy_threshold` or `max(posterior) >= min_posterior`.
-3. **Strategic Layer (`CanonicalSpeechActParser`, `ContradictionDetector`, `QuantalBestResponseEngine`) & Prefix Support (`trace_prefixes`)** — `CanonicalSpeechActParser` parses public dialogue into structured `SpeechAct` records, `ContradictionDetector` flags `say_vs_do` and `stance_reversal` breaches, `QuantalBestResponseEngine` computes level-$k$ quantal best-response policies and self-consistent observation log-odds over any `GameMechanicsSpec`, and `timeline.epistemics.trace_prefixes(observer_chain)` verifies whether every prefix of a higher-order chain is independently grounded (plus Order-2 witness/informer awareness via `propagate_episode_awareness(..., co_present=...)` and `record_presumed_observation()`).
+1. **`ConstraintSpace` (`JointAssignmentSpace` alias) & `SubsetCountConstraint`** — a vectorized finite NumPy factor engine over hidden-role assignments supporting hard N-ary cardinality elimination (with safe `allow_empty_fallback=True` conflict detection), log-space Bayesian updates with a likelihood floor, Bayesian edge credence updates (`revise_edge_credence`), and edge-targeted `to_epistemic_updates()` write-back (`target_type="edge"`, `source="inference"`).
+2. **`infer_actor_goals(...)`** *(and `ToMService.infer_actor_goals(...)`)* — collects observed actor actions from `POVSpec.single(observer_id, epistemic_default="closed")` and attributed actor beliefs from `POVSpec.nested(observer_id, actor_id, epistemic_default="closed")`, scores closed-set (1 LLM call) or open-set (2 LLM calls) hypothesis likelihoods, performs an exact NumPy Bayesian update, and emits an edge-targeted `EpistemicUpdate` when `normalized_entropy <= commit_entropy_threshold` or `max(posterior) >= min_posterior`.
+3. **Commitment Continuity (`ContradictionDetector`) & Prefix Support (`trace_prefixes`)** — `ContradictionDetector` flags commitment breaches and abrupt Tier-2 `facade` polarity reversals, suppressing breaches when the actor's own POV contains intervening evidence; `timeline.epistemics.trace_prefixes(observer_chain)` verifies whether every prefix of a higher-order chain is independently grounded. Order-2 witness/informer awareness is available via `propagate_episode_awareness(..., co_present=...)` and `record_presumed_observation()`.
 
 ```python
 from canonarc import EpisodeInput, StepDelta, World
-from canonarc.analysis import (
-    ConversationalAnalysisService,
-    JointAssignmentSpace,
+from canonarc.tom import (
+    ConstraintSpace,
     SubsetCountConstraint,
+    ToMService,
     infer_actor_goals,
 )
 from canonarc.models import EntityInput
 
 # 1. Exact joint-assignment inference over hidden roles
-space = JointAssignmentSpace.from_label_counts(
+space = ConstraintSpace.from_label_counts(
     entities=["char_arthur", "char_merlin", "char_mordred", "char_kay"],
     label_counts={"loyal": 3, "traitor": 1},
     pinned_labels={"char_arthur": ["loyal"]},
@@ -438,8 +438,8 @@ with World(":memory:") as world:
     )
     assert res.map_hypothesis == "sabotage the northern gate"
     assert res.committed is True
-    # Also reachable via ConversationalAnalysisService(tl).infer_actor_goals(...)
-    assert hasattr(ConversationalAnalysisService(tl), "infer_actor_goals")
+    # Also reachable via ToMService(tl).infer_actor_goals(...)
+    assert hasattr(ToMService(tl), "infer_actor_goals")
 ```
 
 ---
@@ -557,7 +557,7 @@ That is **Part III — Cognitive Retrieval, Character Voice, and the Neuro-Symbo
 - **Conceptual Law 7.1 (Disguise & Facade Shielding):** Unpierced `"disguise"` aliases project as `masked:<id>` with real attributes and stances stripped; outward `facade` edges conceal private `stance` edges from non-self observers.
 - **Conceptual Law 7.2 (Deceived-POV Vector Isolation):** Overridden `believed_payload` summaries compute dedicated `believed_embedding` vectors substituted *before* ranking—zero ground-truth leakage.
 - **Common Knowledge & Higher-Order Minds:** `record_common_knowledge` resolves arbitrary-depth `POVSpec.nested` chains in $O(N)$ rows; `POVSpec.multi(mode="all")` computes strict shared common ground.
-- **Diffs & Secondhand Recaps:** Use `epistemics.diff(perspective="subjective")` for anti-metagaming character reasoning, `"omniscient"` for Game Master debugging, and `ConversationalAnalysisService` + `propagate_episode_awareness` for absence recaps.
+- **Diffs & Secondhand Recaps:** Use `epistemics.diff(perspective="subjective")` for anti-metagaming character reasoning, `"omniscient"` for Game Master debugging, and `ToMService` + `propagate_episode_awareness` for absence recaps.
 
 ---
 
