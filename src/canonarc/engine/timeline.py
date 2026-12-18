@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from ..models import (
     CommitResult,
@@ -17,7 +18,9 @@ from ..models import (
 )
 from ..policy import WorldPolicy
 from ..store import HistoryEntry, MetadataRepo, SnapshotExportableRepo
+from ..store.overlay import SpeculativeStoreOverlay
 from .config import RetrievalQuery, StepCoordinates
+from .embeddings import EmbeddingManager
 from .mutations import commit_step_impl
 from .resume import rollback_timeline
 from .retrieval import retrieve_context_impl
@@ -220,6 +223,17 @@ class Timeline:
         )
         return SnapshotOverlay.from_snapshot(snapshot)
 
+    def speculate(
+        self,
+        *,
+        at_step: int | None = None,
+        label: str | None = None,
+    ) -> SpeculativeTimeline:
+        """Returns a full Tier 1-6 speculative timeline backed by an in-memory overlay."""
+        return SpeculativeTimeline.from_timeline(
+            self, at_step=at_step, label=label
+        )
+
     # --- Timeline-Local History & Time-Travel ---
 
     def branch(
@@ -283,4 +297,104 @@ class Timeline:
         )
 
 
-__all__ = ["Timeline", "TimelineMetadata"]
+class SpeculativeTimeline(Timeline):
+    """A full Tier 1-6 timeline backed entirely by an in-memory overlay.
+
+    The speculative handle supports the same read/write surface as
+    :class:`Timeline`, including speculative commits, retrieval, voice
+    harvesting, and epistemic diffing, without touching parent storage.
+    """
+
+    def __init__(
+        self,
+        runtime: EngineContext,
+        timeline_id: str,
+        *,
+        overlay: SpeculativeStoreOverlay,
+        root_runtime: EngineContext,
+        base_runtime: EngineContext,
+        label: str | None = None,
+    ) -> None:
+        super().__init__(runtime, timeline_id)
+        self._overlay = overlay
+        self._root_runtime = root_runtime
+        self._base_runtime = base_runtime
+        self._label = label
+
+    @classmethod
+    def from_timeline(
+        cls,
+        timeline: Timeline,
+        *,
+        at_step: int | None = None,
+        label: str | None = None,
+    ) -> SpeculativeTimeline:
+        head_step = timeline.info().head_step
+        fork_step = head_step if at_step is None else int(at_step)
+        if fork_step < 0:
+            raise ValueError("at_step must be >= 0.")
+        if fork_step > head_step:
+            raise ValueError(
+                f"Cannot speculate at step {fork_step}: timeline head is {head_step}."
+            )
+        base_store = timeline._runtime.store
+        spec_id = f"{timeline.timeline_id}::spec::{uuid.uuid4().hex[:8]}"
+        overlay = SpeculativeStoreOverlay(
+            base_store,
+            parent_timeline_id=timeline.timeline_id,
+            fork_step=fork_step,
+            timeline_id=spec_id,
+            label=label,
+        )
+        spec_embeddings = EmbeddingManager(
+            overlay,
+            timeline._runtime.embedder,
+            on_mismatch="ignore",
+        )
+        spec_runtime = replace(
+            timeline._runtime,
+            store=overlay,
+            embeddings=spec_embeddings,
+        )
+        root_runtime = getattr(timeline, "_root_runtime", timeline._runtime)
+        return cls(
+            spec_runtime,
+            spec_id,
+            overlay=overlay,
+            root_runtime=root_runtime,
+            base_runtime=timeline._runtime,
+            label=label,
+        )
+
+    def promote(self, *, force: bool = False) -> None:
+        """Atomically flushes buffered speculative operations onto the parent timeline."""
+        self._overlay.promote(force=force)
+
+    def persist(
+        self,
+        timeline_id: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Timeline:
+        """Materializes this speculative overlay into a permanent child timeline."""
+        info = self._overlay.persist(timeline_id, metadata=metadata)
+        return Timeline(self._root_runtime, info.timeline_id)
+
+    def discard(self) -> None:
+        """Drops in-memory overlay buffers without touching parent storage."""
+        self._overlay.discard()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: object,
+        exc_val: object,
+        exc_tb: object,
+    ) -> None:
+        if not self._overlay._promoted and not self._overlay._persisted:
+            self._overlay.discard()
+
+
+__all__ = ["SpeculativeTimeline", "Timeline", "TimelineMetadata"]

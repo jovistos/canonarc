@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import GraphPatch
+from .overlay import SpeculativeStoreOverlay
 from .protocols import (
     CheckpointRepo,
     EpisodeRepo,
@@ -44,6 +45,7 @@ __all__ = [
     "ReindexableRepo",
     "SQLiteStore",
     "SnapshotExportableRepo",
+    "SpeculativeStoreOverlay",
     "StorageBackend",
     "TargetObserversRow",
     "TimelineBranchConflictError",
