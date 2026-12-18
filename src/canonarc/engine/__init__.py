@@ -22,6 +22,7 @@ from .services.episodes import EpisodeService
 from .services.epistemics import EpistemicService
 from .services.voice import VoiceHarvestResult, VoiceService
 from .snapshot import SnapshotOverlay, TimelineSnapshot
+from .speculative import SpeculativeTimeline
 from .timeline import Timeline
 from .transaction import StepTransaction
 from .world import World, WorldPlugins
@@ -39,6 +40,7 @@ __all__ = [
     "POVSpec",
     "RetrievalQuery",
     "SnapshotOverlay",
+    "SpeculativeTimeline",
     "StepCoordinates",
     "StepTransaction",
     "TextProcessor",
