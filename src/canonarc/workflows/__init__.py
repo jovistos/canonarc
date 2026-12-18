@@ -28,7 +28,16 @@ from .intent import (
     build_intent_synthesis_prompt,
     build_situated_digest,
 )
-from .runner import ExtractionOutcome, PreparedTurn, StepRunner, StepRunResult
+from .runner import (
+    BestOfNRunResult,
+    CandidateEvaluation,
+    DraftSanitizer,
+    ExtractionOutcome,
+    PreparedTurn,
+    StepRunner,
+    StepRunResult,
+    VerificationBlockedError,
+)
 from .traces import (
     DraftVerificationTrace,
     KnownEntityScope,
@@ -41,7 +50,10 @@ from .voice import LLMVoiceQualityScorer
 
 __all__ = [
     "DEFAULT_EXTRACTION_INSTRUCTIONS",
+    "BestOfNRunResult",
+    "CandidateEvaluation",
     "ContextRenderer",
+    "DraftSanitizer",
     "DraftVerificationTrace",
     "ExtractionConfig",
     "ExtractionOutcome",
@@ -62,6 +74,7 @@ __all__ = [
     "StepRunner",
     "StepTrace",
     "TransactionUsageSummary",
+    "VerificationBlockedError",
     "VocabularyConfig",
     "VocabularyMode",
     "VocabularySnapshot",
