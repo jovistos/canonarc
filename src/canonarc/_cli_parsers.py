@@ -12,6 +12,7 @@ from ._cli_commands import (
     _cmd_import,
     _cmd_inspect,
     _cmd_merge,
+    _cmd_trace_gaps,
     _cmd_tree,
 )
 
@@ -71,6 +72,31 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
     )
     p_ediff.add_argument("--json", action="store_true", help="Output JSON.")
     p_ediff.set_defaults(func=_cmd_epistemic_diff)
+
+    p_trace = sub.add_parser(
+        "trace-gaps",
+        help="Trace epistemic alignment changes between two observers across steps.",
+    )
+    p_trace.add_argument("db_path", help="Path to SQLite database file.")
+    p_trace.add_argument(
+        "observer_a",
+        help="First observer: entity_id, 'a>b' chain, 'public', 'reader', or 'omniscient'.",
+    )
+    p_trace.add_argument(
+        "observer_b",
+        help="Second observer: entity_id, 'a>b' chain, 'public', 'reader', or 'omniscient'.",
+    )
+    p_trace.add_argument("--timeline", default="main", help="Timeline ID (default: main).")
+    p_trace.add_argument("--from-step", type=int, default=0, help="Start step (default: 0).")
+    p_trace.add_argument("--to-step", type=int, default=None, help="End step (default: head).")
+    p_trace.add_argument(
+        "--perspective",
+        default="subjective",
+        choices=["subjective", "omniscient"],
+        help="Comparison perspective (default: subjective).",
+    )
+    p_trace.add_argument("--json", action="store_true", help="Output JSON.")
+    p_trace.set_defaults(func=_cmd_trace_gaps)
 
     p_diff = sub.add_parser("diff", help="Diff active world state between two timelines.")
     p_diff.add_argument("db_path", help="Path to SQLite database file.")

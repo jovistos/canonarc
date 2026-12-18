@@ -267,6 +267,23 @@ class MetadataRepo(Protocol):
 
 
 @runtime_checkable
+class MutationStepIndex(Protocol):
+    """Optional capability advertising the distinct mutation steps in a step range.
+
+    Backends that implement this let trajectory-wide epistemic tooling avoid
+    scanning a dense range of no-op steps.
+    """
+
+    def list_mutation_steps(
+        self,
+        timeline_id: str,
+        *,
+        start_step: int,
+        end_step: int,
+    ) -> list[int]: ...
+
+
+@runtime_checkable
 class SnapshotExportableRepo(Protocol):
     """Optional capability for backends that can export a point-in-time snapshot."""
 

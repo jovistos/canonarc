@@ -11,6 +11,7 @@ from typing import Literal
 from .audit import AuditService, infer_audit_export_format
 from .bible import BibleService, infer_export_format
 from .engine import POVSpec, RetrievalQuery, World, WorldPolicy
+from .epistemics.resolver import ObserverArg
 from .keys import parse_observer_chain
 from .models import TargetType, TimelineInfo
 from .presets import InteractiveFictionAdapter
@@ -163,6 +164,60 @@ def _cmd_epistemic_diff(args: argparse.Namespace) -> int:
                     f"  - [{gap.gap_kind}] {gap.target_type}:{gap.target_key} "
                     f"| A={a_val} | B={b_val}{gt_suffix}"
                 )
+    return 0
+
+
+def _parse_observer_argument(raw: str) -> ObserverArg:
+    token = raw.strip()
+    if token in ("public", "reader", "omniscient"):
+        return token
+    if ">" in token:
+        return tuple(parse_observer_chain(token))
+    return token
+
+
+def _cmd_trace_gaps(args: argparse.Namespace) -> int:
+    with World(
+        args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
+    ) as world:
+        try:
+            tl = world.timeline(args.timeline)
+        except ValueError:
+            print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
+            return 1
+        end_step = (
+            args.to_step if args.to_step is not None else tl.info().head_step
+        )
+        try:
+            report = tl.epistemics.trace_gaps(
+                _parse_observer_argument(args.observer_a),
+                _parse_observer_argument(args.observer_b),
+                from_step=args.from_step,
+                to_step=end_step,
+                perspective=args.perspective,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+    if args.json:
+        print(json.dumps(report.model_dump(), indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"Epistemic trajectory {report.observer_a_label} vs "
+            f"{report.observer_b_label} [timeline={report.timeline_id}, "
+            f"steps={report.start_step}..{report.end_step}]:"
+        )
+        if not report.turning_points:
+            print("  (no epistemic turning points)")
+        else:
+            for point in report.turning_points:
+                print(
+                    f"  - step {point.step} [{point.kind}] "
+                    f"{point.target_type}:{point.target_key} "
+                    f"| A={point.status_a} B={point.status_b}"
+                )
+        print(f"  final diff gaps: {len(report.final_diff.gaps)}")
     return 0
 
 

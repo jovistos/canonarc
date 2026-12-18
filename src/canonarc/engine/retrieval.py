@@ -472,7 +472,7 @@ def _retrieve_episodes(
             limit=candidate_limit,
             observer_filter=(
                 ObserverFilter(
-                    observer_chains=pov.observer_chains,
+                    observer_chains=pov.resolution_chains,
                     mode=pov.pov_mode,
                 )
                 if pov.is_pov

@@ -121,7 +121,7 @@ def collect_pov_known_episode_ids(
         timeline_id,
         cutoff_step,
         ObserverFilter(
-            observer_chains=pov.observer_chains,
+            observer_chains=pov.resolution_chains,
             mode=pov.pov_mode,
         ),
         episode_ids=sorted(provenance_ep_ids),
@@ -130,7 +130,7 @@ def collect_pov_known_episode_ids(
     for ep_id, beliefs in beliefs_by_episode.items():
         non_deceived = [b for b in beliefs if not b.is_deceptive]
         if pov.pov_mode == "all":
-            if len(non_deceived) == len(pov.observer_chains):
+            if len(non_deceived) == len(pov.resolution_chains):
                 known.add(ep_id)
         elif non_deceived:
             known.add(ep_id)
