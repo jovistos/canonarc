@@ -477,8 +477,8 @@ def test_inflection_export_hiding_csv_roundtrip_and_batched_sync(tmp_path: Path)
 
 
 def test_organization_kind_prefix_heading_and_audit_alignment(tmp_path: Path) -> None:
-    from canonarc.audit import _ENTITY_ID_PREFIXES, _entity_id_slug
     from canonarc.bible import _KIND_HEADINGS, _KIND_PREFIXES
+    from canonarc.verify import _ENTITY_ID_PREFIXES, _entity_id_slug
 
     # Every prefix in bible._KIND_PREFIXES is recognized by audit._ENTITY_ID_PREFIXES
     for prefix in _KIND_PREFIXES.values():

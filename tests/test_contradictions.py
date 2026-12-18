@@ -1,484 +1,348 @@
 from __future__ import annotations
 
-from canonarc import EpisodeInput, EpisodeRecord, StepDelta, World
-from canonarc.analysis import (
-    ContradictionDetector,
-    ContradictionRecord,
-    ConversationalAnalysisService,
-    contradictions_to_edge_deltas,
-    contradictions_to_epistemic_updates,
-    detect_contradictions,
+from typing import Any
+
+from canonarc import EpisodeInput, StepDelta, World
+from canonarc.models import (
+    CommitmentRecord,
+    DirectedEdgeRecord,
+    EdgeDelta,
+    EntityDelta,
+    ObservedBehavior,
 )
-from canonarc.models import DirectedEdgeRecord
+from canonarc.tom import ConstraintSpace, ContradictionDetector, ToMService
 
 
-def _commitment_episode(
-    *,
-    episode_id: str = "ep_commit",
-    step: int = 1,
-    metadata: dict | None = None,
-) -> EpisodeRecord:
-    return EpisodeRecord(
-        episode_id=episode_id,
-        predicate="statement",
-        summary="Player A states a public commitment.",
-        step=step,
-        metadata=metadata or {},
-    )
+def _commitment(**overrides: Any) -> CommitmentRecord:
+    values: dict[str, Any] = {
+        "commitment_id": "commit_1",
+        "actor_id": "alice",
+        "predicate": "trust",
+        "polarity": "affirm",
+        "target_ids": ("bob",),
+        "step": 1,
+        "episode_id": "ep_commit",
+    }
+    values.update(overrides)
+    return CommitmentRecord(**values)
 
 
-def _action_episode(
-    *,
-    episode_id: str = "ep_action",
-    step: int = 2,
-    predicate: str = "proposal",
-    metadata: dict | None = None,
-) -> EpisodeRecord:
-    return EpisodeRecord(
-        episode_id=episode_id,
-        predicate=predicate,
-        summary="Player A takes a public action.",
-        step=step,
-        metadata=metadata or {},
-    )
+def _behavior(**overrides: Any) -> ObservedBehavior:
+    values: dict[str, Any] = {
+        "actor_id": "alice",
+        "predicate": "vote",
+        "polarity": "deny",
+        "target_ids": ("bob",),
+        "step": 2,
+        "episode_id": "ep_behavior",
+    }
+    values.update(overrides)
+    return ObservedBehavior(**values)
 
 
-def test_commitment_breach_and_disjunctive_guard() -> None:
-    commitment = _commitment_episode(
-        metadata={
-            "actor_id": "char_a",
-            "committed_targets": [
-                ["char_b", "char_c"],
-                ["char_b", "char_d"],
-            ],
-            "commitment_kind": "intend_include",
-            "scope_key": "round-1",
-        }
-    )
-    fulfilled = _action_episode(
-        metadata={
-            "actor_id": "char_a",
-            "selected_targets": ["char_b", "char_d"],
-            "scope_key": "round-1",
-        }
-    )
-    assert detect_contradictions([commitment, fulfilled]) == []
-
-    breached = _action_episode(
-        episode_id="ep_action_breach",
-        metadata={
-            "actor_id": "char_a",
-            "selected_targets": ["char_b", "char_e"],
-            "scope_key": "round-1",
-        },
-    )
-    records = detect_contradictions([commitment, breached])
-    assert [record.kind for record in records] == ["commitment_breach"]
+def test_commitment_vs_later_behavior_breach() -> None:
+    commitment = _commitment()
+    behavior = _behavior()
+    records = ContradictionDetector().detect([commitment], [behavior])
+    assert len(records) == 1
     record = records[0]
-    assert record.actor_id == "char_a"
-    assert record.target_ids == frozenset({"char_b", "char_e"})
-    assert record.metadata["commitment_target_sets"] == [
-        ["char_b", "char_c"],
-        ["char_b", "char_d"],
-    ]
+    assert record.actor_id == "alice"
+    assert record.kind == "commitment_breach"
+    assert record.prior_step == 1
+    assert record.step == 2
+    assert record.target_ids == ("bob",)
+    assert record.commitment == commitment
+    assert record.behavior == behavior
+    assert record.intervening_episode_ids == ()
+    assert "commitment" in record.summary
+
+    assert ContradictionDetector().detect(
+        [commitment], [_behavior(polarity="affirm")]
+    ) == []
+    assert ContradictionDetector().detect(
+        [commitment], [_behavior(step=0, episode_id="ep_earlier")]
+    ) == []
+    assert ContradictionDetector().detect(
+        [commitment], [_behavior(actor_id="carol")]
+    ) == []
+    assert ContradictionDetector().detect(
+        [commitment], [_behavior(step=1, episode_id="ep_commit")]
+    ) == []
+    assert ContradictionDetector().detect(
+        [commitment], [_behavior(target_ids=("carol",))]
+    ) == []
 
 
-def test_endorse_then_oppose() -> None:
-    commitment = _commitment_episode(
-        metadata={
-            "actor_id": "char_a",
-            "committed_targets": ["char_b", "char_c"],
-            "commitment_kind": "endorse",
-            "scope_key": "r1",
-        }
+def test_polarity_pairs_and_target_overlap() -> None:
+    for commitment_polarity, behavior_polarity in (
+        ("affirm", "deny"),
+        ("deny", "affirm"),
+        ("include", "exclude"),
+        ("exclude", "include"),
+        ("promise", "deny"),
+    ):
+        records = ContradictionDetector().detect(
+            [_commitment(polarity=commitment_polarity)],
+            [_behavior(polarity=behavior_polarity)],
+        )
+        assert [record.kind for record in records] == ["commitment_breach"]
+
+    records = ContradictionDetector().detect(
+        [_commitment(target_ids=("bob", "carol"))],
+        [_behavior(target_ids=("bob", "dave"))],
     )
-    action = _action_episode(
-        predicate="team_vote",
-        metadata={
-            "actor_id": "char_a",
-            "opposed_targets": ["char_a", "char_b", "char_c"],
-            "action_kind": "team_vote",
-            "scope_key": "r1",
-        },
+    assert [record.target_ids for record in records] == [("bob",)]
+
+    records = ContradictionDetector(
+        require_same_predicate=True
+    ).detect(
+        [_commitment(predicate="trust")],
+        [_behavior(predicate="vote")],
     )
-    records = detect_contradictions([commitment, action])
-    assert [record.kind for record in records] == ["endorse_then_oppose"]
-    assert records[0].target_ids == frozenset({"char_a", "char_b", "char_c"})
+    assert records == []
 
 
-def test_endorse_then_oppose_requires_full_non_self_team_coverage() -> None:
-    """Opposing a larger team that still contains an endorsed player is not a contradiction."""
-    commitment = _commitment_episode(
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_1"],
-            "commitment_kind": "endorse",
-            "scope_key": "r1",
-        }
-    )
-    larger_team = _action_episode(
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "opposed_targets": ["player_0", "player_1", "player_4"],
-            "action_kind": "team_vote",
-            "scope_key": "r1",
-        },
-    )
-    assert detect_contradictions([commitment, larger_team]) == []
-
-    full_endorsement = _commitment_episode(
-        episode_id="ep_commit_full",
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_1", "player_4"],
-            "commitment_kind": "endorse",
-            "scope_key": "r2",
-        },
-    )
-    opposing_both = _action_episode(
-        episode_id="ep_action_both",
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "opposed_targets": ["player_1", "player_4"],
-            "action_kind": "team_vote",
-            "scope_key": "r2",
-        },
-    )
-    records = detect_contradictions([full_endorsement, opposing_both])
-    assert [record.kind for record in records] == ["endorse_then_oppose"]
-
-    # Self on the ballot is ignored when computing the required coverage set.
-    opposing_self_and_both = _action_episode(
-        episode_id="ep_action_self_both",
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "opposed_targets": ["player_0", "player_1", "player_4"],
-            "action_kind": "team_vote",
-            "scope_key": "r2",
-        },
-    )
-    records = detect_contradictions([full_endorsement, opposing_self_and_both])
-    assert [record.kind for record in records] == ["endorse_then_oppose"]
-
-
-def test_endorse_then_oppose_uses_same_scope_positive_union() -> None:
-    first = _commitment_episode(
-        episode_id="ep_commit_one",
-        step=1,
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_1"],
-            "commitment_kind": "endorse",
-            "scope_key": "r1",
-        },
-    )
-    second = _commitment_episode(
-        episode_id="ep_commit_two",
-        step=2,
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_4"],
-            "commitment_kind": "endorse",
-            "scope_key": "r1",
-        },
-    )
-    action = _action_episode(
-        episode_id="ep_action_both",
-        step=3,
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "opposed_targets": ["player_0", "player_1", "player_4"],
-            "action_kind": "team_vote",
-            "scope_key": "r1",
-        },
-    )
-    records = detect_contradictions([first, second, action])
-    assert [record.kind for record in records] == ["endorse_then_oppose"]
-    assert records[0].target_ids == frozenset(
-        {"player_0", "player_1", "player_4"}
-    )
-
-    # Only one of the two seats was endorsed, so rejecting the bundle is fine.
-    partial = _commitment_episode(
-        episode_id="ep_commit_partial",
-        step=1,
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_1"],
-            "commitment_kind": "endorse",
-            "scope_key": "r2",
-        },
-    )
-    partial_action = _action_episode(
-        episode_id="ep_action_partial",
-        step=3,
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "opposed_targets": ["player_0", "player_1", "player_4"],
-            "action_kind": "team_vote",
-            "scope_key": "r2",
-        },
-    )
-    assert detect_contradictions([partial, partial_action]) == []
-
-
-def test_intend_exclude_then_support_is_a_contradiction() -> None:
-    commitment = _commitment_episode(
-        metadata={
-            "actor_id": "player_0",
-            "committed_targets": ["player_2"],
-            "commitment_kind": "intend_exclude",
-            "scope_key": "r1",
-        }
-    )
-    action = _action_episode(
-        predicate="team_vote",
-        metadata={
-            "actor_id": "player_0",
-            "approved_targets": ["player_2", "player_3"],
-            "action_kind": "team_vote",
-            "scope_key": "r1",
-        },
-    )
-    records = detect_contradictions([commitment, action])
-    assert [record.kind for record in records] == ["accuse_then_support"]
-    assert records[0].target_ids == frozenset({"player_2", "player_3"})
-
-
-def test_team_vote_against_table_suppresses_stance_reversal() -> None:
+def test_facade_reversal_from_tier_two_edge() -> None:
     edge = DirectedEdgeRecord(
-        source_id="player_0",
-        target_id="player_1",
+        source_id="alice",
+        target_id="bob",
         relation_type="facade",
         state={"stated_stance": 0.8},
         prior_state={"stated_stance": -0.8},
         prior_step=2,
         valid_from_step=5,
-        reason="public_statement",
     )
-    ballot = EpisodeRecord(
-        episode_id="ep_team_vote",
-        predicate="team_vote",
-        summary="Player 1 voted against the approved table team.",
-        step=3,
-        metadata={
-            "team": [0, 1],
-            "votes": [1, 0],
-            "approved": True,
-            "approvers": [0],
-            "rejecters": [1],
-        },
+    records = ContradictionDetector().detect([], [], [edge])
+    assert [record.kind for record in records] == ["facade_reversal"]
+    assert records[0].prior_step == 2
+    assert records[0].step == 5
+    assert records[0].target_ids == ("bob",)
+    assert records[0].commitment is None
+    assert records[0].behavior is None
+
+    same_sign = edge.model_copy(
+        update={"prior_state": {"stated_stance": 0.2}}
     )
-    assert detect_contradictions([ballot], [edge]) == []
+    assert ContradictionDetector().detect([], [], [same_sign]) == []
+    below_threshold = edge.model_copy(
+        update={"prior_state": {"stated_stance": -0.2}}
+    )
+    assert (
+        ContradictionDetector(flip_threshold=1.2).detect(
+            [], [], [below_threshold]
+        )
+        == []
+    )
 
-
-def test_approved_failed_teammate_suppresses_stance_reversal() -> None:
-    edge = DirectedEdgeRecord(
-        source_id="player_0",
-        target_id="player_2",
+    polarity_edge = DirectedEdgeRecord(
+        source_id="alice",
+        target_id="bob",
         relation_type="facade",
-        state={"stated_stance": 0.8},
-        prior_state={"stated_stance": -0.8},
-        prior_step=2,
-        valid_from_step=5,
-        reason="public_statement",
+        state={"polarity": "affirm"},
+        prior_state={"polarity": "deny"},
+        prior_step=1,
+        valid_from_step=3,
     )
-    vote = EpisodeRecord(
-        episode_id="ep_team_vote_approve",
-        predicate="team_vote",
-        summary="The team was approved; Player 2 voted yes.",
-        step=3,
-        metadata={
-            "team": [0, 1],
-            "votes": [1, 1, 1],
-            "approved": True,
-            "vote_records": [
-                {
-                    "actor_id": "player_2",
-                    "approved_targets": ["player_0", "player_1"],
-                    "opposed_targets": [],
-                }
+    assert [
+        record.kind
+        for record in ContradictionDetector().detect([], [], [polarity_edge])
+    ] == ["facade_reversal"]
+
+
+def _seed_timeline() -> World:
+    world = World(":memory:")
+    timeline = world.timeline("main")
+    timeline.commit_step(
+        1,
+        delta=StepDelta(
+            entities=[
+                EntityDelta(
+                    entity_id="alice", canonical_name="Alice", kind="character"
+                ),
+                EntityDelta(
+                    entity_id="bob", canonical_name="Bob", kind="character"
+                ),
+                EntityDelta(
+                    entity_id="carol", canonical_name="Carol", kind="character"
+                ),
+                EntityDelta(
+                    entity_id="dave", canonical_name="Dave", kind="character"
+                ),
             ],
-        },
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_commit",
+                    predicate="statement",
+                    summary="Alice promised to support Bob.",
+                    participants={"alice": "speaker", "bob": "target"},
+                    witnesses=["alice"],
+                )
+            ],
+        ),
     )
-    failed = EpisodeRecord(
-        episode_id="ep_failed_quest",
-        predicate="quest_outcome",
-        summary="The approved team failed.",
-        step=4,
-        metadata={"team": [0, 1], "success": False, "num_fails": 1},
+    timeline.commit_step(
+        2,
+        delta=StepDelta(
+            episodes=[
+                EpisodeInput(
+                    episode_id="ep_direct",
+                    predicate="revelation",
+                    summary="Bob was seen meeting a rival.",
+                    participants={"bob": "actor"},
+                    witnesses=["alice"],
+                ),
+                EpisodeInput(
+                    episode_id="ep_testimony",
+                    predicate="revelation",
+                    summary="Carol was seen meeting a stranger.",
+                    participants={"carol": "actor"},
+                    witnesses=["bob"],
+                ),
+            ]
+        ),
     )
-    assert detect_contradictions([vote, failed], [edge]) == []
-
-
-def test_accuse_then_support_and_forced_hammer_exemption() -> None:
-    commitment = _commitment_episode(
-        metadata={
-            "actor_id": "char_a",
-            "committed_targets": ["char_b"],
-            "commitment_kind": "accuse",
-            "scope_key": "r2",
-        }
+    # Alice never witnessed ep_testimony, but she is told about it.
+    timeline.epistemics.record_belief(
+        2,
+        observer_chain=["alice"],
+        target_type="episode",
+        target_key="ep_testimony",
+        source="testimony",
+        believed_payload={"summary": "Bob told Alice about Carol's stranger."},
     )
-    forced_action = _action_episode(
-        predicate="team_vote",
-        metadata={
-            "actor_id": "char_a",
-            "approved_targets": ["char_b", "char_c"],
-            "action_kind": "team_vote",
-            "forced": True,
-            "scope_key": "r2",
-        },
-    )
-    assert detect_contradictions([commitment, forced_action]) == []
-
-    normal_action = _action_episode(
-        episode_id="ep_action_normal",
-        predicate="team_vote",
-        metadata={
-            "actor_id": "char_a",
-            "approved_targets": ["char_b", "char_c"],
-            "action_kind": "team_vote",
-            "scope_key": "r2",
-        },
-    )
-    records = detect_contradictions([commitment, normal_action])
-    assert [record.kind for record in records] == ["accuse_then_support"]
+    return world
 
 
-def test_stance_reversal_suppressed_by_intervening_evidence() -> None:
-    edge = DirectedEdgeRecord(
-        source_id="char_a",
-        target_id="char_b",
-        relation_type="facade",
-        state={"stated_stance": 0.8},
-        prior_state={"stated_stance": -0.8},
-        prior_step=2,
-        valid_from_step=5,
-        reason="public_statement",
-    )
-    records = detect_contradictions([], [edge])
-    assert [record.kind for record in records] == ["stance_reversal"]
-    assert records[0].target_ids == frozenset({"char_b"})
+def test_pov_grounded_intervening_evidence_suppresses_only_what_actor_knows() -> None:
+    world = _seed_timeline()
+    try:
+        timeline = world.timeline("main")
+        service = ToMService(timeline)
+        commitments = [
+            _commitment(
+                commitment_id="commit_bob",
+                target_ids=("bob",),
+                episode_id="ep_commit",
+            ),
+            _commitment(
+                commitment_id="commit_carol",
+                target_ids=("carol",),
+                episode_id="ep_commit",
+            ),
+            _commitment(
+                commitment_id="commit_dave",
+                target_ids=("dave",),
+                episode_id="ep_commit",
+            ),
+        ]
+        behaviors = [
+            _behavior(
+                target_ids=("bob",), step=4, episode_id="ep_action_bob"
+            ),
+            _behavior(
+                target_ids=("carol",), step=4, episode_id="ep_action_carol"
+            ),
+            _behavior(
+                target_ids=("dave",), step=4, episode_id="ep_action_dave"
+            ),
+        ]
+        records = service.detect_contradictions(
+            commitments, behaviors, at_step=4
+        )
+        # Bob: Alice witnessed ep_direct. Carol: Alice received ep_testimony.
+        # Dave: no visible intervening episode, so the breach stands.
+        assert [record.target_ids for record in records] == [("dave",)]
 
-    intervening = EpisodeRecord(
-        episode_id="ep_reveal",
-        predicate="revelation",
-        summary="New public evidence implicates char_b.",
-        step=3,
-        metadata={"incriminating_entity_ids": ["char_b"]},
-    )
-    suppressed = detect_contradictions([intervening], [edge])
-    assert suppressed == []
-
-    # An explicit custom predicate has the same suppression contract.
-    detector = ContradictionDetector(
-        intervening_evidence_predicate=lambda episodes, target, after, before: True
-    )
-    assert detector.detect([], [edge]) == []
-
-
-def test_persistence_helpers_aggregate_counts_and_emit_inference_updates() -> None:
-    record = ContradictionRecord(
-        contradiction_id="contra_one",
-        kind="commitment_breach",
-        actor_id="char_a",
-        target_ids=frozenset({"char_b"}),
-        commitment_step=1,
-        action_step=3,
-        commitment_episode_id="ep_commit",
-        action_episode_id="ep_action",
-        severity=0.8,
-        summary="char_a promised char_b but selected someone else.",
-    )
-    existing = DirectedEdgeRecord(
-        source_id="observer",
-        target_id="char_a",
-        relation_type="contradiction",
-        state={
-            "count": 1,
-            "cumulative_severity": 0.5,
-            "kinds": {"endorse_then_oppose": 1},
-            "evidence": ["earlier flip"],
-        },
-    )
-    deltas = contradictions_to_edge_deltas(
-        "observer", [record], existing_edges=[existing]
-    )
-    assert len(deltas) == 1
-    delta = deltas[0]
-    assert delta.source_id == "observer"
-    assert delta.target_id == "char_a"
-    assert delta.relation_type == "contradiction"
-    assert delta.caused_by_episode_id == "ep_action"
-    assert delta.state["count"] == 2
-    assert delta.state["cumulative_severity"] == 1.3
-    assert delta.state["latest_kind"] == "commitment_breach"
-    assert delta.state["evidence"] == [
-        "earlier flip",
-        "char_a promised char_b but selected someone else.",
-    ]
-
-    updates = contradictions_to_epistemic_updates("observer", [record])
-    assert len(updates) == 1
-    update = updates[0]
-    assert update.target_type == "edge"
-    assert update.source == "inference"
-    assert update.scope == "chain"
-    assert update.observer_chain == ["observer"]
-    assert update.target_key == "observer:contradiction->char_a"
-    assert update.believed_payload is not None
-    assert update.believed_payload["count"] == 1
+        # The same records without a timeline cannot see intervening evidence.
+        assert len(
+            ContradictionDetector().detect(commitments, behaviors)
+        ) == 3
+        # The actor's POV, not the omniscient store, determines suppression.
+        assert len(timeline.snapshot(4, include_episodes=True).episodes) >= 2
+    finally:
+        world.close()
 
 
-def test_analysis_service_detects_contradictions_on_timeline() -> None:
+def test_tom_service_detects_facade_reversal_on_timeline() -> None:
     world = World(":memory:")
     try:
         timeline = world.timeline("main")
         timeline.commit_step(
             1,
             delta=StepDelta(
-                episodes=[
-                    EpisodeInput(
-                        episode_id="ep_commit_service",
-                        predicate="statement",
-                        summary="A promised to include B.",
-                        metadata={
-                            "actor_id": "char_a",
-                            "committed_targets": ["char_b"],
-                            "commitment_kind": "intend_include",
-                            "scope_key": "r",
-                        },
-                    )
+                entities=[
+                    EntityDelta(
+                        entity_id="alice", canonical_name="Alice", kind="character"
+                    ),
+                    EntityDelta(
+                        entity_id="bob", canonical_name="Bob", kind="character"
+                    ),
                 ]
             ),
         )
         timeline.commit_step(
             2,
             delta=StepDelta(
-                episodes=[
-                    EpisodeInput(
-                        episode_id="ep_action_service",
-                        predicate="proposal",
-                        summary="A selected C instead.",
-                        metadata={
-                            "actor_id": "char_a",
-                            "selected_targets": ["char_c"],
-                            "scope_key": "r",
-                        },
+                edges=[
+                    EdgeDelta(
+                        source_id="alice",
+                        target_id="bob",
+                        relation_type="facade",
+                        state={"stated_stance": 0.8},
                     )
                 ]
             ),
         )
-        records = ConversationalAnalysisService(timeline).detect_contradictions()
-        assert [record.kind for record in records] == ["commitment_breach"]
-        assert records[0].actor_id == "char_a"
+        timeline.commit_step(
+            5,
+            delta=StepDelta(
+                edges=[
+                    EdgeDelta(
+                        source_id="alice",
+                        target_id="bob",
+                        relation_type="facade",
+                        state={"stated_stance": -0.8},
+                    )
+                ]
+            ),
+        )
+        records = ToMService(timeline).detect_facade_reversals(at_step=5)
+        assert [record.kind for record in records] == ["facade_reversal"]
+        assert records[0].actor_id == "alice"
+        assert records[0].target_ids == ("bob",)
     finally:
         world.close()
 
 
+def test_tom_service_writes_constraint_space_edges_to_epistemics() -> None:
+    world = World(":memory:")
+    try:
+        timeline = world.timeline("main")
+        timeline.commit_step(
+            1,
+            delta=StepDelta(
+                entities=[
+                    EntityDelta(
+                        entity_id="alice", canonical_name="Alice", kind="character"
+                    ),
+                    EntityDelta(
+                        entity_id="bob", canonical_name="Bob", kind="character"
+                    ),
+                ]
+            ),
+        )
+        space = ConstraintSpace.from_label_counts(
+            ["alice", "bob"],
+            {"loyal": 1, "traitor": 1},
+            pinned_labels={"alice": {"loyal"}},
+        )
+        updates = ToMService(timeline).record_constraint_edges(
+            space, "alice", at_step=2
+        )
+        assert updates
+        assert all(update.target_type == "edge" for update in updates)
+        beliefs = timeline.epistemics.resolve_pov(["alice"], at_step=2)
+        keys = {belief.target_key for belief in beliefs if belief.target_type == "edge"}
+        assert "alice:inferred_role->bob" in keys
+    finally:
+        world.close()

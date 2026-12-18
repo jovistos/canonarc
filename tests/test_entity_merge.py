@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 
 from canonarc import AliasRecord, EntityRecord, EpisodeRecord, StepDelta, VoiceExemplar, World
-from canonarc.audit import AuditService, DuplicateCandidate
 from canonarc.cli import main as cli_main
 from canonarc.engine import RetrievalQuery
 from canonarc.models import EdgeDelta, EntityDelta, EntityMergeReport
+from canonarc.verify import DuplicateCandidate, VerificationService
 from canonarc.workflows.extraction import normalize_delta_for_timeline
 from compat import apply_delta
 
@@ -112,7 +112,7 @@ def test_merge_normalize_delta_redirects_retired_id() -> None:
 def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
     with World(":memory:") as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         tl.entities.register(
             EntityRecord(entity_id="char_darcy", canonical_name="Fitzwilliam Darcy"),
             aliases=[AliasRecord(alias="Mr. Darcy", entity_id="char_darcy", kind="epithet")],
@@ -142,7 +142,7 @@ def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
         )
 
         # Audit detects near-duplicate before merge
-        pre_audit = audit.audit_step(0, include_rules=["near_duplicate_entity"])
+        pre_audit = audit.verify_step(0, include_rules=["near_duplicate_entity"])
         assert any(i.code == "near_duplicate_entity" for i in pre_audit.issues)
 
         report = tl.entities.merge("char_mr_darcy", "char_darcy", step=2)
@@ -165,10 +165,10 @@ def test_merge_edge_migration_collision_self_loop_and_audit_compat() -> None:
         assert elizabeth_edge.reason is not None
 
         # Post-merge audit: no near-duplicate and no unexplained register flip
-        post_audit = audit.audit_step(
+        post_audit = audit.verify_step(
             2, include_rules=["near_duplicate_entity", "unexplained_register_flip"]
         )
-        assert post_audit.issues == []
+        assert post_audit.issues == ()
 
 
 def test_merge_duplicate_wins_strategy_and_location_refs() -> None:
@@ -336,7 +336,7 @@ def test_cli_merge_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
     with World(":memory:") as world:
         tl = world.timeline("main")
-        audit = AuditService(tl)
+        audit = VerificationService(tl)
         # Post-glossary step=0: richer entity 'char_darcy' sorts AFTER sparse stub 'char_a_mr_darcy'
         # alphabetically, but richness tie-breaking should still elect 'char_darcy' as canonical_id.
         tl.entities.register(
@@ -374,8 +374,8 @@ def test_find_duplicate_candidates_and_two_line_merge_workflow() -> None:
         )
 
         # Default audit_step at head_step=3 misses older duplicates because check_all_entities=False
-        default_audit = audit.audit_step(3, include_rules=["near_duplicate_entity"])
-        assert default_audit.issues == []
+        default_audit = audit.verify_step(3, include_rules=["near_duplicate_entity"])
+        assert default_audit.issues == ()
 
         # find_duplicate_candidates() defaults to head_step and scans the full active roster
         candidates = audit.find_duplicate_candidates()
@@ -431,7 +431,7 @@ def test_audit_report_duplicate_candidates_and_session_isolation() -> None:
             step=2,
         )
 
-        report = AuditService(tl).audit_timeline(include_rules=["near_duplicate_entity"])
+        report = VerificationService(tl).verify_timeline(include_rules=["near_duplicate_entity"])
         all_cands = report.duplicate_candidates()
         assert len(all_cands) >= 2
         assert all_cands[0].score == 100.0
@@ -444,13 +444,13 @@ def test_audit_report_duplicate_candidates_and_session_isolation() -> None:
             ("char_arthur_dup", "char_arthur")
         ]
 
-        # Branch isolation via Timeline + AuditService.find_duplicate_candidates()
+        # Branch isolation via Timeline + VerificationService.find_duplicate_candidates()
         branch = tl.branch(2, "cleaned")
         branch.entities.merge("char_arthur_dup", "char_arthur", step=3)
         branch.entities.merge("char_arthur_typo", "char_arthur", step=3)
 
-        assert AuditService(branch).find_duplicate_candidates() == []
-        assert len(AuditService(tl).find_duplicate_candidates()) >= 2
+        assert VerificationService(branch).find_duplicate_candidates() == []
+        assert len(VerificationService(tl).find_duplicate_candidates()) >= 2
 
 
 def test_cli_duplicates_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -4,17 +4,17 @@ import json
 from typing import Any
 
 from canonarc import EpisodeRecord, EpistemicUpdate, POVSpec, StepDelta, Timeline, World, WorldPlugins
-from canonarc.analysis import (
-    build_recap_overhearing_prompt,
-    detect_joining_participants,
-    find_unobserved_episodes,
-    link_recap_or_overhearing,
-)
 from canonarc.engine import RetrievalQuery
 from canonarc.extractors import TokenUsage
 from canonarc.models import EntityDelta
 from canonarc.observability import CoLocationObservabilityPolicy
 from canonarc.presets import ConversationalAdapter, conversational_config
+from canonarc.tom import (
+    build_recap_overhearing_prompt,
+    detect_joining_participants,
+    find_unobserved_episodes,
+    link_recap_or_overhearing,
+)
 
 
 def _seed_conversation_timeline() -> Timeline:
@@ -463,7 +463,7 @@ def test_build_recap_overhearing_prompt_format() -> None:
     assert "sounds like a great plan" in prompt.lower()
     assert '"relayed_summary"' in prompt
 
-    from canonarc.analysis.conversational import _LINKER_SYSTEM_PROMPT
+    from canonarc.tom.recap import _LINKER_SYSTEM_PROMPT
 
     assert "substantive claim" in _LINKER_SYSTEM_PROMPT.lower()
     assert "bare topic mention" in _LINKER_SYSTEM_PROMPT.lower()
@@ -748,8 +748,8 @@ def test_link_recap_completeness_metadata_and_default_partial() -> None:
             top_k_episodes=10,
         ),
     )
-    assert ctx.view.episode_provenance["ep_vault"].recap_completeness == "full"
-    assert ctx.view.episode_provenance["ep_distrust"].recap_completeness == "partial"
+    assert ctx.view.episode_provenance["ep_vault"].recap_completeness == "full"  # type: ignore[union-attr]
+    assert ctx.view.episode_provenance["ep_distrust"].recap_completeness == "partial"  # type: ignore[union-attr]
     rendered = ConversationalAdapter().render(ctx)
     assert (
         "[Turn 2: 1 turn occurred while absent/unobserved; reported at Turn 3 (1 full, 1 partial)]"
@@ -764,7 +764,7 @@ def test_link_recap_completeness_metadata_and_default_partial() -> None:
 
 def test_link_recap_multi_turn_window_and_prior_turns() -> None:
     """Configurable recap_window_steps detects delayed recaps on post-join turns and passes prior_turns context."""
-    from canonarc.analysis import detect_recently_joined_participants
+    from canonarc.tom import detect_recently_joined_participants
 
     tl = _seed_conversation_timeline()
     # Turn 3: Charlie joins and asks what he missed (no recap yet).

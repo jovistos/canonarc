@@ -12,15 +12,15 @@ from canonarc import (
     Timeline,
     World,
 )
-from canonarc.analysis import (
-    GoalInferenceResult,
-    JointAssignmentSpace,
-    SubsetCountConstraint,
-    infer_actor_goals,
-)
 from canonarc.extractors import TokenUsage
 from canonarc.models import EntityDelta
 from canonarc.presets import conversational_config
+from canonarc.tom import (
+    ConstraintSpace,
+    GoalInferenceResult,
+    SubsetCountConstraint,
+    infer_actor_goals,
+)
 
 ROLE_COUNTS = {"Merlin": 1, "Servant": 2, "Assassin": 1, "Minion": 1}
 GOOD = {"Merlin", "Servant"}
@@ -53,8 +53,8 @@ class _StubJsonClient:
         return json.dumps(response), TokenUsage(prompt_tokens=10, completion_tokens=5)
 
 
-def _servant_space() -> JointAssignmentSpace:
-    return JointAssignmentSpace.from_label_counts(
+def _servant_space() -> ConstraintSpace:
+    return ConstraintSpace.from_label_counts(
         PLAYERS,
         ROLE_COUNTS,
         pinned_labels={"player_0": {"Servant"}},
@@ -127,12 +127,12 @@ def _seed_goal_timeline() -> Timeline:
 
 
 # ---------------------------------------------------------------------------
-# JointAssignmentSpace
+# ConstraintSpace
 # ---------------------------------------------------------------------------
 
 
 def test_from_label_counts_enumerates_and_pins_roles() -> None:
-    base = JointAssignmentSpace.from_label_counts(PLAYERS, ROLE_COUNTS)
+    base = ConstraintSpace.from_label_counts(PLAYERS, ROLE_COUNTS)
     assert len(base.assignments) == 60
     assert base.support_size() == 60
 
@@ -145,7 +145,7 @@ def test_from_label_counts_enumerates_and_pins_roles() -> None:
         "player_1": {"Assassin", "Minion"},
         "player_2": {"Assassin", "Minion"},
     }
-    merlin = JointAssignmentSpace.from_label_counts(
+    merlin = ConstraintSpace.from_label_counts(
         PLAYERS, ROLE_COUNTS, pinned_labels=merlin_pins
     )
     assert len(merlin.assignments) == 2
@@ -157,7 +157,7 @@ def test_from_label_counts_enumerates_and_pins_roles() -> None:
         "player_3": GOOD,
         "player_4": GOOD,
     }
-    evil = JointAssignmentSpace.from_label_counts(
+    evil = ConstraintSpace.from_label_counts(
         PLAYERS, ROLE_COUNTS, pinned_labels=evil_pins
     )
     # Self Assassin, teammate Minion, and Merlin among the three Good players.
@@ -239,7 +239,7 @@ def test_soft_likelihood_floor_prevents_zero_lock() -> None:
 
 
 def test_from_assignments_and_entity_likelihoods() -> None:
-    space = JointAssignmentSpace.from_assignments(
+    space = ConstraintSpace.from_assignments(
         ["a", "b"],
         [
             {"a": "x", "b": "y"},
@@ -326,7 +326,7 @@ def test_closed_set_goal_inference_commits_edge_and_hides_secrets() -> None:
         and belief.source == "inference"
     ]
     assert inferred
-    assert inferred[0].believed_value["map_hypothesis"] == "Bob wants to steal the vault contents"
+    assert inferred[0].believed_value["map_hypothesis"] == "Bob wants to steal the vault contents"  # type: ignore[index]
 
 
 def test_open_set_goal_inference_uses_two_calls_and_null_hypothesis() -> None:

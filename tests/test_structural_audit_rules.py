@@ -3,18 +3,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from canonarc import EntityRecord, StepDelta, World, WorldPolicy
-from canonarc.audit import (
-    AuditContext,
-    AuditService,
-    OmissionGuardRule,
-    PlaceholderPreservationRule,
-    UntranslatedSourceRule,
-    default_audit_rules,
-)
 from canonarc.engine import RetrievalQuery
 from canonarc.models import EntityDelta
 from canonarc.policy import TextPolicy
 from canonarc.text_masking import COMMON_MARKUP_PATTERNS, COMMON_PLACEHOLDER_PATTERNS
+from canonarc.verify import (
+    OmissionGuardRule,
+    PlaceholderPreservationRule,
+    UntranslatedSourceRule,
+    VerificationService,
+    VerifyContext,
+    default_verification_rules,
+)
 
 
 def _make_ctx(
@@ -24,8 +24,8 @@ def _make_ctx(
     ignore_patterns=(),
     entities: tuple[EntityRecord, ...] = (),
     lang: str | None = "sr-Latn",
-) -> AuditContext:
-    return AuditContext(
+) -> VerifyContext:
+    return VerifyContext(
         timeline_id="main",
         step=1,
         source_text=source_text,
@@ -36,8 +36,8 @@ def _make_ctx(
     )
 
 
-def test_default_audit_rules_keeps_structural_rules_opt_in() -> None:
-    names = {r.name for r in default_audit_rules()}
+def test_default_verification_rules_keeps_structural_rules_opt_in() -> None:
+    names = {r.name for r in default_verification_rules()}
     assert "placeholder_preservation" not in names
     assert "untranslated_source" not in names
     assert "omission_guard" not in names
@@ -176,7 +176,7 @@ def test_untranslated_source_exempts_short_lines_and_allowed_entity_names() -> N
     assert rule.check(_make_ctx("OK, Arthur!", "OK, Arthur!")) == []
 
     # Line consisting mainly of exempt entity names
-    ent = EntityRecord(
+    ent = EntityRecord(  # type: ignore[call-arg]
         entity_id="loc_new_york",
         timeline_id="main",
         kind="location",
@@ -261,17 +261,17 @@ def test_omission_guard_strips_ignored_markup_before_ratio() -> None:
 
 
 # ---------------------------------------------------------------------------
-# End-to-end unified pre-commit gate via StepTransaction.audit_draft()
+# End-to-end unified pre-commit gate via StepTransaction.verify_draft()
 # ---------------------------------------------------------------------------
 
 
 def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path: Path) -> None:
-    world = World(str(tmp_path / "unified_qa.db"), policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))
+    world = World(str(tmp_path / "unified_qa.db"), policy=WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS)))  # type: ignore[arg-type]
     tl = world.timeline("main")
-    audit = AuditService(
+    audit = VerificationService(
         tl,
         rules=[
-            *default_audit_rules(),
+            *default_verification_rules(),
             PlaceholderPreservationRule(patterns=COMMON_PLACEHOLDER_PATTERNS),
             UntranslatedSourceRule(),
             OmissionGuardRule(),
@@ -303,7 +303,7 @@ def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path:
             "[[SLIKA_1]] Phoebe otvori teška hrastova vrata i pogleda niz hodnik "
             "gde je stražar čekao sa mesinganim ključem."
         )
-        r1 = audit.audit_draft(tx.context, bad_draft, label="v1", source_text=tx.text)
+        r1 = audit.verify_draft(tx.context, bad_draft, label="v1", source_text=tx.text)
         assert not r1.passed
         codes = {i.code for i in r1.issues}
         assert "exonym_leak" in codes
@@ -320,7 +320,7 @@ def test_tx_audit_draft_unified_terminology_and_structural_repair_loop(tmp_path:
             "[[IMG_1]] Fibi otvori teška hrastova vrata i pogleda niz hodnik "
             "gde je {guard_name} čekao sa mesinganim ključem."
         )
-        r2 = audit.audit_draft(tx.context, good_draft, label="v2", source_text=tx.text)
+        r2 = audit.verify_draft(tx.context, good_draft, label="v2", source_text=tx.text)
         assert r2.passed
         assert r2.format_repair_instructions() == ""
 
