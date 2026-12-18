@@ -160,6 +160,130 @@ class BibleSyncReport(BaseModel):
         return "\n".join(parts)
 
 
+class BibleGlossarySuggestion(BaseModel):
+    """Aggregated terminology drift suggesting a locked target name for an entity."""
+
+    entity_id: str
+    canonical_name: str = ""
+    kind: str = "character"
+    target_name: str
+    base_attributes: dict[str, Any] = Field(default_factory=dict)
+    issue_codes: tuple[str, ...] = ()
+    occurrence_count: int = 1
+    steps: tuple[int, ...] = ()
+    rationale: str = ""
+
+
+class BibleRegisterEdgeSuggestion(BaseModel):
+    """Aggregated register drift suggesting a dyadic edge state lock."""
+
+    source_id: str
+    target_id: str
+    relation_type: str = "stance"
+    state: dict[str, Any] = Field(default_factory=dict)
+    issue_codes: tuple[str, ...] = ()
+    occurrence_count: int = 1
+    steps: tuple[int, ...] = ()
+    rationale: str = ""
+
+
+class BibleDriftProposal(BaseModel):
+    """Structured glossary and register-edge patches derived from verification scorecards."""
+
+    timeline_id: str = "main"
+    at_step: int = 0
+    min_occurrences: int = 2
+    scorecard_count: int = 0
+    glossary: list[BibleGlossarySuggestion] = Field(default_factory=list)
+    register_edges: list[BibleRegisterEdgeSuggestion] = Field(default_factory=list)
+
+    @property
+    def exonym_locks(self) -> list[BibleGlossarySuggestion]:
+        """Alias for the aggregated glossary/exonym lock suggestions."""
+        return self.glossary
+
+    @property
+    def edge_patches(self) -> list[BibleRegisterEdgeSuggestion]:
+        """Alias for the aggregated dyadic register edge suggestions."""
+        return self.register_edges
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.glossary or self.register_edges)
+
+    def summary(self) -> str:
+        if not self.has_changes:
+            return (
+                "Bible drift proposal: no repeated terminology or register issues "
+                f"({self.scorecard_count} scorecard(s) scanned)."
+            )
+        parts = [
+            (
+                "Bible drift proposal: "
+                f"{len(self.glossary)} glossary lock(s), "
+                f"{len(self.register_edges)} register edge patch(es) "
+                f"from {self.scorecard_count} scorecard(s) "
+                f"(min_occurrences={self.min_occurrences})."
+            )
+        ]
+        for suggestion in self.glossary:
+            parts.append(
+                f"  - glossary: {suggestion.entity_id} -> target_name='{suggestion.target_name}' "
+                f"({suggestion.occurrence_count}x; {', '.join(suggestion.issue_codes)})"
+            )
+        for edge in self.register_edges:
+            parts.append(
+                f"  - edge: {edge.source_id} -[{edge.relation_type}]-> {edge.target_id}: "
+                f"{edge.state} ({edge.occurrence_count}x; {', '.join(edge.issue_codes)})"
+            )
+        return "\n".join(parts)
+
+    def to_bible_document(self) -> dict[str, Any]:
+        """Returns a JSON-bible patch document consumable by ``BibleService.sync*``."""
+        entities: list[dict[str, Any]] = []
+        for suggestion in self.glossary:
+            base_attributes = dict(suggestion.base_attributes)
+            base_attributes["target_name"] = suggestion.target_name
+            entities.append(
+                {
+                    "entity_id": suggestion.entity_id,
+                    "kind": suggestion.kind,
+                    "canonical_name": suggestion.canonical_name or suggestion.entity_id,
+                    "base_attributes": base_attributes,
+                }
+            )
+        edges = [
+            {
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "relation_type": edge.relation_type,
+                "state": dict(edge.state),
+            }
+            for edge in self.register_edges
+        ]
+        return {
+            "schema_version": BIBLE_SCHEMA_VERSION,
+            "timeline_id": self.timeline_id,
+            "at_step": self.at_step,
+            "entities": entities,
+            "edges": edges,
+        }
+
+    def to_bible_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(
+            self.to_bible_document(), indent=indent, ensure_ascii=False
+        ) + "\n"
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return self.model_dump_json(indent=indent)
+
+    def write_bible_patch(self, path: str | Path) -> Path:
+        out_path = Path(path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(self.to_bible_json(), encoding="utf-8")
+        return out_path
+
+
 class _ParsedEntityEntry(BaseModel):
     entity: EntityRecord
     aliases: list[AliasRecord] = Field(default_factory=list)
