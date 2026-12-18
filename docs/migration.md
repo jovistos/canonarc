@@ -73,13 +73,13 @@
 
 ---
 
-## 4. Upgrading from `0.3` to `0.4`
+## 4. Layer 3 Consolidation & `counterarc` Extraction
 
-`0.4` removes the game-theory/social-deduction stack from the core package and
-consolidates the remaining tools into two Layer 3 packages. The extracted files
-live in the separate `counterarc` project.
+The game-theory/social-deduction stack has been removed from the core package
+and the remaining tools have been consolidated into two Layer 3 packages. The
+extracted files live in the separate `counterarc` project.
 
-| `0.3` API | `0.4` Equivalent |
+| Previous (`0.3`) API | Current Equivalent |
 | :--- | :--- |
 | `canonarc.analysis` (presence, recap, inference, contradictions) | `canonarc.tom` (`ToMService` and module-level helpers) |
 | `canonarc.analysis.contradictions` (`StatedCommitment`, say-vs-do / stance reversal) | `canonarc.tom.ContradictionDetector` over `CommitmentRecord` / `ObservedBehavior` / `ContradictionRecord` |

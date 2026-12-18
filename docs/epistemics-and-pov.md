@@ -635,8 +635,8 @@ assert cohort.always_absent == ("char_sally",)
 ## 10. Theory-of-Mind Toolkit (`canonarc.tom`)
 
 Theory-of-Mind reasoning also needs to work *backward* from observed actions and
-group constraints toward hidden goals, roles, and commitments. `0.4` keeps the
-domain-general primitives in `canonarc.tom` (all built strictly on the public
+group constraints toward hidden goals, roles, and commitments. `canonarc.tom`
+provides the domain-general primitives (all built strictly on the public
 `Timeline` API):
 
 - physical presence/absence cohorts and recap/overhearing linking (section 9),

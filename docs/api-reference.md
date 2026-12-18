@@ -2271,8 +2271,7 @@ from canonarc.tom import (
 `canonarc.tom` is the domain-general Layer 3 Theory-of-Mind toolkit. All helpers
 consume only the public `Timeline` surface (snapshots, retrieval, epistemics,
 policy) and never reach into `.store`. Game-theory, speech-act, and
-hidden-role/social-deduction modules moved to the separate `counterarc` project
-in `0.4`.
+hidden-role/social-deduction modules live in the separate `counterarc` project.
 
 ### Presence, absence cohorts & recap linking
 
