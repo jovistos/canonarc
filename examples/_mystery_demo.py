@@ -46,6 +46,7 @@ from canonarc.keys import alias_subject_key
 from canonarc.models import EdgeDelta, EntityDelta, TimelineInfo
 from canonarc.policy import DEFAULT_EPISODIC_POLICY, DEFAULT_WORLD_POLICY
 from canonarc.presets import InteractiveFictionAdapter
+from canonarc.verify import VerificationScorecard, VerificationService, default_verification_rules
 from canonarc.workflows import StepRunner
 
 # The walkthrough narrates secondhand reveals verbatim; opt into verbatim testimony rendering.
@@ -1556,6 +1557,122 @@ class MysteryDemoSession:
     # ------------------------------------------------------------------
     # Step 9: 14-Point Automated Epistemic QA Audit & Telemetry Summary
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Step 10: Unified Verification, Audience POVs & Speculative Tracing
+    # ------------------------------------------------------------------
+    def run_step10_verification_speculation_tour(self) -> None:
+        """Demonstrates canonarc.verify, POVSpec.public(), timeline.speculate(), and trace_gaps()."""
+        with World(":memory:", policy=_DEMO_POLICY) as world:
+            tl = world.timeline("main")
+            tl.entities.register(
+                EntityRecord(entity_id="char_clara", canonical_name="Detective Clara"),
+                step=0,
+            )
+            tl.entities.register(
+                EntityRecord(entity_id="char_vance", canonical_name="Lord Vance"),
+                aliases=[
+                    AliasRecord(
+                        alias="the courier",
+                        entity_id="char_vance",
+                        kind="disguise",
+                        persona_name="The Courier",
+                    )
+                ],
+                step=0,
+            )
+
+            # Full Tier 1-6 speculative overlay: nothing below touches parent storage.
+            with tl.speculate(label="verification-tour") as spec:
+                spec.commit_step(
+                    1,
+                    delta=StepDelta(
+                        episodes=[
+                            EpisodeInput(
+                                episode_id="ep_tour_secret",
+                                predicate="event",
+                                summary="Lord Vance picked the vault lock.",
+                                participants={"char_vance": "actor"},
+                                salience=9.0,
+                            )
+                        ]
+                    ),
+                )
+                spec.epistemics.record_belief(
+                    1,
+                    observer_chain=["char_vance"],
+                    target_type="episode",
+                    target_key="ep_tour_secret",
+                    source="perception",
+                )
+                spec.epistemics.record_common_knowledge(
+                    2,
+                    public=True,
+                    target_type="episode",
+                    target_key="ep_tour_secret",
+                    source="testimony",
+                    believed_payload={"summary": "The courier delivered a sealed parcel."},
+                    is_deceptive=True,
+                )
+
+                public_ctx = spec.retrieve_context(
+                    2,
+                    RetrievalQuery(
+                        text="Clara met the courier.",
+                        pov=POVSpec.public(),
+                        top_k_episodes=0,
+                    ),
+                )
+                public_ids = {entity.entity_id for entity in public_ctx.entities}
+                assert "char_vance" not in public_ids
+                assert "masked:char_vance" in public_ids
+
+                trajectory = spec.epistemics.trace_gaps(
+                    "char_vance", POVSpec.public(), from_step=0, to_step=2
+                )
+                assert any(
+                    point.kind == "deception_started" for point in trajectory.turning_points
+                )
+
+                verifier = VerificationService(
+                    spec, rules=default_verification_rules()
+                )
+                with spec.step(
+                    3,
+                    RetrievalQuery(
+                        text="Clara met the courier.",
+                        pov=POVSpec.single("char_clara"),
+                    ),
+                ) as tx:
+                    scorecard = verifier.verify_draft(
+                        tx.context,
+                        "Lord Vance picked the vault lock.",  # leaks the masked real name
+                        source_text="The courier picked the vault lock.",
+                        author_pov=POVSpec.single("char_vance"),
+                        observer_povs=(POVSpec.public(),),
+                    )
+                    assert isinstance(scorecard, VerificationScorecard)
+                    assert not scorecard.passed
+                    assert scorecard.format_repair_instructions()
+                    tx.stage_delta(StepDelta())
+
+                spec.discard()
+
+            # The parent timeline never saw any speculative write.
+            assert tl.info().head_step == 0
+
+        display(HTML(
+            "<div style='font-family:system-ui,sans-serif;padding:10px 14px;"
+            "border:1px solid #86efac;background:#f0fdf4;border-radius:8px;"
+            "color:#166534;font-size:13px;'>"
+            "&#x2705; <b>Step 10 complete:</b> VerificationScorecard caught the masked "
+            "real-name leak; <code>POVSpec.public()</code> stayed restricted; "
+            "<code>trace_gaps()</code> found the deception; "
+            "<code>speculate()</code> discarded with zero parent writes."
+            "</div>"
+        ))
+        print(scorecard.summary())
+        print(trajectory.final_diff.model_dump_json(indent=2)[:400])
+
     def run_step9_qa_audit(self) -> None:
         assert self.engine is not None
         engine = self.engine
