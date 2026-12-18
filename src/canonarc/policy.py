@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Literal
+
+from .models.verification import VerificationDimension, VerificationSeverity
 
 
 class TierProfile(str, Enum):
@@ -216,6 +219,85 @@ class TextPolicy:
         object.__setattr__(self, "ignore_patterns", tuple(normalized))
 
 
+VERIFICATION_DIMENSIONS: tuple[VerificationDimension, ...] = (
+    "terminology_fidelity",
+    "script_and_structure",
+    "register_compliance",
+    "voice_similarity",
+    "epistemic_safety",
+    "ledger_consistency",
+)
+
+DEFAULT_VERIFICATION_DIMENSION_WEIGHTS: dict[VerificationDimension, float] = {
+    dimension: 1.0 for dimension in VERIFICATION_DIMENSIONS
+}
+
+
+@dataclass(frozen=True)
+class VerificationPolicy:
+    """Declarative policy for deterministic and model-assisted verification."""
+
+    dimension_weights: Mapping[VerificationDimension, float] = field(
+        default_factory=lambda: dict(DEFAULT_VERIFICATION_DIMENSION_WEIGHTS)
+    )
+    fail_on: VerificationSeverity = "error"
+    check_masked_morphology: bool = True
+    default_observer_povs: Literal[
+        "co_present", "public", "reader", "co_present_and_public"
+    ] = "co_present"
+    fact_predicates: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.fail_on not in ("info", "warning", "error"):
+            raise ValueError(
+                f"Invalid verification fail_on severity: {self.fail_on!r}."
+            )
+        allowed_observers = (
+            "co_present",
+            "public",
+            "reader",
+            "co_present_and_public",
+        )
+        if self.default_observer_povs not in allowed_observers:
+            raise ValueError(
+                "Invalid verification default_observer_povs: "
+                f"{self.default_observer_povs!r}."
+            )
+
+        normalized: dict[VerificationDimension, float] = {}
+        for raw_dimension, raw_weight in self.dimension_weights.items():
+            dimension = str(raw_dimension)
+            if dimension not in VERIFICATION_DIMENSIONS:
+                raise ValueError(
+                    f"Unknown verification dimension: {raw_dimension!r}."
+                )
+            weight = float(raw_weight)
+            if not math.isfinite(weight) or weight < 0.0:
+                raise ValueError(
+                    f"Verification dimension weight for {dimension!r} "
+                    "must be finite and >= 0."
+                )
+            normalized[dimension] = weight
+        object.__setattr__(self, "dimension_weights", normalized)
+        object.__setattr__(
+            self,
+            "fact_predicates",
+            tuple(
+                dict.fromkeys(
+                    predicate.strip()
+                    for predicate in self.fact_predicates
+                    if isinstance(predicate, str) and predicate.strip()
+                )
+            ),
+        )
+        object.__setattr__(
+            self, "check_masked_morphology", bool(self.check_masked_morphology)
+        )
+
+    def weight(self, dimension: VerificationDimension) -> float:
+        return float(self.dimension_weights.get(dimension, 1.0))
+
+
 @dataclass(frozen=True)
 class WorldPolicy:
     """Pure, serializable world policy (Layer 0).
@@ -231,6 +313,7 @@ class WorldPolicy:
     episodic: EpisodicPolicy = field(default_factory=EpisodicPolicy)
     fuzzy_guard: FuzzyEntityGuardConfig = field(default_factory=FuzzyEntityGuardConfig)
     text: TextPolicy = field(default_factory=TextPolicy)
+    verification: VerificationPolicy = field(default_factory=VerificationPolicy)
     on_embedder_mismatch: Literal["raise", "warn", "reindex", "ignore"] = "warn"
 
     @classmethod
@@ -255,8 +338,10 @@ DEFAULT_WORLD_POLICY = WorldPolicy()
 __all__ = [
     "ALL_TIERS",
     "DEFAULT_EPISODIC_POLICY",
+    "DEFAULT_VERIFICATION_DIMENSION_WEIGHTS",
     "DEFAULT_WORLD_POLICY",
     "PROFILE_TIERS",
+    "VERIFICATION_DIMENSIONS",
     "ConsolidationConfig",
     "EpisodicPolicy",
     "EpisodicScoringPolicy",
@@ -264,6 +349,7 @@ __all__ = [
     "GraphPolicy",
     "TextPolicy",
     "TierProfile",
+    "VerificationPolicy",
     "VoicePolicy",
     "WorldPolicy",
 ]

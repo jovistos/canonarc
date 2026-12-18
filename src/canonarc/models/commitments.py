@@ -1,0 +1,62 @@
+"""Domain-general commitment, observed-behavior, and contradiction records (Layer 0)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+CommitmentPolarity = Literal["affirm", "deny", "include", "exclude", "promise"]
+
+
+class CommitmentRecord(BaseModel):
+    """An explicit public or private commitment made by an actor at a step."""
+
+    model_config = ConfigDict(frozen=True)
+
+    commitment_id: str
+    actor_id: str
+    predicate: str
+    polarity: CommitmentPolarity
+    target_ids: tuple[str, ...] = ()
+    scope: str | None = None
+    step: int
+    episode_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ObservedBehavior(BaseModel):
+    """A later observable behavior that can fulfill or breach a commitment."""
+
+    model_config = ConfigDict(frozen=True)
+
+    actor_id: str
+    predicate: str
+    polarity: CommitmentPolarity
+    target_ids: tuple[str, ...] = ()
+    step: int
+    episode_id: str | None = None
+
+
+class ContradictionRecord(BaseModel):
+    """A domain-general commitment breach or abrupt public facade reversal."""
+
+    model_config = ConfigDict(frozen=True)
+
+    actor_id: str
+    kind: Literal["commitment_breach", "facade_reversal"]
+    prior_step: int
+    step: int
+    target_ids: tuple[str, ...]
+    commitment: CommitmentRecord | None = None
+    behavior: ObservedBehavior | None = None
+    intervening_episode_ids: tuple[str, ...] = ()
+    summary: str = ""
+
+
+__all__ = [
+    "CommitmentPolarity",
+    "CommitmentRecord",
+    "ContradictionRecord",
+    "ObservedBehavior",
+]

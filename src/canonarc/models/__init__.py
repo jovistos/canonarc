@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from .commitments import (
+    CommitmentPolarity,
+    CommitmentRecord,
+    ContradictionRecord,
+    ObservedBehavior,
+)
 from .context import (
     OmniscientView,
     POVView,
@@ -65,20 +71,35 @@ from .types import (
     TargetType,
     TruthStatus,
 )
+from .verification import (
+    VERIFICATION_SEVERITY_RANK,
+    DuplicateCandidate,
+    VerificationDimension,
+    VerificationExportFormat,
+    VerificationIssue,
+    VerificationScorecard,
+    VerificationSeverity,
+    infer_verification_export_format,
+)
 from .voice import DialogueCandidate, VoiceExemplar
 
 __all__ = [
     "ENTITY_KIND_HEADINGS",
     "ENTITY_KIND_PREFIXES",
     "MAX_BEHAVIORAL_GOALS",
+    "VERIFICATION_SEVERITY_RANK",
     "AliasInput",
     "AliasRecord",
     "BeliefGap",
     "BystanderEpistemicCue",
     "CommitResult",
+    "CommitmentPolarity",
+    "CommitmentRecord",
     "ContinuityWarning",
+    "ContradictionRecord",
     "DialogueCandidate",
     "DirectedEdgeRecord",
+    "DuplicateCandidate",
     "DyadicVoiceOverride",
     "EdgeDelta",
     "EdgePatch",
@@ -104,6 +125,7 @@ __all__ = [
     "FuzzyEntityMatch",
     "GapRecapRef",
     "GraphPatch",
+    "ObservedBehavior",
     "OmniscientView",
     "POVView",
     "ProjectedEntity",
@@ -124,6 +146,12 @@ __all__ = [
     "TargetType",
     "TimelineInfo",
     "TruthStatus",
+    "VerificationDimension",
+    "VerificationExportFormat",
+    "VerificationIssue",
+    "VerificationScorecard",
+    "VerificationSeverity",
     "VoiceExemplar",
     "extract_episode_override_summary",
+    "infer_verification_export_format",
 ]
