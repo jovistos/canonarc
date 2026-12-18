@@ -4,8 +4,8 @@ CanonArc keeps domain behavior in three separate layers instead of one engine fa
 
 | Layer | Object | Owns | Serializable? |
 | :--- | :--- | :--- | :--- |
-| **0 — policy** | `WorldPolicy` (and its `GraphPolicy`, `VoicePolicy`, `EpisodicPolicy`, `TextPolicy`, `FuzzyEntityGuardConfig` children) | *What* the world is allowed to do: active tiers, edge layering, voice gate thresholds, episodic scoring, fuzzy-name matching, text ignore patterns. | Yes — frozen dataclasses, no I/O, no runtime objects. |
-| **3 — prompt rendering** | `PromptAdapter` (built-ins: `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SocialDeductionAdapter`, `SituatedPromptAdapter`) | *How* a retrieved `StepContext` becomes prompt text, plus extraction instructions and the extraction JSON schema. | No runtime state; adapters own **no** policy, storage, or LLM client. |
+| **0 — policy** | `WorldPolicy` (and its `GraphPolicy`, `VoicePolicy`, `EpisodicPolicy`, `VerificationPolicy`, `TextPolicy`, `FuzzyEntityGuardConfig` children) | *What* the world is allowed to do: active tiers, edge layering, voice gate thresholds, episodic scoring, verification weights/POV defaults, fuzzy-name matching, text ignore patterns. | Yes — frozen dataclasses, no I/O, no runtime objects. |
+| **3 — prompt rendering** | `PromptAdapter` (built-ins: `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SituatedPromptAdapter`) | *How* a retrieved `StepContext` becomes prompt text, plus extraction instructions and the extraction JSON schema. | No runtime state; adapters own **no** policy, storage, or LLM client. |
 | **3 — orchestration** | `StepRunner(timeline, adapter=..., extractor=...)` | Retrieve → render/extract → normalize → atomic commit. | Holds a `Timeline` handle and optional plugins. |
 
 `World` is the composition root: `World(store=":memory:", *, policy=None, plugins=None)` accepts a path, a `SQLiteStore`, or any `StorageBackend`, and hands out `Timeline` handles through `world.timeline(timeline_id="main")`. It also exposes `world.with_policy(policy)` and `world.with_plugins(**overrides)`. Changing the domain prompt format never mutates the policy, and changing the policy never requires a new adapter class.
@@ -210,7 +210,7 @@ ConversationalAdapter(
 - When `len(ctx.pov_chain) >= 2`, renders a perspective header from `ctx.entity_names`. Directly co-witnessed turns are annotated `| co-present`; turns known only through secondhand testimony render as `[Turn 6 | reported at Turn 7 (secondhand by Bob)]` (or `| shared briefing` for group briefings) and never leak the original room witnesses or deception status.
 - Omniscient contexts additionally render `#### Character Beliefs & Misconceptions:`.
 - `default_location_id` / `away_location_id` are used by `extraction_instructions()` to describe presence transitions (`state["location_id"]="room"` vs `"away"`).
-- For recap/overhearing ingestion, the helpers moved to `canonarc.analysis`: `ConversationalAnalysisService`, `link_recap_or_overhearing(timeline, ...)`, `detect_joining_participants`, `find_unobserved_episodes`, `get_presence_segments`, `get_absence_intervals`, and `get_segment_cohort`.
+- For recap/overhearing ingestion, use `canonarc.tom`: `ToMService(timeline)`, `link_recap_or_overhearing(timeline, ...)`, `detect_joining_participants`, `find_unobserved_episodes`, `get_presence_segments`, `get_absence_intervals`, and `get_segment_cohort`.
 
 `ConversationalAdapter()` output:
 
@@ -286,36 +286,22 @@ adapter = SituatedPromptAdapter(
 
 See [Situated Intent Synthesis](situated-intent.md) for the full `StepRunner.prepare_turn()` + `LLMIntentSynthesizer` workflow.
 
-### 1.7 `SocialDeductionAdapter` & Zero-LLM Phase Digests
+### 1.7 Verification Defaults in Domain Policies
 
-Designed for hidden-role games (Avalon, Mafia/Werewolf, Secret Hitler), courtroom trials, and multi-party negotiations. It renders a strict **private knowledge vs. public mechanical ledger vs. discussion** split while keeping the leading prompt prefix stable across turns for LLM KV-cache / prefix caching:
+Adapters only render prompts; verification behavior is declared on `WorldPolicy.verification` (`VerificationPolicy`). The domain factories set sensible defaults:
 
-```python
-from canonarc.presets import (
-    DEFAULT_DIGEST_PREDICATES,
-    PhaseDigestConsolidator,
-    SocialDeductionAdapter,
-    build_phase_digest_episode,
-    social_deduction_config,
-)
+| Factory | `default_observer_povs` | Emphasized dimensions |
+| :--- | :--- | :--- |
+| `translation_config()` | `"reader"` | `terminology_fidelity`, `script_and_structure`, `register_compliance`, `voice_similarity` |
+| `interactive_fiction_config()` | `"co_present"` | `epistemic_safety`, `voice_similarity`, `ledger_consistency` |
+| `simulation_config()` | `"co_present_and_public"` | `epistemic_safety`, `ledger_consistency` |
+| `conversational_config()` | `"co_present"` | `epistemic_safety`, `voice_similarity`, `ledger_consistency` |
 
-adapter = SocialDeductionAdapter(
-    focal_entity_id="char_merlin",
-    max_discussion_episodes=10,
-    include_background_edges=False,
-    order_episodes_by="step",
-    deduplicate_voice_against_episodes=True,
-    include_tentative_turn_plan=True,
-    include_board_invariants=True,
-    include_phase_digests=True,
-    exclude_consolidated_discussion=True,
-)
-```
-
-- **Stable cacheable prefix:** Static/append-only blocks (private role & secrets, public mechanical action ledger, prior phase digests) render *before* rapidly changing per-turn blocks (current discussion window, board invariants, tentative turn plan) so provider prompt-prefix caches achieve high hit rates across rounds.
-- **Mechanical ledger vs. discussion split:** Episodes whose `predicate` is in `action_predicates` (`team_proposal`, `team_vote`, `quest_outcome`, `vote`, `proposal`, `outcome`, `verdict`, `elimination`) render separately from `private_predicates` (`night_reveal`, `private`, `secret`, `whisper`, `private_message`) and bounded recent discussion (`max_discussion_episodes`).
-- **Board invariants & tentative turn plans:** Set `include_board_invariants=True` and/or `include_tentative_turn_plan=True` (consuming `StepContext.board_invariants` / `StepContext.tentative_turn_plan` or explicit adapter overrides) to ground the LLM in active slot counts, pass rules, and pre-computed zero-LLM strategic plans before speaking.
-- **Zero-LLM non-destructive phase digests (`PhaseDigestConsolidator`, `build_phase_digest_episode`):** Condense a completed round/phase's discussion into a single compact `phase_digest` episode (preserving stance shifts via `CanonicalSpeechActParser` while never dropping mechanical actions or private knowledge). When `include_phase_digests=True` and `exclude_consolidated_discussion=True`, `SocialDeductionAdapter` automatically renders the digest and omits the already-digested raw discussion turns.
+`VerificationPolicy` also controls `fail_on` (default `"error"`), `check_masked_morphology`
+(default `True`), and domain-declared `fact_predicates`. Override any of these with
+`replace(policy, verification=VerificationPolicy(...))` or by passing a tailored
+`VerificationService` to `StepRunner(..., verifier=...)`. See
+[Verification, Repair Loops & Entity Hygiene](auditing-and-entity-hygiene.md).
 
 ---
 
@@ -329,6 +315,7 @@ from canonarc.policy import (
     FuzzyEntityGuardConfig,
     GraphPolicy,
     TextPolicy,
+    VerificationPolicy,
     VoicePolicy,
     WorldPolicy,
 )
@@ -338,6 +325,7 @@ policy = WorldPolicy(
     epistemic_default="open",
     voice=VoicePolicy(),
     episodic=EpisodicPolicy(),
+    verification=VerificationPolicy(),
     fuzzy_guard=FuzzyEntityGuardConfig(),
     text=TextPolicy(),
     on_embedder_mismatch="warn",
@@ -350,6 +338,7 @@ policy = WorldPolicy(
 | `epistemic_default` | `Literal["closed", "open"]` | `"open"` | Default visibility when a POV is active and `POVSpec.epistemic_default` is `None` (unscoped queries without a POV are always omniscient). |
 | `voice` | `VoicePolicy` | `VoicePolicy()` | Tier 5 ingestion gate thresholds and exemplar-ranking weights. |
 | `episodic` | `EpisodicPolicy` | `EpisodicPolicy()` | Tier 6 ranking (`scoring`) and consolidation (`consolidation`). |
+| `verification` | `VerificationPolicy` | `VerificationPolicy()` | Dimension weights, failure severity, masked-morphology gate, default observer POVs, and fact predicates. |
 | `fuzzy_guard` | `FuzzyEntityGuardConfig` | `FuzzyEntityGuardConfig()` | Opt-in near-duplicate entity-name canonicalization/warning. |
 | `text` | `TextPolicy` | `TextPolicy()` | Regex ignore patterns for text pre-processing. |
 | `on_embedder_mismatch` | `Literal["raise", "warn", "reindex", "ignore"]` | `"warn"` | What to do when stored embeddings were produced by a different embedder. |
@@ -517,14 +506,13 @@ extraction_cfg = ExtractionConfig(
 
 `canonarc.presets.configs` provides pure `WorldPolicy` factories. They never create a store, world, or adapter; every keyword override is applied to the returned `WorldPolicy`.
 
-| Factory | Graph tiers | Voice overrides | Typical pairing |
-| :--- | :--- | :--- | :--- |
-| `interactive_fiction_config(**overrides)` | `FULL` (1–6) | none (uses `VoicePolicy` defaults) | `InteractiveFictionAdapter` |
-| `translation_config(**overrides)` | `FULL` (1–6) | none (uses `VoicePolicy` defaults) | `TranslationAdapter` |
-| `simulation_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("stance", 0.15), ("tone", 0.10))` | `SimulationAdapter` |
-| `conversational_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | `ConversationalAdapter` |
-| `narrative_tom_config(**overrides)` | `{1, 2, 3, 4, 6}` (no Tier 5) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | `NarrativeToMAdapter` |
-| `social_deduction_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10), ("stance", 0.08))` | `SocialDeductionAdapter` |
+| Factory | Graph tiers | Voice overrides | Verification defaults | Typical pairing |
+| :--- | :--- | :--- | :--- | :--- |
+| `interactive_fiction_config(**overrides)` | `FULL` (1–6) | none (uses `VoicePolicy` defaults) | `co_present` observers; epistemic/voice/ledger weights | `InteractiveFictionAdapter` |
+| `translation_config(**overrides)` | `FULL` (1–6) | none (uses `VoicePolicy` defaults) | `reader` observer; terminology/script/register/voice weights | `TranslationAdapter` |
+| `simulation_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("stance", 0.15), ("tone", 0.10))` | `co_present_and_public` observers; epistemic/ledger weights | `SimulationAdapter` |
+| `conversational_config(**overrides)` | `FULL` (1–6) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | `co_present` observers; epistemic/voice/ledger weights | `ConversationalAdapter` |
+| `narrative_tom_config(**overrides)` | `{1, 2, 3, 4, 6}` (no Tier 5) | `hard_filter_keys=()`, `soft_boost_weights=(("tone", 0.10),)` | default `VerificationPolicy` | `NarrativeToMAdapter` |
 
 ```python
 from canonarc import WorldPolicy
@@ -533,7 +521,6 @@ from canonarc.presets import (
     interactive_fiction_config,
     narrative_tom_config,
     simulation_config,
-    social_deduction_config,
     translation_config,
 )
 
@@ -543,18 +530,17 @@ for factory in (
     simulation_config,
     conversational_config,
     narrative_tom_config,
-    social_deduction_config,
 ):
     assert isinstance(factory(), WorldPolicy)
 ```
 
-`interactive_fiction_config()` and `translation_config()` are currently aliases of `WorldPolicy.full()`; the difference between those domains lives entirely in the adapter.
+Each domain factory differs from `WorldPolicy.full()` in its verification defaults as well as any voice overrides; the prompt rendering difference still lives in the adapter.
 
 ---
 
 ## 4. Complete Example: `World` + Adapter + `StepRunner`
 
-`StepRunner` owns the live loop: `StepRunner(timeline, *, adapter=None, extractor=None, auditor=None, extraction=None)`. It renders through the adapter, calls the extractor, normalizes IDs against the timeline, and commits atomically. The extractor below is a deterministic stand-in; swap it for `OpenAICompatibleExtractor` or another `DeltaExtractor` in production.
+`StepRunner` owns the live loop: `StepRunner(timeline, *, adapter=None, extractor=None, verifier=None, extraction=None, intent_synthesizer=None, on_verify_failure="raise", sanitizer=None)`. It renders through the adapter, calls the extractor, normalizes IDs against the timeline, and commits atomically. The extractor below is a deterministic stand-in; swap it for `OpenAICompatibleExtractor` or another `DeltaExtractor` in production.
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World

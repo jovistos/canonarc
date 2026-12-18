@@ -333,7 +333,7 @@ print(result.trace.voice_harvest)
 print(result.commit.exemplars if result.commit else [])
 ```
 
-`run_step(..., harvest_voice=True)` opens `timeline.step`, optionally audits a draft, extracts and normalizes a `StepDelta`, calls `timeline.voice.harvest(scene_text, step=..., context=..., source_text=scene_text, staged_delta=outcome.normalized_delta)`, and stages the results with `bypass_gate=harvest.requires_bypass_gate`. `StepRunResult` exposes `commit` (including committed `exemplars`) and `trace` (including `voice_harvest` counts and per-stage usage). `harvest_voice` defaults to `False`. A `DeltaExtractor` is required when Tier 3 is enabled, which is the default `FULL` profile; the snippet's `CallableExtractor` returns an empty delta for demonstration.
+`run_step(..., harvest_voice=True)` opens `timeline.step`, optionally verifies a draft, extracts and normalizes a `StepDelta`, calls `timeline.voice.harvest(scene_text, step=..., context=..., source_text=scene_text, staged_delta=outcome.normalized_delta)`, and stages the results with `bypass_gate=harvest.requires_bypass_gate`. `StepRunResult` exposes `commit` (including committed `exemplars`) and `trace` (including `voice_harvest` counts and per-stage usage). `harvest_voice` defaults to `False`. A `DeltaExtractor` is required when Tier 3 is enabled, which is the default `FULL` profile; the snippet's `CallableExtractor` returns an empty delta for demonstration.
 
 ---
 

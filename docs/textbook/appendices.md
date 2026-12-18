@@ -32,7 +32,7 @@ Master reference tables, interdisciplinary glossary, further reading, and full c
 | **Law 10.2 — Adapter/Policy Orthogonality & Tier Pruning** | [Ch. 10](ch10-closing-the-neuro-symbolic-loop.md#102-conceptual-foundations-the-bank-vault-two-loops-six-lenses-situated-intent-and-vocabulary-control) | `PromptAdapter`s format `StepContext` without owning world policy; `WorldPolicy` (`TierProfile`) controls active tiers and automatically prunes disabled tiers from extraction prompts and schemas. |
 | **Law 11.1 — Single-Pass Lineage & Trajectory Resolution** | [Ch. 11](ch11-under-the-hood-storage-and-recursive-sql.md#112-conceptual-foundations-one-backpack-nine-tables-and-one-recursive-query) | Ancestral `fork_step` clamping, same-step `depth` deduplication, and `LEAD()` window functions resolve active state, `prior_state`, `prior_step`, and `revision_count` in one SQL pass with zero copied ancestor data. |
 | **Law 11.2 — Causal Prefix Invalidation (`plan_resume`)** | [Ch. 11](ch11-under-the-hood-storage-and-recursive-sql.md#112-conceptual-foundations-one-backpack-nine-tables-and-one-recursive-query) | Because narrative state is causally cumulative, changing the `content_hash` (or required metadata) at Step $K$ invalidates Step $K$ and every committed step $> K$ along that timeline while preserving Steps $< K$ as reusable. |
-| **Law 12.1 — Pre-Commit Deterministic Verification** | [Ch. 12](ch12-engineering-and-evaluating-at-scale.md#122-conceptual-foundations-showrunner-binders-prose-type-checkers--graph-hygiene) | Pure deterministic QA rules (`audit_draft`) evaluate candidate outputs against `tx.context` *before* staging, preventing exonym leaks, broken placeholders, and unexplained register flips from ever entering persistent history. |
+| **Law 12.1 — Pre-Commit Deterministic Verification** | [Ch. 12](ch12-engineering-and-evaluating-at-scale.md#122-conceptual-foundations-showrunner-binders-prose-type-checkers--graph-hygiene) | Pure deterministic verification rules (`verify_draft`) evaluate candidate outputs against `tx.context` *before* staging, preventing exonym leaks, broken placeholders, and unexplained register flips from ever entering persistent history. |
 | **Law 12.2 — Atomic Referential Merge Integrity** | [Ch. 12](ch12-engineering-and-evaluating-at-scale.md#122-conceptual-foundations-showrunner-binders-prose-type-checkers--graph-hygiene) | `timeline.entities.merge(duplicate_id, canonical_id)` atomically migrates aliases, attributes, directed edges, voice exemplars, episode participants/witnesses, and `epistemic_states` in one transaction while tombstoning the duplicate. |
 
 ### Visual Diagram Legend
@@ -53,12 +53,12 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **[Chapter 4](ch04-change-events-and-causality.md)** | `EntityDelta` (`merge_state`, `remove`), `EpisodeInput`, `EpisodeRecord`, `StepDelta` (`entities`, `episodes`, `is_flashback`, `story_time`), `prior_state`/`prior_step`/`revision_count`, `caused_by_episode_id`, `reason`, `timeline.get_history()` | Rolling state deltas, windowed emotional trajectories, N-ary plot events (Tier 6), causal pinning, tombstones, and flashback protection. |
 | **[Chapter 5](ch05-branching-realities-and-counterfactual-time.md)** | `timeline.branch()` / `world.branch()`, `timeline.ephemeral_branch()`, `timeline.overlay()` (`SnapshotOverlay`), `commit_step(..., skip_embeddings=True)`, `RetrievalQuery(skip_semantic_scoring=True)`, `timeline.rollback_to()`, `TimelineBranchConflictError`, `world.list_timelines()`, `world.delete_timeline()`, `world.diff_timelines()` (`TimelineDiff`), `timeline.export_snapshot()` | Zero-copy Copy-on-Write branching, temporary zero-embedder lookahead branches, zero-SQL in-memory overlays, branch-safe `<1ms` rollback, counterfactual diffs, and flattened portable save-slot files. |
 | **[Chapter 6](ch06-epistemic-logic-1-knowledge-and-stale-worlds.md)** | `POVSpec.single()`, `private_state`, `StepContext.is_pov`, `WorldPolicy(epistemic_default=...)`, `timeline.epistemics.record_belief(..., as_of_step=...)`, `timeline.epistemics.resolve_pov()`, `WorldPlugins(observability=CoLocationObservabilityPolicy(...))` | First-order point-of-view projection, private thoughts, anti-metagaming causal redaction, open vs. closed defaults, and automatic Sally–Anne stale watermarks. |
-| **[Chapter 7](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md)** | `AliasRecord(kind="disguise", persona_name=...)`, `timeline.epistemics.record_common_knowledge()`, `believed_payload`/`is_deceptive`/`status`, `propagate_episode_awareness()`, `record_presumed_observation()`, `trace_prefixes()` (`PrefixSupportTrace`), `POVSpec.nested()`, `POVSpec.multi()`, `timeline.epistemics.diff()`, `ConversationalAnalysisService`, `get_presence_segments()`, `get_absence_intervals()`, `get_segment_cohort()`, `detect_joining_participants()`, `link_recap_or_overhearing()`, `JointAssignmentSpace`, `DualEpistemicSpace`, `RoundEvidenceAccumulator`, `SubsetCountConstraint`, `infer_actor_goals()`, `revise_edge_credence()`, `CanonicalSpeechActParser`, `ContradictionDetector`, `QuantalBestResponseEngine` | Scoped disguises (`masked:<id>`), facade shielding, deceived-POV vector isolation, $O(N)$ common knowledge, Order-2 witness/informer awareness, per-prefix support tracing, nested/multi POV, subjective vs. omniscient diffs, presence cohorts, automated recap linking, abductive/strategic inference, speech-act parsing, contradiction detection, and level-$k$ quantal best response. |
+| **[Chapter 7](ch07-epistemic-logic-2-deception-disguises-and-nested-minds.md)** | `AliasRecord(kind="disguise", persona_name=...)`, `timeline.epistemics.record_common_knowledge()`, `believed_payload`/`is_deceptive`/`status`, `propagate_episode_awareness()`, `record_presumed_observation()`, `trace_prefixes()` (`PrefixSupportTrace`), `POVSpec.nested()`, `POVSpec.multi()`, `timeline.epistemics.diff()`, `ToMService`, `get_presence_segments()`, `get_absence_intervals()`, `get_segment_cohort()`, `detect_joining_participants()`, `link_recap_or_overhearing()`, `ConstraintSpace`, `SubsetCountConstraint`, `infer_actor_goals()`, `revise_edge_credence()`, `CommitmentRecord`, `ContradictionDetector` | Scoped disguises (`masked:<id>`), facade shielding, deceived-POV vector isolation, $O(N)$ common knowledge, Order-2 witness/informer awareness, per-prefix support tracing, nested/multi POV, subjective vs. omniscient diffs, presence cohorts, automated recap linking, constraint-space inference, abductive goal inversion, and commitment/facade contradiction detection. |
 | **[Chapter 8](ch08-remembering-what-matters-salience-and-consolidation.md)** | `EpisodicPolicy`, `EpisodicScoringPolicy`, `ConsolidationConfig`, `timeline.episodes` (`query`, `count_consolidatable`, `consolidate`, `consolidate_auto`, `consolidate_chapter`), `Heuristic/CallableEpisodeConsolidator`, `OfflineNgramEmbedder`, `CallableEmbedder`, `EmbedderMismatchError`, `world.reindex_embeddings()` | 4-pillar salience-modulated episodic retrieval, structured episode analytics, safe chapter compaction, and embedder migration. |
 | **[Chapter 9](ch09-character-voice-and-anti-drift-gates.md)** | `VoiceExemplar`, `VoicePolicy` (`max_similarity`, `enforce_gate1_on_commit`), `IngestionGate` (`text_similarity`, `evaluate_utterance`), `VoiceBank`, `Heuristic/CallableVoiceQualityScorer`, `VoiceScoreResult`, `timeline.voice.harvest()`, `timeline.voice.harvest_utterance()`, `timeline.voice.index()`, `RetrievalQuery(top_k_voice=..., voice_constraints=..., voice_speakers=..., skip_semantic_scoring=...)` | Two-stage anti-drift dialogue gating (composite distinctiveness + similarity deduplication + quality scoring), direct utterance harvesting, and per-dyad Round-Robin voice resolution. |
 | **[Chapter 10](ch10-closing-the-neuro-symbolic-loop.md)** | `timeline.step()` (`StepTransaction`), `StepRunner` (`prepare_turn`, `extract_delta`, `run_step`), `StepTrace`, `SituatedDigest`, `SituatedIntent`, `LLMIntentSynthesizer`, `apply_intent_to_context()`, `Callable/OpenAICompatible/CachedDeltaExtractor`, all 6 `PromptAdapter`s (incl. `SituatedPromptAdapter` & `ConversationalAdapter(deduplicate_voice_against_episodes=...)`) & `*_config` factories, `TierProfile`, `GraphPolicy.with_tiers()`, `ExtractionConfig`, `VocabularyConfig` | Atomic step transactions, pre-generation Situated Intent Synthesis, single-pass live vs. ingestion LLM loops, surface-name normalization, domain prompt views, tier schema pruning, and the causal vocabulary registry. |
 | **[Chapter 11](ch11-under-the-hood-storage-and-recursive-sql.md)** | `StorageBackend`, `SQLiteStore`, `EpisodeQuery`, `timeline.checkpoints` (`get`, `is_committed`, `last_step`, `list_all`, `plan_resume()`), `BaseEngineHooks` / `EngineHooks`, `WorldPlugins(hooks=...)` | Pluggable 7-repo storage, SQLite Schema v3 & recursive lineage CTE, FTS5 pre-filtering, resumable crash/edit checkpoints, and telemetry hooks. |
-| **[Chapter 12](ch12-engineering-and-evaluating-at-scale.md)** | `BibleService`, `BibleSection`, `BibleConflict`, `AuditService` (14 rules: 5 default + 9 opt-in incl. `PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`, `SelfContradictionRule`, `CounterfactualInformationLeakRule`, `StateAndLedgerFactRule` + `CallableAuditRule`), `TextPolicy`, `TextProcessor`, `CallableInflectionGenerator`, `FuzzyEntityGuardConfig`, `timeline.entities.merge()`, 10-command `canonarc` CLI | Series Bible bootstrap/Excel sync, pre-commit deterministic QA repair loops, offset-preserving text masking, 3-layer entity hygiene, CLI save debugging, and scientific evaluation. |
+| **[Chapter 12](ch12-engineering-and-evaluating-at-scale.md)** | `BibleService`, `BibleSection`, `BibleConflict`, `VerificationService` (14 rules: 9 default + 5 opt-in incl. `DeterministicPOVLeakRule`, `VoiceTargetAlignmentRule`, `LedgerFactConsistencyRule`, `CommitmentContinuityRule`, `ObserverInferenceProbeRule` + `CallableVerificationRule`), `TextPolicy`, `TextProcessor`, `CallableInflectionGenerator`, `FuzzyEntityGuardConfig`, `timeline.entities.merge()`, 10-command `canonarc` CLI | Series Bible bootstrap/Excel sync, pre-commit deterministic QA repair loops, offset-preserving text masking, 3-layer entity hygiene, CLI save debugging, and scientific evaluation. |
 
 ---
 
@@ -68,7 +68,7 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 
 | Term | Plain-English Definition | `canonarc` Equivalent |
 | :--- | :--- | :--- |
-| **Abductive Goal Inversion** | Reasoning backward from observed actions and attributed beliefs to infer an actor's hidden goals or roles strictly from an observer's POV. | `infer_actor_goals()` / `JointAssignmentSpace` |
+| **Abductive Goal Inversion** | Reasoning backward from observed actions and attributed beliefs to infer an actor's hidden goals or roles strictly from an observer's POV. | `infer_actor_goals()` / `ConstraintSpace` |
 | **Analepsis (Flashback)** | A scene revealed later in reading order (`step`) that occurred earlier in-universe (`story_time`). | `StepDelta(is_flashback=True, story_time=...)` |
 | **Atomic Entity Merge** | Rewriting every graph revision, alias, edge, voice exemplar, episode, and epistemic belief from a duplicate ID to a canonical ID in one transaction. | `timeline.entities.merge(duplicate_id, canonical_id)` |
 | **Causal Prefix Invalidation** | Reusing untouched prefix checkpoints (`< K`) while atomically rolling back Step $K$ and all causally dependent tail steps (`> K`) after an edit. | `timeline.checkpoints.plan_resume(..., apply_rollback=True)` |
@@ -94,7 +94,7 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **Neuro-Symbolic Loop** | Pairing a fluent neural LLM (prose & extraction) with a deterministic symbolic world engine (temporal, causal & epistemic invariants). | `timeline.step()` + `StepRunner` + `PromptAdapter` |
 | **Open-World vs. Closed-World** | Whether unrecorded entities/edges default to visible ground truth (`"open"`) or hidden (`"closed"`). | `WorldPolicy(epistemic_default="open" | "closed")` |
 | **Per-Dyad Round-Robin Voice** | Resolving voice register constraints per `(speaker, addressee)` pair and dealing exemplars turn-by-turn across co-present listeners. | `VoiceBank` (`rank_exemplars_for_targets`) |
-| **Pre-Commit Deterministic QA** | Zero-LLM rule verification evaluated purely against `tx.context` before staging a delta, generating repair prompts on failure. | `AuditService.audit_draft()` + `format_repair_instructions()` |
+| **Pre-Commit Deterministic QA** | Zero-LLM rule verification evaluated purely against `tx.context` before staging a delta, generating repair prompts on failure. | `VerificationService.verify_draft()` + `format_repair_instructions()` |
 | **Recursive Lineage CTE** | Single-pass `WITH RECURSIVE` SQL query climbing ancestor timelines, clamping at `fork_step`, deduplicating same-step shadows, and computing `prior_state` via `LEAD()`. | `SQLiteStore.graph` (Schema v3) |
 | **Resolve-on-Write** | Merging deltas into a complete materialized snapshot at commit time for constant-time reads. | `EntityDelta(merge_state=True)` |
 | **Root Type-Token Ratio (Root-TTR)** | Guiraud's length-fair vocabulary richness index (`unique_words / sqrt(total_words)`), one weighted component of Gate 1's composite distinctiveness score (`D >= 0.40`). | `IngestionGate` (`min_distinctiveness=0.40`) |
@@ -1330,7 +1330,7 @@ with World(":memory:") as world:
 - (b) Unexplained `Vi` $\to$ `ti` flip $\to$ **`UnexplainedRegisterFlipRule`** (`unexplained_register_flip`)
 - (c) Untranslated `"Excalibur"` $\to$ **`ExonymLeakRule`** (`exonym_leak`) & **`TargetTermComplianceRule`** (`target_term_compliance`)
 - (d) 200 words shrunk to 12 words $\to$ **`OmissionGuardRule`** (`omission_guard`)
-- (e) Ungrounded public accusation of a privately known adversary $\to$ **`PublicEvidencePlausibilityRule`** (`public_evidence_plausibility`, issue code `ungrounded_private_accusation`)
+- (e) Spoiler exposing a disguised character's real name or masked gender to a reader $\to$ **`DeterministicPOVLeakRule`** (`deterministic_pov_leak`, issue codes `disguise_real_name_leak` / `masked_gender_leak`)
 
 </details>
 
@@ -1351,18 +1351,19 @@ In one atomic transaction, `timeline.entities.merge()` migrates:
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.audit import AuditContext, AuditIssue, AuditService, CallableAuditRule
+from canonarc.verify import VerifyContext, VerificationIssue, VerificationService, CallableVerificationRule
 from canonarc.models import EntityInput
 
 
-def no_modern_tech(ctx: AuditContext) -> list[AuditIssue]:
+def no_modern_tech(ctx: VerifyContext) -> list[VerificationIssue]:
     lower = ctx.target_text.lower()
     for banned in ("smartphone", "internet"):
         if banned in lower:
             return [
-                AuditIssue(
+                VerificationIssue(
+                    rule_id="no_modern_tech",
                     code="ANACHRONISM",
-                    rule_name="no_modern_tech",
+                    dimension="terminology_fidelity",
                     severity="error",
                     step=ctx.step,
                     message=f"Anachronism '{banned}' detected.",
@@ -1374,15 +1375,15 @@ def no_modern_tech(ctx: AuditContext) -> list[AuditIssue]:
 with World(":memory:") as world:
     tl = world.timeline("main")
     tl.entities.register(EntityInput(entity_id="char_arthur", canonical_name="Arthur"), step=0)
-    auditor = AuditService(tl, rules=[CallableAuditRule(name="no_modern_tech", fn=no_modern_tech)])
+    verifier = VerificationService(tl, rules=[CallableVerificationRule(name="no_modern_tech", fn=no_modern_tech)])
 
     with tl.step(1, RetrievalQuery(text="Arthur checked the message.")) as tx:
-        bad = auditor.audit_draft(tx.context, "Arthur checked his smartphone for news.")
+        bad = verifier.verify_draft(tx.context, "Arthur checked his smartphone for news.")
         assert not bad.passed
         repair = bad.format_repair_instructions()
         assert "no_modern_tech" in repair or "smartphone" in repair
 
-        good = auditor.audit_draft(tx.context, "Arthur broke the wax seal on the courier's parchment.")
+        good = verifier.verify_draft(tx.context, "Arthur broke the wax seal on the courier's parchment.")
         assert good.passed
         tx.stage_delta(StepDelta())
 ```
@@ -1394,7 +1395,7 @@ with World(":memory:") as world:
 
 ```python
 from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World
-from canonarc.audit import AuditService
+from canonarc.verify import VerificationService
 from canonarc.models import EdgeDelta, EntityInput
 
 with World(":memory:") as world:
@@ -1424,7 +1425,7 @@ with World(":memory:") as world:
         ),
     )
 
-    dups = AuditService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)
+    dups = VerificationService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)
     assert len(dups) == 1
 
     preview = tl.entities.merge("char_lord_merlin", "char_merlin", step=3, dry_run=True)

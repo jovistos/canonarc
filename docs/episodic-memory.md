@@ -228,7 +228,7 @@ For manual compaction with an explicit summary string, use `tl.episodes.consolid
 | `force` | `False` | Raises `TimelineBranchConflictError` *before* calling the LLM if a child timeline forked after the target episodes. |
 
 > [!TIP]
-> **Zero-LLM Non-Destructive Phase Digests:** For round-based or hidden-role games where raw discussion should be condensed per phase without deleting underlying rows or dropping mechanical action records, use `PhaseDigestConsolidator` and `build_phase_digest_episode()` from `canonarc.presets` (paired with `SocialDeductionAdapter(include_phase_digests=True, exclude_consolidated_discussion=True)`). See [Prompt Adapters & World Policies](presets.md#17-socialdeductionadapter--zero-llm-phase-digests).
+> **Domain-Specific Phase Condensation:** The core package exposes only the generic consolidation pipeline (`EpisodeConsolidator`, `LLMEpisodeConsolidator`, and the deterministic policies above). Domain-specific phase-digest consolidators and hidden-role adapters now live in the separate `counterarc` project; core `canonarc` remains a domain-neutral storyworld engine.
 
 ---
 
