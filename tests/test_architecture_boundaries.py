@@ -150,9 +150,9 @@ _LAYER2 = (
 _LAYER3 = (
     "canonarc.workflows",
     "canonarc.presets",
-    "canonarc.audit",
+    "canonarc.verify",
     "canonarc.bible",
-    "canonarc.analysis",
+    "canonarc.tom",
     "canonarc.cli",
     # Private CLI support modules split out of canonarc.cli.
     "canonarc._cli_commands",
@@ -213,7 +213,7 @@ def test_layer1_depends_only_on_layer0() -> None:
 
 def test_layer2_never_imports_layer3_toolkits() -> None:
     graph = _build_import_graph()
-    forbidden = ("canonarc.workflows", "canonarc.presets", "canonarc.audit", "canonarc.bible", "canonarc.analysis")
+    forbidden = ("canonarc.workflows", "canonarc.presets", "canonarc.verify", "canonarc.bible", "canonarc.tom")
     violations: list[str] = []
     for module, deps in graph.items():
         if _layer_of(module) != 2:
@@ -230,9 +230,9 @@ def test_engine_never_imports_extractors_or_layer3() -> None:
         "canonarc.extractors",
         "canonarc.workflows",
         "canonarc.presets",
-        "canonarc.audit",
+        "canonarc.verify",
         "canonarc.bible",
-        "canonarc.analysis",
+        "canonarc.tom",
     )
     violations: list[str] = []
     for module, deps in graph.items():
@@ -262,9 +262,9 @@ def test_layer2_transitive_closure_never_reaches_extractors_or_layer3() -> None:
         "canonarc.extractors",
         "canonarc.workflows",
         "canonarc.presets",
-        "canonarc.audit",
+        "canonarc.verify",
         "canonarc.bible",
-        "canonarc.analysis",
+        "canonarc.tom",
     )
     violations: list[str] = []
     for module in graph:
