@@ -215,7 +215,61 @@ canonarc import novel.sqlite glossary.csv --step 0 --mode upsert --if-changed
 
 ---
 
-## 6. Common Pitfalls & Key Takeaways
+## 6. Drift Proposals from Verification (`propose_drift_rules`)
+
+Repeated verification findings can be turned into Bible patches instead of
+manually editing the glossary after every chapter. `canonarc.bible.propose_drift_rules(scorecards, *, min_occurrences=2)` aggregates:
+
+- repeated `terminology_fidelity` issues into **glossary/exonym lock suggestions** (`glossary` / `exonym_locks`), and
+- repeated `register_compliance` issues with edge evidence into **dyadic register edge patches** (`register_edges` / `edge_patches`).
+
+A suggestion is emitted only when the same target (or `source -> target` edge)
+appears in at least `min_occurrences` **distinct scorecards** (duplicate issues
+within one scorecard count once). `BibleDriftProposal.at_step` is the latest step
+scanned.
+
+```python
+from canonarc.bible import propose_drift_rules
+from canonarc.models import VerificationIssue, VerificationScorecard
+
+def drift_card(step: int) -> VerificationScorecard:
+    return VerificationScorecard(
+        passed=False,
+        overall_score=0.5,
+        scores={"terminology_fidelity": 0.5},
+        issues=(
+            VerificationIssue(
+                rule_id="exonym_leak",
+                code="exonym_leak",
+                dimension="terminology_fidelity",
+                severity="error",
+                message="Untranslated canonical_name 'Phoebe' leaked.",
+                step=step,
+                target_key="char_phoebe",
+                entity_ids=("char_phoebe",),
+                evidence={
+                    "canonical_name": "Phoebe",
+                    "expected_target_name": "Fibi",
+                    "entity_kind": "character",
+                },
+            ),
+        ),
+        steps_audited=(step,),
+    )
+
+proposal = propose_drift_rules([drift_card(1), drift_card(2)], min_occurrences=2)
+assert proposal.glossary[0].target_name == "Fibi"
+assert proposal.has_changes
+```
+
+`BibleService.propose_drift_rules(...)` / `propose_drift_rules(...)` are available
+from `canonarc.bible`; `proposal.write_bible_patch(path)` (or
+`BibleService.write_drift_proposal(proposal, path)`) writes a JSON Bible patch that
+can be applied with `BibleService.sync_if_changed(path, mode="merge")`.
+
+---
+
+## 7. Common Pitfalls & Key Takeaways
 
 > [!WARNING]
 > - **Don't use `mode="replace"` with a filtered export.** If you exported only `--kinds character`, importing that partial file with `mode="replace"` will tombstone all locations and artifacts. Use `mode="upsert"` for partial edits.
@@ -225,5 +279,6 @@ canonarc import novel.sqlite glossary.csv --step 0 --mode upsert --if-changed
 - `BibleService.bootstrap()` builds a conflict-checked draft sequentially across chapters with optional disk caching.
 - `export()` / `render()` support CSV (human spreadsheets), JSON (lossless round-trip), and Markdown (readable docs).
 - `sync_if_changed()` makes spreadsheet-driven localization loops fast, idempotent, and rollback-safe.
+- `propose_drift_rules()` turns repeated terminology or register verification issues into syncable Bible patches.
 
-**Next Steps:** [Auditing & Entity Hygiene](auditing-and-entity-hygiene.md) · [Prompt Adapters & World Policies](presets.md) · [API Reference](api-reference.md#layer-3--series-bible-canonarcbible)
+**Next Steps:** [Verification & Entity Hygiene](auditing-and-entity-hygiene.md) · [Prompt Adapters & World Policies](presets.md) · [API Reference](api-reference.md#layer-3--series-bible-canonarcbible)
