@@ -11,12 +11,12 @@
 > - **Prerequisites:** Chapters 1–11 (all 6 tiers, transactions, adapters, hooks, and storage).
 > - **Learning Objectives:**
 >   1. Bootstrap, export (Excel-ready CSV / JSON / Markdown), and idempotently sync human-edited **Series Bibles** via `BibleService`.
->   2. Wire **14 deterministic, zero-LLM QA rules** (5 default + 9 opt-in, including epistemic plausibility, private-episode leak, self-contradiction, counterfactual leak, and board/ledger fact rules) via `AuditService.audit_draft` plus custom `CallableAuditRule`s into a pre-commit repair loop.
+>   2. Wire **14 verification rules** (9 default + 5 opt-in, including dual-POV spoilers, voice alignment, commitment/fact continuity, and an optional isolated observer probe) via `VerificationService.verify_draft` plus custom `CallableVerificationRule`s into a pre-commit repair loop.
 >   3. Configure **`TextPolicy` & `TextProcessor`** offset-preserving masking (`ignore_patterns`) and sliding-window `prev_text` halos so markup never corrupts quote extraction, mention resolution, or audits.
 >   4. Defend multi-hundred-chapter graphs against duplicate entities using **morphological inflections**, write-time **`FuzzyEntityGuardConfig`**, and atomic **`timeline.entities.merge()`**.
 >   5. Debug `.sqlite` saves from the terminal (`canonarc` CLI) and evaluate narrative engines scientifically across scaling, extraction, and Theory-of-Mind benchmarks.
 > - **Theoretical Concepts:** Human-in-the-Loop Series Bibles; Pre-Commit Deterministic Verification (Localization, Continuity & Epistemic Plausibility); Offset-Preserving Text Masking; Three-Layer Entity Hygiene; Atomic Referential Merging; Narrative & Theory-of-Mind Evaluation Methodology.
-> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `AuditService`, `default_audit_rules`, opt-in audit rules (`PlaceholderPreservationRule`, `PublicEvidencePlausibilityRule`, `PrivateEpisodeLeakRule`, `SelfContradictionRule`, `CounterfactualInformationLeakRule`, `StateAndLedgerFactRule`, etc.), `CallableAuditRule`, `AuditContext`, `AuditIssue` (`canonarc.audit`); `TextPolicy`, `TextProcessor`, `COMMON_MARKUP_PATTERNS`; `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 10-command `canonarc` CLI.
+> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `VerificationService`, `default_verification_rules`, opt-in verification rules (`PlaceholderPreservationRule`, `ScriptConsistencyRule`, `ObserverInferenceProbeRule`, etc.), `CallableVerificationRule`, `VerifyContext`, `VerificationIssue` (`canonarc.verify`); `TextPolicy`, `TextProcessor`, `COMMON_MARKUP_PATTERNS`; `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 10-command `canonarc` CLI.
 
 ---
 
@@ -57,9 +57,9 @@ flowchart LR
 
 If Chapter 1 says an entity's gender is `"M"` and Chapter 9 suggests `"F"`, `BibleService.bootstrap()` preserves Chapter 1's canonical value and logs a structured **`BibleConflict`** for human review rather than silently flipping attributes.
 
-### 2. Compiler Type-Checking for Prose (`AuditService.audit_draft`)
+### 2. Compiler Type-Checking for Prose (`VerificationService.verify_draft`)
 
-Before committing any generated or translated draft inside `with timeline.step(...) as tx:`, run **`AuditService(tl).audit_draft(tx.context, draft, source_text=source)`**. It is **100% pure and deterministic** (zero LLM calls, `<1ms`). `AuditService` ships **14 built-in rules**—**5 enabled by default** via `default_audit_rules()` plus **9 opt-in rules**—all automatically filtered to your active `TierProfile`:
+Before committing any generated or translated draft inside `with timeline.step(...) as tx:`, run **`VerificationService(tl).verify_draft(tx.context, draft, source_text=source)`**. It is **100% pure and deterministic** (zero LLM calls, `<1ms`). `VerificationService` ships **14 built-in rules**—**9 enabled by default** via `default_verification_rules()` plus **5 opt-in rules**—all automatically filtered to your active `TierProfile`:
 
 | Rule Name | Default? | What It Catches |
 | :--- | :-: | :--- |
@@ -72,26 +72,26 @@ Before committing any generated or translated draft inside `with timeline.step(.
 | `placeholder_preservation` | Opt-in | Markup/placeholders (`{name}`, `%s`, `[[IMG_1]]`) dropped, duplicated, or mangled. |
 | `untranslated_source` | Opt-in | Long verbatim spans copied unchanged from `source_text`. |
 | `omission_guard` | Opt-in | Target text suspiciously shorter than source text (dropped sentences/paragraphs). |
-| `public_evidence_plausibility` | Opt-in | Public draft leaks private knowledge via an ungrounded accusation (`ungrounded_private_accusation`) or an exclusive all-ally roster partition (`selective_private_partition`) before shared public evidence exists. |
-| `private_episode_leak` | Opt-in | Public draft echoes protected terms (`forbidden_public_terms`, `secret_tokens`, etc.) from a private, non-common-knowledge episode (`private_episode_leak`). |
-| `self_contradiction` | Opt-in | Public draft abruptly reverses the focal speaker's prior public stance without intervening public evidence (including public ballots). |
-| `counterfactual_information_leak` | Opt-in | Public speech acts shift the common public posterior (`DualEpistemicSpace`) toward a private secret beyond `max_exposure_delta`. |
-| `state_and_ledger_fact` | Opt-in | Public draft violates board slot invariants, contradicts the committed public action ledger, or asserts a non-deductive clearance. |
+| `voice_target_alignment` | Yes | Draft dialogue drifts below the speaker's dyadic voice target (facade/stance) cosine alignment threshold. |
+| `deterministic_pov_leak` | Yes | Draft reveals a disguise real name, masked gender/title morphology, private state, or a hidden episode anchor to an observer POV. |
+| `ledger_fact_consistency` | Yes | Staged fact episodes contradict committed facts or author-visible active entity/edge state. |
+| `commitment_continuity` | Yes | Staged commitments contradict committed behaviors or facade history without POV-visible intervening evidence. |
+| `observer_inference_probe` | Opt-in | A strictly isolated observer model moves beyond `max_posterior_shift` toward a hidden belief-gap target. |
 
 ### 2b. Offset-Preserving Text Masking (`TextPolicy` / `TextProcessor`) & `prev_text` Halos
 
 Real-world localization and narrative inputs contain markup (`<i>...</i>`, `[[IMG_1]]`, `{player_name}`). If you naively delete markup with regex before auditing or mention resolution, character offsets shift and snippets point to the wrong characters; if you leave markup untouched, HTML attribute quotes (`class="foo"`) get harvested as dialogue!
 
 `canonarc` separates the two operations inside `TextProcessor` (`timeline.text_processor`), driven by `WorldPolicy(text=TextPolicy(ignore_patterns=COMMON_MARKUP_PATTERNS))`:
-- **`timeline.text_processor.mask(text)`** replaces ignored spans with **equal-length spaces** (preserving every character offset) for `DefaultLexicalResolver` and `AuditService` rules.
+- **`timeline.text_processor.mask(text)`** replaces ignored spans with **equal-length spaces** (preserving every character offset) for `DefaultLexicalResolver` and `VerificationService` rules.
 - **`timeline.text_processor.strip(text)`** removes ignored spans and collapses whitespace for `IngestionGate` dialogue harvesting and query embeddings.
 - **`RetrievalQuery(text=chunk, prev_text=prev_chunk)`** activates a sliding-window mention halo whenever `< 2` characters match in `text`, so pronoun-heavy paragraphs (*"He drew his blade and answered her quietly."*) still pull the active scene cast without leaking markup or future text.
 
-If `report.passed` is `False`, **`report.format_repair_instructions()`** generates a concise, targeted repair prompt you feed back to your generator LLM for an automatic retry *before* `tx.stage_delta(...)` ever commits! And you can add project-specific checks in 5 lines with `CallableAuditRule`.
+If `report.passed` is `False`, **`report.format_repair_instructions()`** generates a concise, targeted repair prompt you feed back to your generator LLM for an automatic retry *before* `tx.stage_delta(...)` ever commits! And you can add project-specific checks in 5 lines with `CallableVerificationRule`.
 
 > [!IMPORTANT]
 > **Conceptual Law 12.1 — Pre-Commit Deterministic Verification**
-> Pure deterministic QA rules (`audit_draft`) evaluate candidate outputs against `tx.context` *before* staging, preventing exonym leaks, broken placeholders, and unexplained register flips from ever entering persistent history.
+> Pure deterministic verification rules (`verify_draft`) evaluate candidate outputs against `tx.context` *before* staging, preventing exonym leaks, broken placeholders, and unexplained register flips from ever entering persistent history.
 
 ### 3. Three-Layer Defense Against Duplicate Entities
 
@@ -115,7 +115,7 @@ Every `.sqlite` save file can be inspected, audited, or repaired directly from t
 | `canonarc diff <db> <tl_a> <tl_b>` | Inspect counterfactual state/edge divergence between two timelines. |
 | `canonarc history <db> <subject_key>` | Print the full revision trajectory (`valid_from_step`, payloads, tombstones). |
 | `canonarc export` / `canonarc import` | Export Series Bible (`.csv`, `.json`, `.md`) and sync human edits (`--dry-run`, `--if-changed`). |
-| `canonarc audit` / `duplicates` / `merge` | Run continuity QA (`--fail-on error`), scan near-duplicates, and merge atomically. |
+| `canonarc verify` / `duplicates` / `merge` | Run continuity QA (`--fail-on error`), scan near-duplicates, and merge atomically. |
 
 **How to Evaluate Stateful Narrative Intelligence Scientifically:**
 - **Algorithmic Scaling Envelope ([`docs/benchmarks.md`](../benchmarks.md)):** Measure commit latency (~1 ms/step), zero-copy `branch()` & 1-step `rollback_to()` (`<0.1 ms`), P50 `retrieve_context()` (~4–21 ms across 100–1,500 steps), and SQLite compaction savings (up to **-78.5%** after consolidation).
@@ -134,7 +134,7 @@ Trace a flawed Step 12 localization turn where the source text is `"Arthur enter
 
 | Stage | Subsystem | What Fires | Outcome |
 | :-: | :--- | :--- | :--- |
-| 1 | `AuditService.audit_draft()` | `ExonymLeakRule` (`"Arthur"` $\neq$ `"Artur"`) + `PlaceholderPreservationRule` (dropped `[[IMG_1]]`) | `report.passed == False`; generates repair instructions for automatic retry! |
+| 1 | `VerificationService.verify_draft()` | `ExonymLeakRule` (`"Arthur"` $\neq$ `"Artur"`) + `PlaceholderPreservationRule` (dropped `[[IMG_1]]`) | `report.passed == False`; generates repair instructions for automatic retry! |
 | 2 | `FuzzyEntityGuardConfig` | `"Merlyn"` is edit-distance `1` from `"Merlin"` (`len >= 5`, same initial `"M"`) | Auto-canonicalized to `"char_merlin"` + `"Merlyn"` saved as alias! |
 | 3 | `timeline.entities.merge()` | Later, `"char_sir_merlin"` (`"Sir Merlin"`) exceeds edit-distance `2` | Spotted by `find_duplicate_candidates()`, merged atomically into `"char_merlin"` across all 6 tiers! |
 
@@ -196,27 +196,28 @@ with tempfile.TemporaryDirectory() as tmp, World(":memory:") as world:
     assert second_sync.skipped is True
 ```
 
-### Example 2 — Pre-Commit `AuditService.audit_draft()` Repair Loop + Custom Rule
+### Example 2 — Pre-Commit `VerificationService.verify_draft()` Repair Loop + Custom Rule
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.audit import (
-    AuditContext,
-    AuditIssue,
-    AuditService,
-    CallableAuditRule,
+from canonarc.verify import (
+    VerifyContext,
+    VerificationIssue,
+    VerificationService,
+    CallableVerificationRule,
     PlaceholderPreservationRule,
-    default_audit_rules,
+    default_verification_rules,
 )
 from canonarc.models import EntityInput
 
 
-def forbid_todo(ctx: AuditContext) -> list[AuditIssue]:
+def forbid_todo(ctx: VerifyContext) -> list[VerificationIssue]:
     if "TODO" in ctx.target_text:
         return [
-            AuditIssue(
+            VerificationIssue(
+                rule_id="no_todo",
                 code="TODO_MARKER",
-                rule_name="no_todo",
+                dimension="script_and_structure",
                 severity="error",
                 step=ctx.step,
                 message="Unresolved TODO marker.",
@@ -232,20 +233,20 @@ with World(":memory:") as world:
         step=0,
     )
 
-    rules = [*default_audit_rules(), PlaceholderPreservationRule(), CallableAuditRule(name="no_todo", fn=forbid_todo)]
-    auditor = AuditService(tl, rules=rules)
+    rules = [*default_verification_rules(), PlaceholderPreservationRule(), CallableVerificationRule(name="no_todo", fn=forbid_todo)]
+    verifier = VerificationService(tl, rules=rules)
 
     source = "Arthur entered the hall. [[IMG_1]]"
     bad_draft = "Arthur je ušao u dvoranu. TODO"  # Exonym leak + dropped [[IMG_1]] + TODO!
 
     with tl.step(1, RetrievalQuery(text=source)) as tx:
-        report = auditor.audit_draft(tx.context, bad_draft, source_text=source)
-        assert not report.passed
-        repair_prompt = report.format_repair_instructions()
+        scorecard = verifier.verify_draft(tx.context, bad_draft, source_text=source)
+        assert not scorecard.passed
+        repair_prompt = scorecard.format_repair_instructions()
         assert "no_todo" in repair_prompt or "TODO" in repair_prompt
 
         fixed_draft = "Artur je ušao u dvoranu. [[IMG_1]]"
-        assert auditor.audit_draft(tx.context, fixed_draft, source_text=source).passed
+        assert verifier.verify_draft(tx.context, fixed_draft, source_text=source).passed
         tx.stage_delta(StepDelta())
 ```
 
@@ -253,7 +254,7 @@ with World(":memory:") as world:
 
 ```python
 from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World, WorldPlugins, WorldPolicy
-from canonarc.audit import AuditService
+from canonarc.verify import VerificationService
 from canonarc.inflections import CallableInflectionGenerator
 from canonarc.models import EntityInput
 from canonarc.policy import FuzzyEntityGuardConfig
@@ -299,7 +300,7 @@ with World(":memory:", policy=policy, plugins=WorldPlugins(inflection_generator=
         ),
     )
 
-    dups = AuditService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)
+    dups = VerificationService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)
     assert len(dups) == 1
     report = tl.entities.merge("char_sir_merlin", "char_merlin", step=3, conflict_strategy="canonical_wins")
     assert "Sir Merlin" in report.aliases_added
@@ -313,7 +314,7 @@ with World(":memory:", policy=policy, plugins=WorldPlugins(inflection_generator=
 
 ## 12.5 Design Trade-Offs: Deterministic Rules vs. LLM Judges
 
-- **Always run deterministic `AuditService` rules first:** They cost zero tokens, run in under a millisecond, never hallucinate false positives on markup tags, and serve as rock-solid CI gates (`canonarc audit --fail-on error`).
+- **Always run deterministic `VerificationService` rules first:** They cost zero tokens, run in under a millisecond, never hallucinate false positives on markup tags, and serve as rock-solid CI gates (`canonarc verify --fail-on error`).
 - **Reserve LLM judges for subjective literary craft** (pacing, metaphor, poetic flow) only *after* deterministic rules confirm names, placeholders, and register grammar are spotless.
 
 ---
@@ -333,7 +334,7 @@ from canonarc import (
     World,
     WorldPlugins,
 )
-from canonarc.audit import AuditService, PlaceholderPreservationRule, default_audit_rules
+from canonarc.verify import VerificationService, PlaceholderPreservationRule, default_verification_rules
 from canonarc.hooks import BaseEngineHooks
 from canonarc.models import EdgeDelta, EntityDelta, EntityInput
 from canonarc.presets import InteractiveFictionAdapter
@@ -428,14 +429,14 @@ with World(":memory:", plugins=WorldPlugins(hooks=(hooks,))) as world:
     )
 
     # Parts III & IV: Pre-commit QA + POV projection + counterfactual diff + telemetry
-    auditor = AuditService(main, rules=[*default_audit_rules(), PlaceholderPreservationRule()])
+    verifier = VerificationService(main, rules=[*default_verification_rules(), PlaceholderPreservationRule()])
     scene_cue = "Arthur addressed the grey pilgrim while Mordred bowed. [[SCENE_95]]"
 
     with main.step(95, RetrievalQuery(text=scene_cue, pov=POVSpec.single("char_arthur"))) as tx:
         arthur_prompt = adapter.render(tx.context)
         assert "dragon prophecy" in arthur_prompt and "The Grey Pilgrim (pierced)" in arthur_prompt
-        draft_sr = "Artur se obratio Merlina dok je Mordred naklonio glavu. [[SCENE_95]]"
-        assert auditor.audit_draft(tx.context, draft_sr, source_text=scene_cue).passed
+        draft_sr = "Artur se obratio Sivom hodočasniku dok je Mordred naklonio glavu. [[SCENE_95]]"
+        assert verifier.verify_draft(tx.context, draft_sr, source_text=scene_cue).passed
         tx.stage_delta(StepDelta())
 
     mordred_prompt = adapter.render(main.retrieve_context(96, RetrievalQuery(text=scene_cue, pov=POVSpec.single("char_mordred"))))
@@ -461,7 +462,7 @@ Congratulations—you have journeyed from a blank Python dictionary in Chapter 1
 ## 12.7 Chapter Summary & Core Laws
 
 - **Human-in-the-Loop Series Bibles:** `BibleService` bootstraps cast sheets with `BibleConflict` logging, exports Excel-safe CSV/JSON/Markdown, and syncs edits idempotently via `sync_if_changed()`.
-- **Conceptual Law 12.1 (Pre-Commit Deterministic Verification):** `AuditService.audit_draft()` catches exonym leaks, broken placeholders, and unexplained register flips in `<1ms` before staging.
+- **Conceptual Law 12.1 (Pre-Commit Deterministic Verification):** `VerificationService.verify_draft()` catches exonym leaks, broken placeholders, and unexplained register flips in `<1ms` before staging.
 - **Conceptual Law 12.2 (Atomic Referential Merge Integrity):** `timeline.entities.merge()` migrates all 6 tiers atomically while tombstoning duplicates, backed proactively by inflections and `FuzzyEntityGuardConfig`.
 - **Inspect & Benchmark Rigorously:** Pair the 10-command `canonarc` CLI with latency, long-horizon extraction, and FANToM Theory-of-Mind benchmarks.
 
@@ -474,22 +475,22 @@ Congratulations—you have journeyed from a blank Python dictionary in Chapter 1
 ### Tier A — Conceptual & Pencil-and-Paper
 
 1. **Exercise 12.1 (Handling a `BibleConflict`):** During `BibleService.bootstrap()`, Chapter 1 classifies `char_morgan` with `gender="F"`, while Chapter 9 emits `gender="M"`. What value does `BibleBuilder` keep on the draft, and how does the human editor resolve it?
-2. **Exercise 12.2 (Matching Bugs to Audit Rules):** Name which of the 14 built-in `AuditRule`s catches each bug:
+2. **Exercise 12.2 (Matching Bugs to Audit Rules):** Name which of the 14 built-in `VerificationRule`s catches each bug:
    - (a) A Serbian translation drops `{player_name}` from the English UI string.
    - (b) A character's edge flips from `Vi` to `ti` at Step 40 with `caused_by_episode_id=None` and `reason=None`.
    - (c) A translator accidentally leaves `"Excalibur"` untranslated when `target_name="Ekskalibur"`.
    - (d) A 200-word source paragraph is translated into a 12-word summary.
-   - (e) A secret-keeper publicly accuses a privately known adversary before any shared public evidence exists.
+   - (e) A translated line exposes the real name of a disguised character to a reader who should still see only the persona.
 3. **Exercise 12.3 (Merge Migration Scope):** When you run `timeline.entities.merge("char_pilgrim", "char_merlin", step=50)`, list all 5 subsystems/tiers that are updated atomically in the same transaction.
 
 ### Tier B — Guided Coding Labs
 
-4. **Exercise 12.4 (Custom Anachronism Audit Rule):** Write a `CallableAuditRule` named `"no_modern_tech"` that flags `"smartphone"` or `"internet"` in `ctx.target_text` as an `"error"`. Test it with `AuditService.audit_draft()` inside `with tl.step(1, ...) as tx:`, assert `not report.passed`, verify `format_repair_instructions()` mentions `"no_modern_tech"` or `"smartphone"`, and confirm a clean medieval draft passes.
-5. **Exercise 12.5 (End-to-End Duplicate Scan & Atomic Merge):** Register `char_arthur`, `char_merlin`, and `char_lord_merlin` (`"Lord Merlin"`). Commit an edge `char_arthur -> char_lord_merlin` and an episode witnessed by `char_lord_merlin`. Run `AuditService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)` (assert 1 candidate), preview `tl.entities.merge("char_lord_merlin", "char_merlin", step=3, dry_run=True)`, execute the merge, and assert both the edge target and episode witness now point to `"char_merlin"`.
+4. **Exercise 12.4 (Custom Anachronism Audit Rule):** Write a `CallableVerificationRule` named `"no_modern_tech"` that flags `"smartphone"` or `"internet"` in `ctx.target_text` as an `"error"`. Test it with `VerificationService.verify_draft()` inside `with tl.step(1, ...) as tx:`, assert `not report.passed`, verify `format_repair_instructions()` mentions `"no_modern_tech"` or `"smartphone"`, and confirm a clean medieval draft passes.
+5. **Exercise 12.5 (End-to-End Duplicate Scan & Atomic Merge):** Register `char_arthur`, `char_merlin`, and `char_lord_merlin` (`"Lord Merlin"`). Commit an edge `char_arthur -> char_lord_merlin` and an episode witnessed by `char_lord_merlin`. Run `VerificationService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)` (assert 1 candidate), preview `tl.entities.merge("char_lord_merlin", "char_merlin", step=3, dry_run=True)`, execute the merge, and assert both the edge target and episode witness now point to `"char_merlin"`.
 
 ### Tier C — Capstone Research Project
 
-6. **Exercise 12.6 (Three-Way Narrative Ablation Study):** Design a reproducible 30-scene mystery benchmark comparing three memory architectures on identical prompts: (1) Flat cosine-similarity RAG, (2) Omniscient `canonarc` (`pov=None`), and (3) Full POV-projected `canonarc` (`POVSpec.single`, `CoLocationObservabilityPolicy`, `AuditService`). Define quantitative metrics for **spoiler rate**, **metagaming rate**, **voice distinctiveness**, and **per-turn latency**.
+6. **Exercise 12.6 (Three-Way Narrative Ablation Study):** Design a reproducible 30-scene mystery benchmark comparing three memory architectures on identical prompts: (1) Flat cosine-similarity RAG, (2) Omniscient `canonarc` (`pov=None`), and (3) Full POV-projected `canonarc` (`POVSpec.single`, `CoLocationObservabilityPolicy`, `VerificationService`). Define quantitative metrics for **spoiler rate**, **metagaming rate**, **voice distinctiveness**, and **per-turn latency**.
 
 ---
 

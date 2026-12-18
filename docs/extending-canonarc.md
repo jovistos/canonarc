@@ -68,7 +68,7 @@ When prose contains inline markup or placeholders (`<i>...</i>`, `[[IMG_1]]`, `{
 
 | Method | Behavior | Used By |
 | :--- | :--- | :--- |
-| **`mask(text)`** | Replaces ignored spans with equal-length spaces, preserving exact character offsets. | `DefaultLexicalResolver` mention spans, `AuditService` rules. |
+| **`mask(text)`** | Replaces ignored spans with equal-length spaces, preserving exact character offsets. | `DefaultLexicalResolver` mention spans, `VerificationService` rules. |
 | **`strip(text)`** | Removes ignored spans completely and collapses whitespace. | `IngestionGate` dialogue extraction, query embeddings for Voice Bank & Tier 6 ranking. |
 
 ### 3.2 Sliding-Window Halo (`RetrievalQuery.prev_text`)

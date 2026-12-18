@@ -58,7 +58,7 @@
 Benchmarks across 3K–12K synthetic stories ([Benchmarks](benchmarks.md)) highlight four recurring LLM failure modes and their built-in mitigations:
 
 1. **Epistemic witness leaks (absent characters added to `witnesses`):**
-   - *Mitigation:* Use `CoLocationObservabilityPolicy` for spatial worlds, or run `AuditService` / check `epistemic_leak_count` in evaluation suites.
+   - *Mitigation:* Use `CoLocationObservabilityPolicy` for spatial worlds, or run `VerificationService` / check `epistemic_leak_count` in evaluation suites.
 2. **Mid-book entity splitting (off-screen minor character returns under a new epithet):**
    - *Mitigation:* Pass `known_entity_scope="characters_compact"` (or `"all_compact"`) to `StepRunner.extract_delta()` / `build_extraction_messages_for_timeline()`, enable `FuzzyEntityGuardConfig(max_edit_distance=2)`, and run periodic `canonarc duplicates` + `canonarc merge`.
 3. **Long-horizon state/mood drift across 18+ chapters:**
@@ -68,4 +68,4 @@ Benchmarks across 3K–12K synthetic stories ([Benchmarks](benchmarks.md)) highl
 
 ---
 
-**Next Steps:** [Documentation Hub](index.md) · [Auditing & Entity Hygiene](auditing-and-entity-hygiene.md) · [Benchmarks](benchmarks.md)
+**Next Steps:** [Documentation Hub](index.md) · [Verification & Entity Hygiene](auditing-and-entity-hygiene.md) · [Benchmarks](benchmarks.md)

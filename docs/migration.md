@@ -7,7 +7,7 @@
 1. **Layer 0 (`canonarc.policy`, `canonarc.models`):** Frozen, JSON-serializable `WorldPolicy` trees and Input / Record / Projected Pydantic schemas.
 2. **Layer 1 (`canonarc.store`):** `StorageBackend` and typed repositories (`SQLiteStore`).
 3. **Layer 2 (`canonarc.engine`, `canonarc.epistemics`):** Immutable `World` composition root, concurrency-safe `Timeline` handles, domain services (`entities`, `epistemics`, `episodes`, `voice`, `checkpoints`), and POV projection.
-4. **Layer 3 (`canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.audit`, `canonarc.analysis`):** Stateless `PromptAdapter` renderers, `StepRunner` orchestration, Series Bible I/O, deterministic QA auditing, and conversational analysis.
+4. **Layer 3 (`canonarc.presets`, `canonarc.workflows`, `canonarc.bible`, `canonarc.verify`, `canonarc.tom`):** Stateless `PromptAdapter` renderers, `StepRunner` orchestration, Series Bible I/O, dimension-weighted verification, and Theory-of-Mind analysis.
 
 ---
 
@@ -66,7 +66,27 @@
 | `engine.build_extraction_messages(...)` / `normalize_delta(...)` | `canonarc.workflows.extraction.build_extraction_messages_for_timeline(...)` / `normalize_delta_for_timeline(...)` |
 | `extract_and_commit()` | `StepRunner.run_step(...)` or `timeline.commit_step(...)` |
 | `engine.bootstrap_bible` / `export_bible` / `sync_bible(...)` | `BibleService(timeline).bootstrap(...)` / `.export(...)` / `.sync(...)` (or module functions in `canonarc.bible` taking a `Timeline`) |
-| `engine.audit_*` / `find_duplicate_candidates` | `AuditService(timeline)` (or `run_audit_*` / `find_duplicate_candidates` in `canonarc.audit`) |
+| `engine.audit_*` / `find_duplicate_candidates` | `VerificationService(timeline)` (or `run_verify_*` / `find_duplicate_candidates` in `canonarc.verify`) |
 | `LLMEpisodeConsolidator` in `canonarc.episodic` | `canonarc.workflows.LLMEpisodeConsolidator` |
 | `LLMVoiceQualityScorer` / `LLMInflectionGenerator` | `canonarc.workflows.LLMVoiceQualityScorer` / `canonarc.workflows.inflection.LLMInflectionGenerator` |
-| Conversational recap & cohort helpers on preset | `canonarc.analysis` (`ConversationalAnalysisService`, `link_recap_or_overhearing`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`) |
+| Conversational recap & cohort helpers on preset | `canonarc.tom` (`ToMService`, `link_recap_or_overhearing`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`) |
+
+---
+
+## 4. Upgrading from `0.3` to `0.4`
+
+`0.4` removes the game-theory/social-deduction stack from the core package and
+consolidates the remaining tools into two Layer 3 packages. The extracted files
+live in the separate `counterarc` project.
+
+| `0.3` API | `0.4` Equivalent |
+| :--- | :--- |
+| `canonarc.analysis` (presence, recap, inference, contradictions) | `canonarc.tom` (`ToMService` and module-level helpers) |
+| `canonarc.analysis.contradictions` (`StatedCommitment`, say-vs-do / stance reversal) | `canonarc.tom.ContradictionDetector` over `CommitmentRecord` / `ObservedBehavior` / `ContradictionRecord` |
+| `JointAssignmentSpace` | `canonarc.tom.ConstraintSpace` (`JointAssignmentSpace` remains an alias) |
+| `DualEpistemicSpace`, `RoundEvidenceAccumulator` | Removed from `canonarc` (moved to `counterarc`) |
+| `canonarc.audit` (`AuditReport`, `DraftAuditTrace`, `audit_reports`, `auditor=`, `audit_draft=True`) | `canonarc.verify` (`VerificationScorecard`, `DraftVerificationTrace`, `verification_traces`, `verifier=`, `verify_draft=True`) |
+| `SocialDeductionAdapter`, `social_deduction_config`, `PhaseDigestConsolidator`, `CanonicalSpeechActParser` | Removed from `canonarc` (moved to `counterarc`) |
+| `Timeline.overlay()` for full POV/voice/epistemic rollouts | `timeline.speculate()` (`SpeculativeTimeline`: `promote()`, `persist()`, `discard()`, nested speculation); `SnapshotOverlay` remains for lightweight read-only snapshots |
+| Single-observer `epistemics.diff(observer_a, observer_b)` | `epistemics.diff(...)` also accepts `POVSpec` (`single`, `nested`, `public`, `reader`) or `"omniscient"` |
+| No trajectory-wide gap tracing | `timeline.epistemics.trace_gaps(...)` / `canonarc trace-gaps` |
