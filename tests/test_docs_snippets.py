@@ -199,7 +199,7 @@ def test_textbook_part1_no_forward_api_leaks() -> None:
         "VoiceExemplar",
         "StepRunner",
         "BibleService",
-        "AuditService",
+        "VerificationService",
         "plan_resume",
         ".branch(",
         ".rollback_to(",
@@ -235,7 +235,7 @@ def test_textbook_part2_no_forward_api_leaks() -> None:
         "InteractiveFictionAdapter",
         "TranslationAdapter",
         "BibleService",
-        "AuditService",
+        "VerificationService",
         "plan_resume",
     )
     leaks: list[tuple[str, str]] = []
@@ -258,7 +258,7 @@ def test_textbook_part3_no_forward_api_leaks() -> None:
     part3_files = (ch8_path, ch9_path, ch10_path)
     forbidden_part4 = (
         "BibleService",
-        "AuditService",
+        "VerificationService",
         "FuzzyEntityGuardConfig",
         "plan_resume",
         "SQLiteStore",
@@ -314,7 +314,7 @@ def test_textbook_part4_and_completeness() -> None:
     # Chapter 11 must not forward-leak Chapter 12 Layer 3 hygiene toolkits
     ch11_text = (textbook_dir / expected_chapters[10]).read_text(encoding="utf-8")
     for block in _PY_BLOCK_RE.findall(ch11_text):
-        for token in ("BibleService", "AuditService", "FuzzyEntityGuardConfig", "entities.merge("):
+        for token in ("BibleService", "VerificationService", "FuzzyEntityGuardConfig", "entities.merge("):
             assert token not in block, f"Chapter 11 leaked Chapter 12 API: {token}"
 
     # Zero remaining "(Planned" placeholders anywhere in the completed textbook
