@@ -165,6 +165,22 @@ def _lookup_watermarked_revision(
     return rev_state, rev_step, relation_type, source_id, target_id
 
 
+def _fallback_scope_allows(
+    scope: str,
+    observer_chain: Sequence[str],
+    *,
+    scope_mode: str,
+    clean_chain: Sequence[str],
+) -> bool:
+    if scope_mode == "public":
+        return scope == "public"
+    if scope_mode == "reader":
+        return scope == "public" or (
+            scope == "chain" and list(observer_chain) == list(clean_chain)
+        )
+    return True
+
+
 def _resolve_watermarked_graph_fallback(
     store: StorageBackend,
     timeline_id: str,
@@ -172,18 +188,33 @@ def _resolve_watermarked_graph_fallback(
     observer_chain: Sequence[str],
     *,
     target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
+    scope_mode: str = "chains",
+    clean_chain: Sequence[str] | None = None,
 ) -> list[WatermarkedRevisionRow]:
     """Pure-API fallback for backends without :class:`WatermarkedGraphRepo`.
 
     Uses only ``get_active_beliefs`` plus per-watermark ``GraphRepo`` lookups, so a
     non-SQL backend never has to implement a cross-table join optimization.
     """
+    effective_clean_chain = tuple(observer_chain if clean_chain is None else clean_chain)
     beliefs = store.epistemics.get_active_beliefs(
         timeline_id,
         cutoff_step,
         observer_chain,
         target_types=target_types,
+        include_inactive=True,
     )
+    beliefs = [
+        belief
+        for belief in beliefs
+        if belief.status == "active"
+        and _fallback_scope_allows(
+            str(belief.scope),
+            belief.observer_chain,
+            scope_mode=scope_mode,
+            clean_chain=effective_clean_chain,
+        )
+    ]
     rows: list[WatermarkedRevisionRow] = []
     for belief in beliefs:
         (

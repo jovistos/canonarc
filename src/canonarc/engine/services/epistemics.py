@@ -4,17 +4,20 @@ from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
 from ...epistemics.resolver import (
+    ObserverArg,
     PrefixSupportTrace,
     epistemic_diff,
     query_awareness,
     resolve_pov,
 )
 from ...epistemics.resolver import trace_prefixes as trace_prefixes_impl
+from ...epistemics.trajectory import trace_gap_trajectory
 from ...models import (
     EpistemicDiffReport,
     EpistemicRepresentation,
     EpistemicSource,
     EpistemicStatus,
+    EpistemicTrajectoryReport,
     EpistemicUpdate,
     ResolvedBelief,
     StepDelta,
@@ -344,8 +347,8 @@ class EpistemicService:
 
     def diff(
         self,
-        observer_a: str,
-        observer_b: str,
+        observer_a: ObserverArg,
+        observer_b: ObserverArg,
         *,
         at_step: int | None = None,
         perspective: Literal["subjective", "omniscient"] = "subjective",
@@ -366,6 +369,37 @@ class EpistemicService:
             perspective=perspective,
             target_types=target_types,
             epistemic_default=eff_default,
+            include_episodes=self._runtime.policy.graph.has_tier(6),
+        )
+
+    def trace_gaps(
+        self,
+        observer_a: ObserverArg,
+        observer_b: ObserverArg,
+        *,
+        from_step: int = 0,
+        to_step: int | None = None,
+        perspective: Literal["subjective", "omniscient"] = "subjective",
+        target_types: Sequence[TargetType] | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+    ) -> EpistemicTrajectoryReport:
+        """Traces epistemic alignment changes between two observers across a step range."""
+        eff_default = (
+            epistemic_default
+            if epistemic_default is not None
+            else self._runtime.policy.epistemic_default
+        )
+        return trace_gap_trajectory(
+            self._runtime.store,
+            self._timeline_id,
+            start_step=int(from_step),
+            end_step=self._resolve_step(to_step),
+            observer_a=observer_a,
+            observer_b=observer_b,
+            perspective=perspective,
+            target_types=target_types,
+            epistemic_default=eff_default,
+            include_episodes=self._runtime.policy.graph.has_tier(6),
         )
 
     def query_awareness(

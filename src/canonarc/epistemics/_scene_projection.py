@@ -274,11 +274,15 @@ def _project_scene_entities(
             continue
         ent_belief_list = entity_beliefs.get(ent.entity_id, [])
         if has_pov and epistemic_default == "closed":
-            if pov_mode == "all":
-                if len(ent_belief_list) < len(observer_chains):
+            # A pierced disguise alias establishes the entity's identity even when
+            # the observer has no separate entity belief row.
+            identity_pierced = ent.entity_id in pierced_disguises
+            if not identity_pierced:
+                if pov_mode == "all":
+                    if len(ent_belief_list) < len(observer_chains):
+                        continue
+                elif not ent_belief_list:
                     continue
-            elif not ent_belief_list:
-                continue
 
         ent_copy = ProjectedEntity.from_record(ent)
         if ent_copy.entity_id in pierced_disguises:

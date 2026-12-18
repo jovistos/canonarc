@@ -23,6 +23,12 @@ from ._resolver_support import (
     _derive_truth_status,
     _resolve_watermarked_graph_fallback,
 )
+from .pov import (
+    PUBLIC_OBSERVER_CHAIN,
+    READER_DEFAULT_ID,
+    POVSpec,
+    ResolvedPOV,
+)
 
 
 def resolve_pov(
@@ -34,11 +40,25 @@ def resolve_pov(
     epistemic_default: Literal["closed", "open"] = "open",
     include_ground_truth: bool = False,
     include_episodes: bool = True,
+    scope_mode: Literal["chains", "public", "reader"] = "chains",
 ) -> list[ResolvedBelief]:
-    """Resolves the unified epistemic world view for an arbitrary-depth observer_chain."""
+    """Resolves the unified epistemic world view for an arbitrary-depth observer_chain.
+
+    ``scope_mode="public"`` matches only public belief rows (using a private
+    sentinel query chain internally), while ``scope_mode="reader"`` matches
+    public rows plus rows whose chain is exactly the supplied reader chain.
+    """
     clean_chain = [c.strip() for c in observer_chain if isinstance(c, str) and c.strip()]
-    if not clean_chain:
-        return []
+    if scope_mode == "public":
+        query_chain = list(PUBLIC_OBSERVER_CHAIN)
+    elif scope_mode == "reader":
+        if not clean_chain:
+            clean_chain = [READER_DEFAULT_ID]
+        query_chain = list(clean_chain)
+    else:
+        if not clean_chain:
+            return []
+        query_chain = list(clean_chain)
     order = len(clean_chain)
 
     gt_values, gt_valid_from, disguise_alias_keys = _materialize_ground_truth(
@@ -46,8 +66,14 @@ def resolve_pov(
     )
 
     # Track explicitly suppressed/forgotten targets so epistemic_default='open' respects them
-    all_latest = store.epistemics.get_active_beliefs(
-        timeline_id, cutoff_step, clean_chain, include_inactive=True
+    all_latest = _get_scoped_active_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        query_chain,
+        scope_mode=scope_mode,
+        clean_chain=clean_chain,
+        include_inactive=True,
     )
     inactive_keys: set[tuple[str, str]] = {
         (b.target_type, b.target_key)
@@ -62,6 +88,8 @@ def resolve_pov(
         timeline_id,
         cutoff_step,
         clean_chain,
+        query_chain=query_chain,
+        scope_mode=scope_mode,
         order=order,
         gt_values=gt_values,
         include_ground_truth=include_ground_truth,
@@ -73,6 +101,8 @@ def resolve_pov(
         timeline_id,
         cutoff_step,
         clean_chain,
+        query_chain=query_chain,
+        scope_mode=scope_mode,
         order=order,
         gt_values=gt_values,
         include_ground_truth=include_ground_truth,
@@ -82,6 +112,12 @@ def resolve_pov(
 
     # 3. Open-world fallback for untracked entities, edges, and non-disguise aliases
     if epistemic_default == "open":
+        if scope_mode in ("public", "reader"):
+            # Explicit secrets tracked for other observers must stay hidden even when
+            # an open default would otherwise reveal untracked background facts.
+            seen_targets.update(
+                _collect_tracked_targets(store, timeline_id, cutoff_step)
+            )
         resolved.extend(
             _resolve_open_world_beliefs(
                 gt_values,
@@ -338,12 +374,82 @@ def _materialize_ground_truth(
     return gt_values, gt_valid_from, disguise_alias_keys
 
 
+def _scope_allows(
+    scope: str,
+    observer_chain: Sequence[str],
+    *,
+    scope_mode: Literal["chains", "public", "reader"],
+    clean_chain: Sequence[str],
+) -> bool:
+    """Returns True when a belief row's scope belongs to the requested view."""
+    if scope_mode == "public":
+        return scope == "public"
+    if scope_mode == "reader":
+        if scope == "public":
+            return True
+        return scope == "chain" and list(observer_chain) == list(clean_chain)
+    return True
+
+
+def _collect_tracked_targets(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+) -> set[tuple[TargetType, str]]:
+    """Collects targets with explicit beliefs for any observer chain in the timeline."""
+    targets: set[tuple[TargetType, str]] = set()
+    for chain in store.epistemics.list_observer_chains(timeline_id, cutoff_step):
+        for row in store.epistemics.get_active_beliefs(
+            timeline_id, cutoff_step, chain
+        ):
+            targets.add((row.target_type, row.target_key))
+    return targets
+
+
+def _get_scoped_active_beliefs(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int | None,
+    query_chain: Sequence[str],
+    *,
+    scope_mode: Literal["chains", "public", "reader"],
+    clean_chain: Sequence[str],
+    target_types: Sequence[TargetType] | None = None,
+    target_keys: Sequence[str] | None = None,
+    include_inactive: bool = False,
+):
+    """Fetches latest beliefs then applies the POV scope filter for public/reader modes."""
+    rows = store.epistemics.get_active_beliefs(
+        timeline_id,
+        cutoff_step,
+        query_chain,
+        target_types=target_types,
+        target_keys=target_keys,
+        include_inactive=True,
+    )
+    scoped = [
+        row
+        for row in rows
+        if _scope_allows(
+            str(row.scope),
+            row.observer_chain,
+            scope_mode=scope_mode,
+            clean_chain=clean_chain,
+        )
+    ]
+    if not include_inactive:
+        scoped = [row for row in scoped if row.status == "active"]
+    return scoped
+
+
 def _resolve_graph_beliefs(
     store: StorageBackend,
     timeline_id: str,
     cutoff_step: int,
     clean_chain: Sequence[str],
     *,
+    query_chain: Sequence[str],
+    scope_mode: Literal["chains", "public", "reader"],
     order: int,
     gt_values: _GroundTruthValues,
     include_ground_truth: bool,
@@ -352,15 +458,27 @@ def _resolve_graph_beliefs(
     resolved: list[ResolvedBelief] = []
     seen_targets: set[tuple[str, str]] = set()
 
-    if isinstance(store.epistemics, WatermarkedGraphRepo):
+    if scope_mode == "chains" and isinstance(store.epistemics, WatermarkedGraphRepo):
         wm_rows = store.epistemics.resolve_watermarked_graph(
-            timeline_id, cutoff_step, clean_chain
+            timeline_id, cutoff_step, query_chain
         )
     else:
         wm_rows = _resolve_watermarked_graph_fallback(
-            store, timeline_id, cutoff_step, clean_chain
+            store,
+            timeline_id,
+            cutoff_step,
+            query_chain,
+            scope_mode=scope_mode,
+            clean_chain=clean_chain,
         )
     for row in wm_rows:
+        if not _scope_allows(
+            str(row.scope),
+            row.observer_chain,
+            scope_mode=scope_mode,
+            clean_chain=clean_chain,
+        ):
+            continue
         ttype: TargetType = row.target_type
         tkey = row.target_key
         seen_targets.add((ttype, tkey))
@@ -422,6 +540,8 @@ def _resolve_episode_beliefs(
     cutoff_step: int,
     clean_chain: Sequence[str],
     *,
+    query_chain: Sequence[str],
+    scope_mode: Literal["chains", "public", "reader"],
     order: int,
     gt_values: _GroundTruthValues,
     include_ground_truth: bool,
@@ -430,8 +550,14 @@ def _resolve_episode_beliefs(
     resolved: list[ResolvedBelief] = []
     seen_targets: set[tuple[str, str]] = set()
 
-    ep_beliefs = store.epistemics.get_active_beliefs(
-        timeline_id, cutoff_step, clean_chain, target_types=("episode",)
+    ep_beliefs = _get_scoped_active_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        query_chain,
+        scope_mode=scope_mode,
+        clean_chain=clean_chain,
+        target_types=("episode",),
     )
     for b in ep_beliefs:
         tkey = b.target_key
@@ -531,61 +657,392 @@ def _resolve_open_world_beliefs(
     return resolved
 
 
+ObserverArg = str | Sequence[str] | POVSpec
+
+
+@dataclass(frozen=True)
+class ResolvedObserverView:
+    """One side of an epistemic comparison resolved into concrete beliefs."""
+
+    label: str
+    beliefs: list[ResolvedBelief]
+    simple_entity_id: str | None = None
+    is_omniscient: bool = False
+
+
+@dataclass(frozen=True)
+class _ObserverRequest:
+    kind: Literal["chain", "spec", "omniscient"]
+    label: str
+    chain: tuple[str, ...] = ()
+    spec: POVSpec | None = None
+
+
+def _clean_observer_chain(chain: Sequence[str]) -> tuple[str, ...]:
+    return tuple(
+        part.strip() for part in chain if isinstance(part, str) and part.strip()
+    )
+
+
+def _normalize_observer_request(observer: ObserverArg) -> _ObserverRequest:
+    if isinstance(observer, POVSpec):
+        if observer.scope_mode == "public":
+            return _ObserverRequest(kind="spec", label="public", spec=observer)
+        if observer.scope_mode == "reader":
+            return _ObserverRequest(kind="spec", label="reader", spec=observer)
+        chain = _clean_observer_chain(observer.chain)
+        if chain:
+            return _ObserverRequest(
+                kind="spec", label=">".join(chain), chain=chain, spec=observer
+            )
+        entity_ids = _clean_observer_chain(observer.entity_ids)
+        if entity_ids:
+            label = entity_ids[0] if len(entity_ids) == 1 else "+".join(entity_ids)
+            return _ObserverRequest(
+                kind="spec", label=label, chain=entity_ids, spec=observer
+            )
+        return _ObserverRequest(kind="omniscient", label="omniscient")
+
+    if isinstance(observer, str):
+        token = observer.strip()
+        if not token:
+            raise ValueError("Observer identity must be a non-empty string.")
+        if token == "omniscient":
+            return _ObserverRequest(kind="omniscient", label="omniscient")
+        if token == "public":
+            return _ObserverRequest(
+                kind="spec", label="public", spec=POVSpec.public()
+            )
+        if token == "reader":
+            return _ObserverRequest(
+                kind="spec", label="reader", spec=POVSpec.reader()
+            )
+        return _ObserverRequest(kind="chain", label=token, chain=(token,))
+
+    if isinstance(observer, Sequence):
+        chain = _clean_observer_chain(observer)
+        if not chain:
+            raise ValueError("Observer chain must contain at least one entity id.")
+        return _ObserverRequest(kind="chain", label=">".join(chain), chain=chain)
+
+    raise TypeError(f"Unsupported observer specification: {observer!r}")
+
+
+def _simple_entity_request(request: _ObserverRequest) -> str | None:
+    if request.kind == "chain" and len(request.chain) == 1:
+        return request.chain[0]
+    if (
+        request.kind == "spec"
+        and request.spec is not None
+        and request.spec.scope_mode == "chains"
+        and len(_clean_observer_chain(request.spec.chain)) == 1
+    ):
+        return _clean_observer_chain(request.spec.chain)[0]
+    if (
+        request.kind == "spec"
+        and request.spec is not None
+        and request.spec.scope_mode == "chains"
+        and not _clean_observer_chain(request.spec.chain)
+        and len(_clean_observer_chain(request.spec.entity_ids)) == 1
+    ):
+        return _clean_observer_chain(request.spec.entity_ids)[0]
+    return None
+
+
+def _resolve_omniscient_view(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    *,
+    include_episodes: bool,
+) -> ResolvedObserverView:
+    """Builds a ground-truth view of the active world at cutoff_step."""
+    beliefs: list[ResolvedBelief] = []
+
+    def _belief(
+        target_type: TargetType,
+        target_key: str,
+        value: dict[str, Any] | str,
+        *,
+        formed_at_step: int,
+    ) -> None:
+        beliefs.append(
+            ResolvedBelief(
+                observer_chain=[],
+                belief_order=0,
+                scope="public",
+                target_type=target_type,
+                target_key=target_key,
+                status="active",
+                source="perception",
+                representation="implicit",
+                truth_status="aligned",
+                as_of_step=cutoff_step,
+                formed_at_step=formed_at_step,
+                believed_value=value,
+                ground_truth_value=value,
+            )
+        )
+
+    for ent in store.graph.get_all_entities(timeline_id, cutoff_step):
+        _belief(
+            "entity",
+            ent.entity_id,
+            dict(ent.state),
+            formed_at_step=ent.valid_from_step,
+        )
+    for edge in store.graph.get_all_edges(timeline_id, cutoff_step):
+        _belief(
+            "edge",
+            edge_subject_key(edge.source_id, edge.target_id, edge.relation_type),
+            dict(edge.state),
+            formed_at_step=edge.valid_from_step,
+        )
+    for alias in store.graph.get_all_aliases(timeline_id, cutoff_step):
+        value: dict[str, Any] = {
+            "alias": alias.alias,
+            "entity_id": alias.entity_id,
+            "kind": alias.kind,
+        }
+        if alias.persona_name is not None:
+            value["persona_name"] = alias.persona_name
+        _belief(
+            "alias",
+            alias_subject_key(alias.entity_id, alias.alias),
+            value,
+            formed_at_step=alias.valid_from_step,
+        )
+    if include_episodes:
+        for ep, _ in store.episodes.get_lineage_candidates(timeline_id, cutoff_step):
+            _belief(
+                "episode",
+                ep.episode_id,
+                ep.summary,
+                formed_at_step=ep.step,
+            )
+
+    beliefs.sort(key=lambda b: (b.target_type, b.target_key))
+    return ResolvedObserverView(
+        label="omniscient",
+        beliefs=beliefs,
+        is_omniscient=True,
+    )
+
+
+def resolve_observer_view(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    observer: ObserverArg,
+    *,
+    epistemic_default: Literal["closed", "open"] = "open",
+    include_ground_truth: bool = False,
+    include_episodes: bool = True,
+) -> ResolvedObserverView:
+    """Resolves any supported observer specification into concrete beliefs."""
+    request = _normalize_observer_request(observer)
+    if request.kind == "omniscient":
+        return _resolve_omniscient_view(
+            store, timeline_id, cutoff_step, include_episodes=include_episodes
+        )
+
+    if request.kind == "chain":
+        chain = request.chain
+        beliefs = resolve_pov(
+            store,
+            timeline_id,
+            cutoff_step,
+            chain,
+            epistemic_default=epistemic_default,
+            include_ground_truth=include_ground_truth,
+            include_episodes=include_episodes,
+            scope_mode="chains",
+        )
+        return ResolvedObserverView(
+            label=request.label,
+            beliefs=beliefs,
+            simple_entity_id=chain[0] if len(chain) == 1 else None,
+        )
+
+    assert request.spec is not None
+    resolved = ResolvedPOV.from_spec(
+        request.spec, default_visibility=epistemic_default
+    )
+    if resolved.scope_mode == "omniscient":
+        return _resolve_omniscient_view(
+            store, timeline_id, cutoff_step, include_episodes=include_episodes
+        )
+
+    merged: dict[tuple[TargetType, str], ResolvedBelief] = {}
+    common: set[tuple[TargetType, str]] | None = None
+    for chain in resolved.resolution_chains:
+        chain_beliefs = resolve_pov(
+            store,
+            timeline_id,
+            cutoff_step,
+            chain,
+            epistemic_default=resolved.epistemic_default,
+            include_ground_truth=include_ground_truth,
+            include_episodes=include_episodes,
+            scope_mode=(
+                resolved.scope_mode
+                if resolved.scope_mode in ("public", "reader")
+                else "chains"
+            ),
+        )
+        chain_map = {
+            (belief.target_type, belief.target_key): belief
+            for belief in chain_beliefs
+        }
+        if common is None:
+            merged = dict(chain_map)
+            common = set(chain_map)
+        elif resolved.pov_mode == "all":
+            common &= set(chain_map)
+            merged = {key: merged[key] for key in common if key in merged}
+        else:
+            merged.update(chain_map)
+
+    ordered = sorted(
+        merged.values(), key=lambda b: (b.target_type, b.target_key)
+    )
+    simple_id = None
+    if resolved.scope_mode == "chains" and len(resolved.observer_chains) == 1:
+        chain = resolved.observer_chains[0]
+        if len(chain) == 1:
+            simple_id = chain[0]
+    return ResolvedObserverView(
+        label=request.label,
+        beliefs=ordered,
+        simple_entity_id=simple_id,
+    )
+
+
+def _resolve_diff_view_pair(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    observer_a: ObserverArg,
+    observer_b: ObserverArg,
+    *,
+    perspective: Literal["subjective", "omniscient"],
+    epistemic_default: Literal["closed", "open"],
+    include_episodes: bool,
+) -> tuple[ResolvedObserverView, ResolvedObserverView, Literal["subjective", "omniscient"]]:
+    """Builds the two resolved views plus the effective diff perspective."""
+    request_a = _normalize_observer_request(observer_a)
+    request_b = _normalize_observer_request(observer_b)
+    include_gt = perspective == "omniscient"
+
+    simple_a = _simple_entity_request(request_a)
+    simple_b = _simple_entity_request(request_b)
+    if perspective == "subjective" and simple_a is not None and simple_b is not None:
+        view_a = resolve_observer_view(
+            store,
+            timeline_id,
+            cutoff_step,
+            simple_a,
+            epistemic_default=epistemic_default,
+            include_ground_truth=False,
+            include_episodes=include_episodes,
+        )
+        view_b = resolve_observer_view(
+            store,
+            timeline_id,
+            cutoff_step,
+            (simple_a, simple_b),
+            epistemic_default=epistemic_default,
+            include_ground_truth=False,
+            include_episodes=include_episodes,
+        )
+        view_a = ResolvedObserverView(
+            label=request_a.label,
+            beliefs=view_a.beliefs,
+            simple_entity_id=simple_a,
+        )
+        view_b = ResolvedObserverView(
+            label=request_b.label,
+            beliefs=view_b.beliefs,
+        )
+        return view_a, view_b, "subjective"
+
+    view_a = resolve_observer_view(
+        store,
+        timeline_id,
+        cutoff_step,
+        observer_a,
+        epistemic_default=epistemic_default,
+        include_ground_truth=include_gt,
+        include_episodes=include_episodes,
+    )
+    view_b = resolve_observer_view(
+        store,
+        timeline_id,
+        cutoff_step,
+        observer_b,
+        epistemic_default=epistemic_default,
+        include_ground_truth=include_gt,
+        include_episodes=include_episodes,
+    )
+    effective: Literal["subjective", "omniscient"] = (
+        "omniscient"
+        if perspective == "omniscient"
+        or view_a.is_omniscient
+        or view_b.is_omniscient
+        else "subjective"
+    )
+    return view_a, view_b, effective
+
+
 def epistemic_diff(
     store: StorageBackend,
     timeline_id: str,
     cutoff_step: int,
-    observer_a: str,
-    observer_b: str,
+    observer_a: ObserverArg,
+    observer_b: ObserverArg,
     *,
     perspective: Literal["subjective", "omniscient"] = "subjective",
     target_types: Sequence[TargetType] | None = None,
     epistemic_default: Literal["closed", "open"] = "open",
+    include_episodes: bool = True,
 ) -> EpistemicDiffReport:
-    """Compares epistemic states between observer_a and observer_b at cutoff_step.
+    """Compares epistemic states between two observer specifications at cutoff_step.
 
-    - ``perspective="subjective"`` (anti-metagaming): compares ``resolve_pov([observer_a])``
-      against ``resolve_pov([observer_a, observer_b])`` without leaking omniscient ground truth.
-    - ``perspective="omniscient"``: compares ``resolve_pov([observer_a])`` against
-      ``resolve_pov([observer_b])`` with ground truth attached.
+    Each observer may be an entity id, an arbitrary observer chain, a
+    :class:`POVSpec` (``single``, ``nested``, ``public``, or ``reader``), or the
+    literal ``"omniscient"``.
     """
-    include_gt = perspective == "omniscient"
-    beliefs_a_list = resolve_pov(
+    view_a, view_b, effective_perspective = _resolve_diff_view_pair(
         store,
         timeline_id,
         cutoff_step,
-        [observer_a],
+        observer_a,
+        observer_b,
+        perspective=perspective,
         epistemic_default=epistemic_default,
-        include_ground_truth=include_gt,
+        include_episodes=include_episodes,
     )
-    chain_b = [observer_a, observer_b] if perspective == "subjective" else [observer_b]
-    beliefs_b_list = resolve_pov(
-        store,
-        timeline_id,
-        cutoff_step,
-        chain_b,
-        epistemic_default=epistemic_default,
-        include_ground_truth=include_gt,
+    include_gt = effective_perspective == "omniscient"
+
+    allowed_types: set[TargetType] | None = (
+        set(target_types) if target_types is not None else None
     )
-
-    allowed_types: set[TargetType] | None = set(target_types) if target_types is not None else None
-
-    map_a = _beliefs_by_target(beliefs_a_list, allowed_types)
-    map_b = _beliefs_by_target(beliefs_b_list, allowed_types)
+    map_a = _beliefs_by_target(view_a.beliefs, allowed_types)
+    map_b = _beliefs_by_target(view_b.beliefs, allowed_types)
 
     gaps = _build_belief_gaps(
         map_a,
         map_b,
-        perspective=perspective,
+        perspective=effective_perspective,
         include_ground_truth=include_gt,
     )
 
     return EpistemicDiffReport(
         timeline_id=timeline_id,
         step=cutoff_step,
-        observer_a=observer_a,
-        observer_b=observer_b,
-        perspective=perspective,
+        observer_a=view_a.label,
+        observer_b=view_b.label,
+        perspective=effective_perspective,
         gaps=gaps,
     )
 

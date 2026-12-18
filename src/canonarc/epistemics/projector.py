@@ -40,7 +40,7 @@ from ._scene_projection import (
     resolve_epistemic_disguises,
 )
 from .pov import ResolvedPOV
-from .resolver import resolve_pov
+from .resolver import _collect_tracked_targets, resolve_pov
 
 
 def _extract_informed_by(belief: BeliefRow) -> str | None:
@@ -321,7 +321,7 @@ class EpistemicProjector:
         """Loads each observer chain's resolved beliefs, inactive keys, and alias beliefs once."""
         if self._prepared:
             return self
-        for chain in self.pov.observer_chains:
+        for chain in self.pov.resolution_chains:
             chain_beliefs = resolve_pov(
                 self.store,
                 self.timeline_id,
@@ -329,18 +329,30 @@ class EpistemicProjector:
                 chain,
                 epistemic_default=self.pov.epistemic_default,
                 include_episodes=self.graph.has_tier(6),
+                scope_mode=(
+                    self.pov.scope_mode
+                    if self.pov.scope_mode in ("public", "reader")
+                    else "chains"
+                ),
             )
             self._resolved_beliefs_by_chain.append(chain_beliefs)
             all_latest = self.store.epistemics.get_active_beliefs(
                 self.timeline_id, self.cutoff_step, chain, include_inactive=True
             )
-            self._inactive_keys_by_chain.append(
-                {
-                    (b.target_type, b.target_key)
-                    for b in all_latest
-                    if b.status != "active"
+            inactive_keys: set[tuple[str, str]] = {
+                (b.target_type, b.target_key)
+                for b in all_latest
+                if b.status != "active"
+            }
+            if self.pov.scope_mode in ("public", "reader"):
+                tracked = _collect_tracked_targets(
+                    self.store, self.timeline_id, self.cutoff_step
+                )
+                resolved_keys = {
+                    (b.target_type, b.target_key) for b in chain_beliefs
                 }
-            )
+                inactive_keys.update(tracked - resolved_keys)
+            self._inactive_keys_by_chain.append(inactive_keys)
             for b in chain_beliefs:
                 if b.target_type == "alias":
                     self._alias_beliefs.setdefault(b.target_key, []).append(b)
@@ -359,7 +371,7 @@ class EpistemicProjector:
             alias_beliefs=self._alias_beliefs,
             has_pov=self.pov.is_pov,
             pov_mode=self.pov.pov_mode,
-            pov_chain_count=len(self.pov.observer_chains),
+            pov_chain_count=len(self.pov.resolution_chains),
         )
         return MentionProjection(
             mentions=mentions,
@@ -391,7 +403,7 @@ class EpistemicProjector:
         projected_entities, projected_edges = project_scene_for_pov(
             scene_entities=scene_entities,
             scene_edges=scene_edges,
-            observer_chains=self.pov.observer_chains,
+            observer_chains=self.pov.resolution_chains,
             resolved_beliefs_by_chain=self._resolved_beliefs_by_chain,
             pov_mode=self.pov.pov_mode,
             epistemic_default=self.pov.epistemic_default,
@@ -404,7 +416,7 @@ class EpistemicProjector:
         projected_related_entities, projected_background_edges = project_scene_for_pov(
             scene_entities=neighbor_entities,
             scene_edges=background_edges,
-            observer_chains=self.pov.observer_chains,
+            observer_chains=self.pov.resolution_chains,
             resolved_beliefs_by_chain=self._resolved_beliefs_by_chain,
             pov_mode=self.pov.pov_mode,
             epistemic_default=self.pov.epistemic_default,
@@ -462,7 +474,7 @@ class EpistemicProjector:
             self.timeline_id,
             self.cutoff_step,
             ObserverFilter(
-                observer_chains=self.pov.observer_chains,
+                observer_chains=self.pov.resolution_chains,
                 mode=self.pov.pov_mode,
             ),
             episode_ids=[ep.episode_id for ep, _ in candidates],
@@ -473,7 +485,7 @@ class EpistemicProjector:
             beliefs = beliefs_by_episode.get(ep.episode_id)
             common_knowledge = _is_common_knowledge(
                 beliefs,
-                observer_chains=self.pov.observer_chains,
+                observer_chains=self.pov.resolution_chains,
                 pov_chain=self.pov.pov_chain,
                 pov_mode=self.pov.pov_mode,
             )
@@ -529,7 +541,7 @@ class EpistemicProjector:
             self.timeline_id,
             self.cutoff_step,
             ObserverFilter(
-                observer_chains=self.pov.observer_chains,
+                observer_chains=self.pov.resolution_chains,
                 mode=self.pov.pov_mode,
             ),
             episode_ids=[ep.episode_id for ep in all_episodes],

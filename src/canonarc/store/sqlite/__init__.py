@@ -3,13 +3,14 @@ from __future__ import annotations
 import sqlite3
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from .checkpoints import SQLiteCheckpointRepo
 from .episodes import SQLiteEpisodeRepo
 from .epistemics import SQLiteEpistemicRepo
 from .graph import SQLiteGraphRepo
 from .metadata import SQLiteMetadataRepo, SQLiteReindexRepo
+from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 from .timelines import SQLiteTimelineRepo
 from .voice import SQLiteVoiceRepo
@@ -34,6 +35,50 @@ class SQLiteStore:
             self.episodes,
             self.checkpoints,
         )
+
+    def list_mutation_steps(
+        self,
+        timeline_id: str,
+        *,
+        start_step: int,
+        end_step: int,
+    ) -> list[int]:
+        """Returns distinct active mutation steps in [start_step, end_step] along the lineage."""
+        query = (
+            LINEAGE_CTE_SQL
+            + """
+        SELECT DISTINCT step FROM (
+            SELECT r.step AS step
+            FROM graph_revisions r
+            JOIN lineage l
+              ON r.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR r.step <= l.max_step)
+            UNION
+            SELECT e.step AS step
+            FROM episodes e
+            JOIN lineage l
+              ON e.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR e.step <= l.max_step)
+            UNION
+            SELECT es.step AS step
+            FROM epistemic_states es
+            JOIN lineage l
+              ON es.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR es.step <= l.max_step)
+        )
+        WHERE step >= :start_step AND step <= :end_step
+        ORDER BY step ASC;
+        """
+        )
+        params: dict[str, Any] = {
+            "timeline_id": timeline_id,
+            "cutoff_step": None,
+            "start_step": int(start_step),
+            "end_step": int(end_step),
+        }
+        with self._session.lock:
+            rows = self._session.conn.execute(query, params).fetchall()
+        return [int(row["step"]) for row in rows]
 
     @property
     def conn(self) -> sqlite3.Connection:

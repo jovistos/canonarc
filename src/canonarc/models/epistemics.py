@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .types import (
     EpistemicRepresentation,
@@ -126,6 +126,45 @@ class EpistemicDiffReport(BaseModel):
     observer_b: str
     perspective: Literal["subjective", "omniscient"]
     gaps: list[BeliefGap] = Field(default_factory=list)
+
+
+EpistemicTransitionKind = Literal[
+    "gap_opened",
+    "gap_closed",
+    "deception_started",
+    "deception_pierced",
+    "stale_diverged",
+]
+
+
+class EpistemicTurningPoint(BaseModel):
+    """Single point where two observers' epistemic alignment changes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    step: int
+    kind: EpistemicTransitionKind
+    target_type: TargetType
+    target_key: str
+    status_a: str
+    status_b: str
+    summary_a: str | None = None
+    summary_b: str | None = None
+    caused_by_episode_id: str | None = None
+
+
+class EpistemicTrajectoryReport(BaseModel):
+    """Trajectory-wide epistemic diff between two observers."""
+
+    model_config = ConfigDict(frozen=True)
+
+    timeline_id: str
+    observer_a_label: str
+    observer_b_label: str
+    start_step: int
+    end_step: int
+    turning_points: tuple[EpistemicTurningPoint, ...] = ()
+    final_diff: EpistemicDiffReport
 
 
 class TargetAwarenessReport(BaseModel):

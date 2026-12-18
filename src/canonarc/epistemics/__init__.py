@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .pov import POVSpec, ResolvedPOV
+from .pov import PUBLIC_OBSERVER_CHAIN, POVSpec, ResolvedPOV
 from .projector import (
     EpistemicProjector,
     GraphProjection,
@@ -14,11 +14,14 @@ from .resolver import (
     collect_omniscient_beliefs,
     epistemic_diff,
     query_awareness,
+    resolve_observer_view,
     resolve_pov,
     trace_prefixes,
 )
+from .trajectory import trace_gap_trajectory
 
 __all__ = [
+    "PUBLIC_OBSERVER_CHAIN",
     "EpistemicProjector",
     "GraphProjection",
     "MentionProjection",
@@ -31,6 +34,8 @@ __all__ = [
     "project_scene_for_pov",
     "query_awareness",
     "resolve_epistemic_disguises",
+    "resolve_observer_view",
     "resolve_pov",
+    "trace_gap_trajectory",
     "trace_prefixes",
 ]
