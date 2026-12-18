@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ._inflection_suffixes import (
+    _SHORT_INFLECTION_SUFFIXES,
+    _TWO_CHAR_STEM_SUFFIXES,
+    _VOWELS,
+)
 from .json_utils import strip_json_fences as _strip_json_fences
 
 
@@ -322,11 +328,99 @@ class CallableInflectionGenerator:
         ]
 
 
+_NAME_TOKEN_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def _name_stems(name: str) -> list[tuple[str, frozenset[str]]]:
+    """Builds deterministic stem + allowed-suffix pairs for a proper name."""
+    phrase = name.strip().casefold()
+    if len(phrase) < 3 or " " in phrase:
+        return []
+    if any("\u3040" <= char <= "\u30ff" or "\u4e00" <= char <= "\u9fff" for char in phrase):
+        return []
+    stems: list[tuple[str, frozenset[str]]] = []
+    if phrase[-1] in _VOWELS:
+        stem = phrase[:-1]
+        suffix_set = (
+            _TWO_CHAR_STEM_SUFFIXES if len(stem) <= 2 else _SHORT_INFLECTION_SUFFIXES
+        )
+        if len(stem) >= 2:
+            stems.append((stem, suffix_set))
+    else:
+        stems.append((phrase, _SHORT_INFLECTION_SUFFIXES))
+        # Slavic fleeting vowel: Petar -> petr-, Mitar -> mitr-.
+        if (
+            len(phrase) >= 5
+            and phrase[-2] in _VOWELS
+            and phrase[-3] not in _VOWELS
+        ):
+            fleeting = phrase[:-2] + phrase[-1]
+            if len(fleeting) >= 4:
+                stems.append((fleeting, _SHORT_INFLECTION_SUFFIXES))
+    return stems
+
+
+def find_inflected_name_spans(
+    text: str,
+    name: str,
+    *,
+    case_sensitive: bool = False,
+) -> list[tuple[str, int, int]]:
+    """Finds whole-name and deterministically inflected mentions of a name.
+
+    Returns ``(surface, start, end)`` spans in source order. Multi-word names are
+    matched as phrases; single-word names also match common Slavic/Romance
+    inflectional suffixes (for example ``Mordreda`` or ``Arturu``).
+    """
+    if not text or not name.strip():
+        return []
+    flags = 0 if case_sensitive else re.IGNORECASE
+    spans: list[tuple[str, int, int]] = []
+    base_pattern = re.compile(
+        r"(?<![\w])" + re.escape(name.strip()) + r"(?![\w])", flags
+    )
+    for match in base_pattern.finditer(text):
+        spans.append((match.group(0), match.start(), match.end()))
+    if " " in name.strip():
+        return sorted(set(spans), key=lambda item: (item[1], item[2]))
+
+    stems = _name_stems(name)
+    if not stems:
+        return sorted(set(spans), key=lambda item: (item[1], item[2]))
+    for match in _NAME_TOKEN_RE.finditer(text):
+        token = match.group(0)
+        if not case_sensitive and token and name.strip()[0].isupper() and not token[0].isupper():
+            # Preserve proper-noun intent for capitalized names while still
+            # catching common inflected lookup keys.
+            continue
+        lowered = token.casefold() if not case_sensitive else token
+        for stem, suffixes in stems:
+            if lowered == stem:
+                continue
+            if lowered.startswith(stem) and len(lowered) > len(stem):
+                suffix = lowered[len(stem):]
+                if suffix in suffixes:
+                    spans.append((token, match.start(), match.end()))
+                    break
+    return sorted(set(spans), key=lambda item: (item[1], item[2]))
+
+
+def inflected_name_variants(name: str) -> tuple[str, ...]:
+    """Returns the base name plus conservative stems used for matching."""
+    variants = [name.strip()]
+    for stem, suffixes in _name_stems(name):
+        variants.append(stem)
+        variants.extend(stem + suffix for suffix in sorted(suffixes))
+    return tuple(dict.fromkeys(variants))
+
+
 __all__ = [
     "CallableInflectionGenerator",
     "InflectionGenerator",
     "InflectionRequest",
     "build_batch_inflection_prompt",
     "build_inflection_prompt",
+    "find_inflected_name_spans",
     "generate_inflections_batch",
+    "inflected_name_variants",
 ]

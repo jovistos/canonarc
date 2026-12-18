@@ -30,7 +30,7 @@ from .intent import (
 )
 from .runner import ExtractionOutcome, PreparedTurn, StepRunner, StepRunResult
 from .traces import (
-    DraftAuditTrace,
+    DraftVerificationTrace,
     KnownEntityScope,
     StageUsageSummary,
     StepTrace,
@@ -42,7 +42,7 @@ from .voice import LLMVoiceQualityScorer
 __all__ = [
     "DEFAULT_EXTRACTION_INSTRUCTIONS",
     "ContextRenderer",
-    "DraftAuditTrace",
+    "DraftVerificationTrace",
     "ExtractionConfig",
     "ExtractionOutcome",
     "ExtractionSchemaOptions",

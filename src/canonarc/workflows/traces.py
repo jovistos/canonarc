@@ -1,7 +1,7 @@
 """Layer 3 workflow traces, usage/cost telemetry, and extraction-scope typing.
 
 These types belong to workflow orchestration (LLM prompting, usage accounting, and
-audit bookkeeping) and must never be imported by Layer 2 engine modules.
+verification bookkeeping) and must never be imported by Layer 2 engine modules.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from ..models import (
     SituatedIntent,
     StepContextSummary,
     StepDelta,
+    VerificationScorecard,
 )
 
 KnownEntityScope = Literal["scene", "characters_compact", "all_compact"]
@@ -74,16 +75,32 @@ class TransactionUsageSummary(BaseModel):
     estimated_cost_usd: float = 0.0
 
 
-class DraftAuditTrace(BaseModel):
-    """Recorded pre-commit audit_draft() execution within a workflow step."""
+class DraftVerificationTrace(BaseModel):
+    """Recorded pre-commit verification attempt within a workflow step.
+
+    The full :class:`VerificationScorecard` is stored on the trace so a workflow's
+    provenance JSON captures every dimension score, issue, and repair hint.
+    """
 
     attempt: int
     label: str | None = None
-    passed: bool
-    error_count: int = 0
-    warning_count: int = 0
-    info_count: int = 0
-    report: Any
+    scorecard: VerificationScorecard
+
+    @property
+    def passed(self) -> bool:
+        return self.scorecard.passed
+
+    @property
+    def error_count(self) -> int:
+        return self.scorecard.error_count
+
+    @property
+    def warning_count(self) -> int:
+        return self.scorecard.warning_count
+
+    @property
+    def info_count(self) -> int:
+        return self.scorecard.info_count
 
 
 class StepTrace(BaseModel):
@@ -99,7 +116,7 @@ class StepTrace(BaseModel):
     checkpoint_metadata: dict[str, Any] = Field(default_factory=dict)
     duration_ms: float | None = None
     context: StepContextSummary
-    audit_reports: list[DraftAuditTrace] = Field(default_factory=list)
+    verification_traces: list[DraftVerificationTrace] = Field(default_factory=list)
     extraction_skipped_by_policy: bool = False
     raw_delta: StepDelta | None = None
     staged_delta: StepDelta | None = None
@@ -199,7 +216,7 @@ def _build_transaction_usage_summary(
 
 
 __all__ = [
-    "DraftAuditTrace",
+    "DraftVerificationTrace",
     "KnownEntityScope",
     "StageUsageSummary",
     "StepTrace",

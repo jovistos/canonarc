@@ -38,7 +38,7 @@ class StepTransaction:
     """Atomic read-stage-commit context manager for a single timeline step.
 
     Owns retrieval, mutation staging, and one atomic commit/rollback. It deliberately
-    contains no LLM extraction, voice harvesting, audit orchestration, or trace
+    contains no LLM extraction, voice harvesting, verification orchestration, or trace
     bookkeeping; those live in :class:`canonarc.workflows.StepRunner`.
     """
 

@@ -9,9 +9,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ..audit.models import DuplicateCandidate
 from ..extractors import TokenUsage, _strip_json_fences
 from ..models import AliasRecord, EntityRecord
+from ..verify.models import DuplicateCandidate
 from .export import _render_csv, _render_json
 from .models import (
     BibleSyncReport,

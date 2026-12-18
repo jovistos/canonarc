@@ -8,13 +8,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from .audit import AuditService, infer_audit_export_format
 from .bible import BibleService, infer_export_format
 from .engine import POVSpec, RetrievalQuery, World, WorldPolicy
 from .epistemics.resolver import ObserverArg
 from .keys import parse_observer_chain
 from .models import TargetType, TimelineInfo
 from .presets import InteractiveFictionAdapter
+from .verify import VerificationService, infer_verification_export_format
 
 
 def _render_tree(timelines: Sequence[TimelineInfo]) -> str:
@@ -364,9 +364,9 @@ def _load_pairs_jsonl(path: str) -> dict[int, tuple[str, str]]:
     return pairs
 
 
-def _parse_audit_format(
+def _parse_verify_format(
     args: argparse.Namespace,
-) -> Literal["auto", "text", "json", "jsonl", "csv"] | None:
+) -> Literal["auto", "text", "json", "jsonl", "csv", "markdown"] | None:
     if args.json and args.format not in ("auto", "json"):
         print(
             f"Error: --json cannot be combined with --format {args.format}.",
@@ -385,11 +385,13 @@ def _parse_audit_format(
         return "jsonl"
     if raw_fmt == "csv":
         return "csv"
-    print(f"Error: unsupported audit export format {raw_fmt!r}.", file=sys.stderr)
+    if raw_fmt == "markdown":
+        return "markdown"
+    print(f"Error: unsupported verify export format {raw_fmt!r}.", file=sys.stderr)
     return None
 
 
-def _parse_audit_rules(args: argparse.Namespace) -> tuple[list[str] | None, list[str] | None]:
+def _parse_verify_rules(args: argparse.Namespace) -> tuple[list[str] | None, list[str] | None]:
     include_rules = (
         [r.strip() for r in args.rules.split(",") if r.strip()] if args.rules else None
     )
@@ -401,13 +403,13 @@ def _parse_audit_rules(args: argparse.Namespace) -> tuple[list[str] | None, list
     return include_rules, exclude_rules
 
 
-def _cmd_audit(args: argparse.Namespace) -> int:
-    requested_fmt = _parse_audit_format(args)
+def _cmd_verify(args: argparse.Namespace) -> int:
+    requested_fmt = _parse_verify_format(args)
     if requested_fmt is None:
         return 2
     out_target = args.output
     try:
-        resolved_fmt = infer_audit_export_format(
+        resolved_fmt = infer_verification_export_format(
             None if (not out_target or out_target == "-") else out_target,
             requested_fmt,
         )
@@ -415,12 +417,12 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
-    include_rules, exclude_rules = _parse_audit_rules(args)
+    include_rules, exclude_rules = _parse_verify_rules(args)
     with World(
         args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
     ) as world:
         try:
-            auditor = AuditService(world.timeline(args.timeline))
+            auditor = VerificationService(world.timeline(args.timeline))
         except ValueError:
             print(f"Error: timeline '{args.timeline}' not found.", file=sys.stderr)
             return 1
@@ -432,7 +434,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             target_text = (
                 Path(args.target).read_text(encoding="utf-8") if args.target else ""
             )
-            report = auditor.audit_step(
+            report = auditor.verify_step(
                 args.step,
                 source_text=source_text,
                 target_text=target_text,
@@ -449,7 +451,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
                     print(f"Error reading --pairs-jsonl: {exc}", file=sys.stderr)
                     return 2
-            report = auditor.audit_timeline(
+            report = auditor.verify_timeline(
                 from_step=args.from_step,
                 to_step=args.to_step,
                 texts=texts,
@@ -477,7 +479,7 @@ def _cmd_duplicates(args: argparse.Namespace) -> int:
         args.db_path, policy=WorldPolicy(on_embedder_mismatch="ignore")
     ) as world:
         try:
-            auditor = AuditService(world.timeline(args.timeline))
+            auditor = VerificationService(world.timeline(args.timeline))
             candidates = auditor.find_duplicate_candidates(
                 at_step=args.step,
                 fuzzy_threshold=args.threshold,
