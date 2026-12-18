@@ -18,15 +18,18 @@ from .models import (
 )
 from .models import (
     BIBLE_SCHEMA_VERSION,
+    BibleDriftProposal,
     BibleExportFormat,
     BibleExportResult,
+    BibleGlossarySuggestion,
     BibleImportFormat,
+    BibleRegisterEdgeSuggestion,
     BibleSyncMode,
     BibleSyncReport,
     infer_export_format,
     infer_import_format,
 )
-from .service import BibleService
+from .service import BibleService, propose_drift_rules
 from .sync import sync_bible, sync_bible_if_changed
 
 __all__ = [
@@ -36,9 +39,12 @@ __all__ = [
     "BibleBuilder",
     "BibleConflict",
     "BibleDraft",
+    "BibleDriftProposal",
     "BibleExportFormat",
     "BibleExportResult",
+    "BibleGlossarySuggestion",
     "BibleImportFormat",
+    "BibleRegisterEdgeSuggestion",
     "BibleSection",
     "BibleService",
     "BibleSyncMode",
@@ -47,6 +53,7 @@ __all__ = [
     "export_bible",
     "infer_export_format",
     "infer_import_format",
+    "propose_drift_rules",
     "render_bible",
     "sync_bible",
     "sync_bible_if_changed",
