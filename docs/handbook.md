@@ -16,7 +16,7 @@
 
 1. [Chapter 0: The Problem Space, Motivation & 60-Second Mental Model](#chapter-0-the-problem-space-motivation--60-second-mental-model)
 2. [Chapter 1: The Core Ontological Model (The 6-Tier Superset & Tier Profiles)](#chapter-1-the-core-ontological-model-the-6-tier-superset--tier-profiles)
-3. [Chapter 2: The Storage Engine, SQLite Schema v3 & Recursive Lineage CTE](#chapter-2-the-storage-engine-sqlite-schema-v3--recursive-lineage-cte)
+3. [Chapter 2: The Storage Engine, SQLite Schema v4 & Recursive Lineage CTE](#chapter-2-the-storage-engine-sqlite-schema-v4--recursive-lineage-cte)
 4. [Chapter 3: Causal Time Travel, Branching, Flashbacks & Resumable Checkpoints](#chapter-3-causal-time-travel-branching-flashbacks--resumable-checkpoints)
 5. [Chapter 4: Mention Resolution, The Voice Bank, Anti-Drift Gates & Embedders](#chapter-4-mention-resolution-the-voice-bank-anti-drift-gates--embedders)
 6. [Chapter 5: Tier 6 Episodic Event Ledger, Epistemic Visibility & POV Projection](#chapter-5-tier-6-episodic-event-ledger-epistemic-visibility--pov-projection)
@@ -101,8 +101,8 @@ When Arthur's mood cools back to `"calm"` at Step 90, a state-only store erases 
 
 ### 0.2 The Four Guiding Principles of `canonarc`
 
-1. **Zero-Infra Portability by Default, Pluggable Storage by Design:** Out of the box, the entire multiverse of timelines, graph revisions, episodic events, FTS5 indexes, and embeddings resides in one standard SQLite file (`story.sqlite` or `:memory:`) via `SQLiteStore`, with minimal dependencies (`pydantic`, `numpy`, `rapidfuzz`, stdlib `sqlite3`). Underneath, all persistence goes through a narrow `StorageBackend` protocol (`World(backend)`), keeping the engine open to custom relational or remote backends without changing application code. *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema-v3--recursive-lineage-cte))*
-2. **Strict Causal Lineage Boundary (No Spoilers):** When generating Step 10, the engine only sees history from earlier steps ($\text{record.step} < \text{step}$, `inclusive=False`), so future events can never leak backward. Pass `inclusive=True` only when you intentionally want to inspect the state *after* Step 10 commits. *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema-v3--recursive-lineage-cte), [Chapter 3](#chapter-3-causal-time-travel-branching-flashbacks--resumable-checkpoints))*
+1. **Zero-Infra Portability by Default, Pluggable Storage by Design:** Out of the box, the entire multiverse of timelines, graph revisions, episodic events, FTS5 indexes, and embeddings resides in one standard SQLite file (`story.sqlite` or `:memory:`) via `SQLiteStore`, with minimal dependencies (`pydantic`, `numpy`, `rapidfuzz`, stdlib `sqlite3`). Underneath, all persistence goes through a narrow `StorageBackend` protocol (`World(backend)`), keeping the engine open to custom relational or remote backends without changing application code. *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema-v4--recursive-lineage-cte))*
+2. **Strict Causal Lineage Boundary (No Spoilers):** When generating Step 10, the engine only sees history from earlier steps ($\text{record.step} < \text{step}$, `inclusive=False`), so future events can never leak backward. Pass `inclusive=True` only when you intentionally want to inspect the state *after* Step 10 commits. *([Chapter 2](#chapter-2-the-storage-engine-sqlite-schema-v4--recursive-lineage-cte), [Chapter 3](#chapter-3-causal-time-travel-branching-flashbacks--resumable-checkpoints))*
 3. **Deterministic Linguistic & Voice Gating (No Drift):** Past dialogue is not blindly recycled as style examples—lines must first pass length and distinctiveness checks (**Gate 1**) and a quality threshold (**Gate 2**) before being saved. At retrieval time, hard rules like grammatical register (`Vi` vs. `ti`) are enforced before vector similarity ranking. *([Chapter 4](#chapter-4-mention-resolution-the-voice-bank-anti-drift-gates--embedders))*
 4. **Epistemic & Causal Grounding (No Metagaming):** Story events are stored as dedicated multi-character (*N-ary*) records linked to the state changes they caused (`caused_by_episode_id`). A unified `epistemic_states` layer tracks *who actually knows what*—supporting private/nested beliefs, $O(N)$ common knowledge, stale watermarks, and deceptive cover stories—so you can project the entire world through one character's point of view (**POV projection**). *([Chapter 5](#chapter-5-tier-6-episodic-event-ledger-epistemic-visibility--pov-projection))*
 
@@ -331,15 +331,15 @@ Most applications do **not** need all 6 tiers enabled on day one. `GraphPolicy` 
 
 ---
 
-## Chapter 2: The Storage Engine, SQLite Schema v3 & Recursive Lineage CTE
+## Chapter 2: The Storage Engine, SQLite Schema v4 & Recursive Lineage CTE
 
-> **Learning Objectives:** Understand the 9 tables of SQLite **Schema v3** in [`src/canonarc/store/`](../src/canonarc/store), the pluggable `StorageBackend` repository contract, why different tiers use different primary-key strategies, and trace the recursive lineage CTE row by row.
+> **Learning Objectives:** Understand the 10 tables of SQLite **Schema v4** in [`src/canonarc/store/`](../src/canonarc/store), the pluggable `StorageBackend` repository contract, why different tiers use different primary-key strategies, and trace the recursive lineage CTE row by row.
 
-### 2.1 Pluggable `StorageBackend` & The 9-Table SQLite Schema (Schema v3)
+### 2.1 Pluggable `StorageBackend` & The 10-Table SQLite Schema (Schema v4)
 
-`World(backend)` delegates all persistence through the `StorageBackend` protocol—7 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). See [Extending `canonarc`](extending-canonarc.md) to plug in a custom database backend.
+`World(backend)` delegates all persistence through the `StorageBackend` protocol—8 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `commitments`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). See [Extending `canonarc`](extending-canonarc.md) to plug in a custom database backend.
 
-Out of the box, `SQLiteStore` stores the entire multiverse in one WAL-friendly SQLite file (**Schema v3**, `PRAGMA foreign_keys = ON`, 8 regular tables + 1 FTS5 virtual table):
+Out of the box, `SQLiteStore` stores the entire multiverse in one WAL-friendly SQLite file (**Schema v4**, `PRAGMA foreign_keys = ON`, 9 regular tables + 1 FTS5 virtual table):
 
 ```sql
 -- 1. Copy-on-Write Timeline Tree (DAG of branches)
@@ -361,6 +361,7 @@ CREATE TABLE IF NOT EXISTS graph_revisions (
     source_id     TEXT,
     target_id     TEXT,
     is_tombstone  INTEGER NOT NULL DEFAULT 0,
+    valid_until_step INTEGER,
     payload       TEXT NOT NULL  -- Full materialized JSON snapshot
 );
 CREATE INDEX IF NOT EXISTS idx_revisions_lookup
@@ -453,6 +454,26 @@ CREATE TABLE IF NOT EXISTS store_metadata (
 );
 
 -- 9. Lineage-Aware Step Checkpoints (for resumable pipelines & plan_resume)
+-- 10. Actor Commitments Ledger (Schema v4)
+CREATE TABLE IF NOT EXISTS commitments (
+    commitment_id             TEXT NOT NULL,
+    timeline_id               TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step                      INTEGER NOT NULL,
+    actor_id                  TEXT NOT NULL,
+    predicate                 TEXT NOT NULL,
+    polarity                  TEXT NOT NULL,
+    target_ids                TEXT NOT NULL DEFAULT '[]',
+    addressee_ids             TEXT NOT NULL DEFAULT '[]',
+    scope                     TEXT,
+    condition_text            TEXT,
+    valid_until_step          INTEGER,
+    invalidated_by_predicates TEXT NOT NULL DEFAULT '[]',
+    status                    TEXT NOT NULL DEFAULT 'open',
+    episode_id                TEXT,
+    metadata                  TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (timeline_id, commitment_id, step)
+);
+
 CREATE TABLE IF NOT EXISTS step_checkpoints (
     timeline_id   TEXT NOT NULL REFERENCES timelines(timeline_id),
     step          INTEGER NOT NULL,
