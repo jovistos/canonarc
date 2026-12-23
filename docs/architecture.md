@@ -61,7 +61,7 @@
 
 ## 2. Storage Architecture & Default SQLite Schema (Schema v3)
 
-`canonarc` decouples its Layer 2 runtime from persistence through the `StorageBackend` protocol (`canonarc.store.protocols`)—7 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`). You can pass any custom backend directly to `World(backend)` (see [Extending `canonarc`](extending-canonarc.md#45-custom-storagebackend-alternative-databases)), and additional backends can be plugged in without touching engine or epistemic logic.
+`canonarc` decouples its Layer 2 runtime from persistence through the `StorageBackend` protocol (`canonarc.store.protocols`)—7 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). You can pass any custom backend directly to `World(backend)` (see [Extending `canonarc`](extending-canonarc.md#45-custom-storagebackend-alternative-databases)), and additional backends can be plugged in without touching engine or epistemic logic.
 
 Out of the box, `canonarc` ships with `SQLiteStore`, which maintains the entire temporal graph and episodic multiverse in a single zero-infrastructure `.sqlite` database (Schema v3):
 

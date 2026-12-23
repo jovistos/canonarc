@@ -50,7 +50,8 @@ from canonarc import (
     World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot, SnapshotOverlay,
     SpeculativeTimeline, StepTransaction, POVSpec, PrefixSupport, PrefixSupportTrace,
     RetrievalQuery, StepCoordinates, TextProcessor,
-    VerificationPolicy, VerificationScorecard, VerificationIssue,
+    VerificationDimension, VerificationExportFormat, VerificationIssue,
+    VerificationPolicy, VerificationScorecard, VerificationSeverity,
     # Layer 1 storage
     SQLiteStore, StorageBackend,
     # Model surface (Layer 0)
@@ -995,7 +996,7 @@ class SQLiteStore:
 `SQLiteReindexRepo` under `canonarc.store.sqlite`) from a single `SQLiteSession`. It is the default
 backend constructed by `World(path)`.
 
-`canonarc.store` also exports `assert_can_rollback(timelines, timeline_id, step, *, force=False)`
+`canonarc.store` also exports `assert_can_rollback(repo, timeline_id, target_step)`
 for custom `StorageBackend` implementations validating child-branch rollback
 safety before mutating revisions.
 
@@ -1298,11 +1299,12 @@ class SnapshotOverlay:
 ```
 
 `timeline.overlay(at_step=None, *, include_edges=True, include_episodes=True)`
-creates a mutable, copy-on-write in-memory overlay over a `TimelineSnapshot` for
-zero-SQL hypothetical rollouts and action evaluation. `apply_delta()` mutates
-the overlay in place (entities, aliases, directed edges, tombstones, episodes);
-`fork()` clones it for branching lookahead; `to_snapshot()` freezes it back into
-an immutable `TimelineSnapshot`.
+creates a copy-on-write in-memory overlay over a `TimelineSnapshot` for
+zero-SQL hypothetical rollouts and action evaluation. `apply_delta()` returns
+a new forked `SnapshotOverlay` with the delta applied (entities, aliases,
+directed edges, tombstones, episodes) without mutating `self`; `fork()` clones
+it for branching lookahead; `to_snapshot()` freezes it back into an immutable
+`TimelineSnapshot`.
 
 ### `SpeculativeTimeline` (`timeline.speculate()`)
 
@@ -1566,7 +1568,7 @@ def rank_for_targets(self, speaker_id: str,
 quoted dialogue from prose; `harvest_utterance()` runs Gate 1 (length,
 distinctiveness, similarity against the speaker's existing lineage) and Gate 2
 directly on already-attributed/unquoted speech (e.g., chat turns or dialogue
-scripts). Harvesting is a zero-work no-op returning `[]` when Tier 5 is disabled.
+scripts). Harvesting is a zero-work no-op returning `VoiceHarvestResult(exemplars=[])` when Tier 5 is disabled.
 
 ### `CheckpointService` (`timeline.checkpoints`)
 
@@ -1676,7 +1678,7 @@ classification. It is constructed per retrieval with
 `(store, timeline_id, cutoff_step, pov: ResolvedPOV, graph: GraphPolicy, episodic: EpisodicPolicy)`.
 
 ```text
-def prepare(self) -> None: ...
+def prepare(self) -> EpistemicProjector: ...
 def project_mentions(self, raw_mentions, aliases) -> MentionProjection: ...
 def project_graph(self, scene_entities, scene_edges, neighbor_entities,
                   background_edges, *, disguise_masks, pierced_disguises,
@@ -2096,8 +2098,8 @@ weights terminology/script/register/voice; `interactive_fiction_config()` and
 Custom adapters implement the `PromptAdapter` protocol
 (`ContextRenderer.render` + `extraction_instructions` + `extraction_schema`) and
 are passed to `StepRunner(timeline, adapter=...)`. Type aliases exported from
-`canonarc.presets`: `EpisodeOrdering = Literal["relevance", "step"]`,
-`EntityGrouping = Literal["flat", "by_kind"]`.
+`canonarc.presets`: `EpisodeOrdering = Literal["score", "step"]`,
+`EntityGrouping = Literal["flat", "cast_and_glossary", "by_kind"]`.
 
 ---
 
@@ -2655,7 +2657,7 @@ canonarc diff story_save.sqlite timeline_a timeline_b --step 85 [--json]
 canonarc history story_save.sqlite char_arthur [--timeline main] [--type entity|edge|alias] [--json]
 
 # Export Series Bible to CSV, JSON, or Markdown (use '-' for stdout)
-canonarc export story_save.sqlite bible.csv [--format auto|csv|json|md] [--timeline main] [--step 0] [--kinds character,term] [--lang sr] [--include-state] [--no-edges] [--no-aliases] [--include-inflections|--exclude-inflections] [--include-provenance] [--excel-bom] [--json]
+canonarc export story_save.sqlite bible.csv [--format auto|csv|json|md] [--timeline main] [--step N] [--kinds character,term] [--lang sr] [--include-state] [--no-edges] [--no-aliases] [--include-inflections|--exclude-inflections] [--include-provenance] [--excel-bom] [--json]
 
 # Sync a CSV or JSON Series Bible into the database (offline; auto_inflect disabled in CLI)
 canonarc import story_save.sqlite bible.csv [--format auto|csv|json] [--timeline main] [--step 0] [--mode upsert|merge|replace] [--target-lang sr] [--column-map SRC=DST] [--ignore-column COL] [--if-changed] [--force] [--dry-run] [--json]
