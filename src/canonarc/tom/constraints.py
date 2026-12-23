@@ -14,7 +14,8 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -158,6 +159,66 @@ def _log_normalize(log_weights: np.ndarray) -> np.ndarray | None:
     return normalized.astype(float)
 
 
+@runtime_checkable
+class BeliefSpace(Protocol):
+    """Structural protocol for exact and factored finite belief spaces."""
+
+    entities: tuple[str, ...]
+    labels: tuple[str, ...]
+    conflict_detected: bool
+
+    def marginals(self) -> dict[str, dict[str, float]]: ...
+
+    def group_marginals(self, target_labels: Collection[str]) -> dict[str, float]: ...
+
+    def prob_subset_count(
+        self,
+        subset: Collection[str],
+        target_labels: Collection[str],
+        *,
+        min_count: int = 0,
+        max_count: int | None = None,
+    ) -> float: ...
+
+    def entropy(self, normalized: bool = True) -> float: ...
+
+    def apply_log_likelihood(
+        self,
+        log_likelihoods: Sequence[float] | np.ndarray,
+        *,
+        temperature: float = 1.0,
+    ) -> bool: ...
+
+    def apply_markov_transition(
+        self,
+        transition_matrix: (
+            Sequence[Sequence[float]] | np.ndarray | Mapping[str, Mapping[str, float]] | None
+        ) = None,
+        *,
+        drift_rate: float = 0.0,
+        entity_transitions: (
+            Mapping[
+                str,
+                Sequence[Sequence[float]]
+                | np.ndarray
+                | Mapping[str, Mapping[str, float]],
+            ]
+            | None
+        ) = None,
+        stationary_entities: Collection[str] = (),
+        preserve_eliminated: bool = True,
+    ) -> bool: ...
+
+    def add_constraint(
+        self,
+        constraint: SubsetCountConstraint,
+        *,
+        allow_empty_fallback: bool = True,
+    ) -> bool: ...
+
+    def copy(self) -> BeliefSpace: ...
+
+
 class ConstraintSpace:
     """Exact finite distribution over hidden multi-label entity assignments.
 
@@ -184,7 +245,7 @@ class ConstraintSpace:
 
         entity_set = set(clean_entities)
         label_set = set(clean_labels)
-        normalized_assignments: list[dict[str, str]] = []
+        normalized_assignments: list[Mapping[str, str]] = []
         for index, assignment in enumerate(assignments):
             if set(assignment.keys()) != entity_set:
                 raise ValueError(f"assignment {index} keys must match entities exactly")
@@ -192,7 +253,7 @@ class ConstraintSpace:
             unknown = {value for value in world.values() if value not in label_set}
             if unknown:
                 raise ValueError(f"assignment {index} uses labels outside labels: {sorted(unknown)}")
-            normalized_assignments.append(world)
+            normalized_assignments.append(MappingProxyType(world))
         if not normalized_assignments:
             raise ValueError("ConstraintSpace requires at least one assignment")
 
@@ -211,7 +272,7 @@ class ConstraintSpace:
 
         self.entities: tuple[str, ...] = clean_entities
         self.labels: tuple[str, ...] = clean_labels
-        self.assignments: tuple[dict[str, str], ...] = tuple(normalized_assignments)
+        self.assignments: tuple[Mapping[str, str], ...] = tuple(normalized_assignments)
         self.log_weights: np.ndarray = initial_log_weights.astype(float)
         self.constraints: list[SubsetCountConstraint] = []
         self.conflict_detected: bool = False
@@ -442,14 +503,17 @@ class ConstraintSpace:
 
     # -- Copy / inspection ------------------------------------------------
     def copy(self) -> ConstraintSpace:
-        clone = ConstraintSpace(
-            self.entities,
-            self.labels,
-            [dict(assignment) for assignment in self.assignments],
-        )
+        clone = object.__new__(ConstraintSpace)
+        clone.entities = self.entities
+        clone.labels = self.labels
+        clone.assignments = self.assignments
         clone.log_weights = self.log_weights.copy()
         clone.constraints = list(self.constraints)
         clone.conflict_detected = self.conflict_detected
+        clone._entity_index = self._entity_index
+        clone._label_index = self._label_index
+        clone._label_matrix = self._label_matrix
+        clone._assignment_index = self._assignment_index
         return clone
 
     @property
@@ -540,6 +604,15 @@ class ConstraintSpace:
         return self._set_log_weights(candidate)
 
     # -- Bayesian updates -------------------------------------------------
+    def apply_log_likelihood(
+        self,
+        log_likelihoods: Sequence[float] | np.ndarray,
+        *,
+        temperature: float = 1.0,
+    ) -> bool:
+        """BeliefSpace protocol entrypoint delegating to :meth:`apply_world_log_likelihoods`."""
+        return self.apply_world_log_likelihoods(log_likelihoods, temperature=temperature)
+
     def apply_world_log_likelihoods(
         self,
         log_likelihoods: Sequence[float] | np.ndarray,
@@ -1180,6 +1253,7 @@ JointAssignmentSpace = ConstraintSpace
 
 
 __all__ = [
+    "BeliefSpace",
     "ConstraintSpace",
     "JointAssignmentSpace",
     "SubsetCountConstraint",

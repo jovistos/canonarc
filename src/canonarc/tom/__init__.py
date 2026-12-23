@@ -20,6 +20,7 @@ from .commitments import (
 )
 from .constraints import (
     ConstraintSpace,
+    BeliefSpace,
     JointAssignmentSpace,
     SubsetCountConstraint,
     revise_edge_credence,
@@ -46,6 +47,7 @@ from .types import (
 __all__ = [
     "AbsenceInterval",
     "CommitmentPolarity",
+    "BeliefSpace",
     "CommitmentRecord",
     "ConstraintSpace",
     "ContradictionDetector",
