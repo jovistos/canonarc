@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..models import (
+    CommitmentRecord,
     EpistemicRepresentation,
     EpistemicScope,
     EpistemicSource,
@@ -165,3 +166,38 @@ class TimelineDiff:
     only_in_b: list[str]
     changed: list[TimelineDiffChange]
     identical: list[str]
+
+
+def commitment_visible_to(
+    record: CommitmentRecord,
+    observer_filter: ObserverFilter | None,
+) -> bool:
+    """Evaluates POV-scoped visibility for a stored commitment."""
+    if observer_filter is None or observer_filter.is_empty:
+        return True
+    scope = (record.scope or "").strip().lower()
+    if scope == "public":
+        return True
+    if scope == "private":
+        allowed = {record.actor_id}
+    elif scope in ("group", "bilateral", "chain") or record.addressee_ids:
+        allowed = {record.actor_id, *record.addressee_ids}
+    else:
+        return True
+
+    agents_per_chain = [set(chain) for chain in observer_filter.observer_chains]
+    if observer_filter.mode == "all":
+        return all(bool(chain_agents) and chain_agents.issubset(allowed) for chain_agents in agents_per_chain)
+    return any(bool(chain_agents) and chain_agents.issubset(allowed) for chain_agents in agents_per_chain)
+
+
+def commitment_is_active_at(
+    record: CommitmentRecord,
+    cutoff_step: int | None,
+) -> bool:
+    """Returns True when a commitment is open and not expired at ``cutoff_step``."""
+    if record.status != "open":
+        return False
+    if cutoff_step is not None and record.valid_until_step is not None:
+        return int(cutoff_step) < int(record.valid_until_step)
+    return True

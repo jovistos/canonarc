@@ -141,6 +141,7 @@ def watermarked_revisions_query(cte: str) -> str:
                 r.source_id,
                 r.target_id,
                 r.is_tombstone,
+                r.valid_until_step AS rev_valid_until_step,
                 r.payload AS rev_payload,
                 ROW_NUMBER() OVER (
                     PARTITION BY b.target_type, b.target_key
@@ -170,9 +171,25 @@ def watermarked_revisions_query(cte: str) -> str:
     )
 
 
-def watermarked_row_to_result(r: sqlite3.Row) -> WatermarkedRevisionRow:
+def watermarked_row_to_result(
+    r: sqlite3.Row,
+    *,
+    cutoff_step: int | None = None,
+) -> WatermarkedRevisionRow:
+    raw_valid_until = r["rev_valid_until_step"]
+    is_expired = False
+    if r["revision_id"] is not None and raw_valid_until is not None:
+        if r["as_of_step"] is not None:
+            ttl_step: int | None = int(r["as_of_step"])
+        elif r["believed_payload"] is None:
+            ttl_step = int(cutoff_step) if cutoff_step is not None else int(r["formed_at_step"])
+        else:
+            ttl_step = None
+        if ttl_step is not None and ttl_step >= int(raw_valid_until):
+            is_expired = True
+    is_tombstone = (bool(r["is_tombstone"]) or is_expired) if r["revision_id"] is not None else False
     rev_state: dict[str, Any] | None = None
-    if r["rev_payload"] is not None and not r["is_tombstone"]:
+    if r["rev_payload"] is not None and not is_tombstone:
         raw_payload = json.loads(r["rev_payload"])
         if isinstance(raw_payload, dict):
             raw_payload.pop("_revision_count_offset", None)
@@ -204,7 +221,7 @@ def watermarked_row_to_result(r: sqlite3.Row) -> WatermarkedRevisionRow:
         relation_type=r["relation_type"],
         source_id=r["source_id"],
         target_id=r["target_id"],
-        is_tombstone=bool(r["is_tombstone"]) if r["revision_id"] is not None else False,
+        is_tombstone=is_tombstone,
         rev_state=rev_state,
     )
 

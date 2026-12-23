@@ -7,6 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..models import (
     AliasRecord,
+    CommitmentRecord,
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
@@ -236,6 +237,32 @@ class VoiceRepo(Protocol):
     ) -> int: ...
 
 
+class CommitmentRepo(Protocol):
+    """Repository for time-traveling actor commitments with POV visibility."""
+
+    def record(
+        self,
+        timeline_id: str,
+        commitments: Sequence[CommitmentRecord],
+    ) -> list[CommitmentRecord]: ...
+    def get(
+        self,
+        timeline_id: str,
+        commitment_id: str,
+        *,
+        cutoff_step: int | None = None,
+    ) -> CommitmentRecord | None: ...
+    def list_active(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None = None,
+        *,
+        actor_id: str | None = None,
+        include_inactive: bool = False,
+        observer_filter: ObserverFilter | None = None,
+    ) -> list[CommitmentRecord]: ...
+
+
 class CheckpointRepo(Protocol):
     """Repository for step-level resumability checkpoints."""
 
@@ -281,6 +308,13 @@ class MutationStepIndex(Protocol):
         start_step: int,
         end_step: int,
     ) -> list[int]: ...
+
+
+@runtime_checkable
+class RevisionStampedStore(Protocol):
+    """Optional capability returning a monotonic mutation stamp for a timeline lineage."""
+
+    def revision_stamp(self, timeline_id: str) -> int: ...
 
 
 @runtime_checkable
@@ -350,6 +384,8 @@ class StorageBackend(Protocol):
     def episodes(self) -> EpisodeRepo: ...
     @property
     def voice(self) -> VoiceRepo: ...
+    @property
+    def commitments(self) -> CommitmentRepo: ...
     @property
     def checkpoints(self) -> CheckpointRepo: ...
     @property

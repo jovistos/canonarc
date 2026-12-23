@@ -7,13 +7,14 @@ from typing import Any
 
 from ...models import EpisodeRecord
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 TIMELINE_OWNED_TABLES: tuple[str, ...] = (
     "graph_revisions",
     "voice_exemplars",
     "episodes",
     "epistemic_states",
+    "commitments",
     "step_checkpoints",
 )
 
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS graph_revisions (
     source_id    TEXT,          -- entity_id for 'entity'/'alias'; source_id for 'edge'
     target_id    TEXT,          -- target_id for 'edge'
     is_tombstone INTEGER NOT NULL DEFAULT 0, -- 1 if deleted/expired at this step
+    valid_until_step INTEGER,                -- optional exclusive TTL step expiration
     payload      TEXT NOT NULL  -- Complete materialized JSON state at this step
 );
 
@@ -148,6 +150,28 @@ CREATE TABLE IF NOT EXISTS store_metadata (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS commitments (
+    commitment_id             TEXT NOT NULL,
+    timeline_id               TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step                      INTEGER NOT NULL,
+    actor_id                  TEXT NOT NULL,
+    predicate                 TEXT NOT NULL,
+    polarity                  TEXT NOT NULL,
+    target_ids                TEXT NOT NULL DEFAULT '[]',
+    addressee_ids             TEXT NOT NULL DEFAULT '[]',
+    scope                     TEXT,
+    condition_text            TEXT,
+    valid_until_step          INTEGER,
+    invalidated_by_predicates TEXT NOT NULL DEFAULT '[]',
+    status                    TEXT NOT NULL DEFAULT 'open',
+    episode_id                TEXT,
+    metadata                  TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (timeline_id, commitment_id, step)
+);
+
+CREATE INDEX IF NOT EXISTS idx_commitments_lookup
+    ON commitments(timeline_id, step DESC, actor_id);
+
 CREATE TABLE IF NOT EXISTS step_checkpoints (
     timeline_id   TEXT NOT NULL REFERENCES timelines(timeline_id),
     step          INTEGER NOT NULL,
@@ -191,6 +215,7 @@ step_deduped AS (
         r.source_id,
         r.target_id,
         r.is_tombstone,
+        r.valid_until_step,
         r.payload,
         l.depth,
         ROW_NUMBER() OVER (
@@ -214,6 +239,7 @@ ranked_revisions AS (
         source_id,
         target_id,
         is_tombstone,
+        valid_until_step,
         payload,
         ROW_NUMBER() OVER (
             PARTITION BY record_type, subject_key
@@ -247,6 +273,7 @@ SELECT
     source_id,
     target_id,
     valid_from_step,
+    valid_until_step,
     first_seen_step,
     payload,
     revision_count,
@@ -254,7 +281,9 @@ SELECT
     prior_step,
     prior_is_tombstone
 FROM ranked_revisions
-WHERE rn = 1 AND is_tombstone = 0;
+WHERE rn = 1
+  AND is_tombstone = 0
+  AND (:cutoff_step IS NULL OR valid_until_step IS NULL OR :cutoff_step < valid_until_step);
 """
 
 
@@ -329,4 +358,12 @@ def run_schema_migrations(conn: sqlite3.Connection) -> None:
     if "seq" not in ep_cols:
         conn.execute(
             "ALTER TABLE episodes ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+        )
+    rev_cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(graph_revisions)").fetchall()
+    }
+    if "valid_until_step" not in rev_cols:
+        conn.execute(
+            "ALTER TABLE graph_revisions ADD COLUMN valid_until_step INTEGER"
         )

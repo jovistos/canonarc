@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ...models import EpisodeRecord, StepCheckpoint, VoiceExemplar
+from ...models import CommitmentRecord, EpisodeRecord, StepCheckpoint, VoiceExemplar
 from .schema import LINEAGE_CTE_SQL, _pack_episode_metadata
 
 
@@ -166,6 +166,7 @@ def _row_to_rev(rev_row: sqlite3.Row) -> dict[str, Any]:
         "source_id": rev_row["source_id"],
         "target_id": rev_row["target_id"],
         "is_tombstone": int(rev_row["is_tombstone"]),
+        "valid_until_step": rev_row["valid_until_step"],
         "payload": payload_obj,
     }
 
@@ -208,7 +209,7 @@ def collect_snapshot_watermark_revisions(
         LINEAGE_CTE_SQL
         + """
         SELECT r.step, r.record_type, r.subject_key, r.relation_type,
-               r.source_id, r.target_id, r.is_tombstone, r.payload
+               r.source_id, r.target_id, r.is_tombstone, r.valid_until_step, r.payload
         FROM graph_revisions r
         JOIN lineage l
           ON r.timeline_id = l.timeline_id
@@ -285,6 +286,7 @@ def _active_revision_write_rows(
                     ex["source_id"],
                     ex["target_id"],
                     int(ex["is_tombstone"]),
+                    ex.get("valid_until_step"),
                     json.dumps(ex["payload"]),
                 ),
             )
@@ -302,6 +304,7 @@ def _active_revision_write_rows(
                     r["source_id"],
                     r["target_id"],
                     0,
+                    None,
                     json.dumps(r["prior_payload"]),
                 ),
             )
@@ -318,6 +321,7 @@ def _active_revision_write_rows(
                 r["source_id"],
                 r["target_id"],
                 0,
+                r.get("valid_until_step"),
                 json.dumps(payload_to_export),
             ),
         )
@@ -335,6 +339,7 @@ def _orphan_revision_params(ex: dict[str, Any]) -> tuple[Any, ...]:
         ex["source_id"],
         ex["target_id"],
         int(ex["is_tombstone"]),
+        ex.get("valid_until_step"),
         json.dumps(ex["payload"]),
     )
 
@@ -345,8 +350,8 @@ def write_snapshot_graph_revisions(
     extra_revs_by_subject: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
 ) -> None:
     insert_sql = """
-            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
-            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, valid_until_step, payload)
+            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
     extra_map = extra_revs_by_subject or {}
     active_subjects: set[tuple[str, str]] = set()
@@ -392,9 +397,21 @@ def write_snapshot_episodes(
         )
 
 
+def snapshot_has_invalidation_triggers(
+    active_revs: Sequence[dict[str, Any]],
+    commitments: Sequence[CommitmentRecord],
+) -> bool:
+    """Returns True if any exported active record declares invalidated_by_predicates."""
+    for rev in active_revs:
+        payload = rev.get("payload")
+        if isinstance(payload, Mapping) and payload.get("_invalidated_by_predicates"):
+            return True
+    return any(bool(rec.invalidated_by_predicates) for rec in commitments)
+
+
 def write_snapshot_epistemics(
     conn: sqlite3.Connection,
-    epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+    epistemic_rows: Sequence[tuple[sqlite3.Row | Mapping[str, Any], list[str]]],
 ) -> None:
     for row, members in epistemic_rows:
         cur = conn.execute(
@@ -442,4 +459,37 @@ def write_snapshot_checkpoints(
             VALUES ('main', ?, ?, ?)
             """,
             (cp.step, cp.content_hash, json.dumps(cp.metadata)),
+        )
+
+
+def write_snapshot_commitments(
+    conn: sqlite3.Connection,
+    commitments: Sequence[CommitmentRecord],
+) -> None:
+    for rec in commitments:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO commitments (
+                commitment_id, timeline_id, step, actor_id, predicate, polarity,
+                target_ids, addressee_ids, scope, condition_text, valid_until_step,
+                invalidated_by_predicates, status, episode_id, metadata
+            )
+            VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.commitment_id,
+                int(rec.step),
+                rec.actor_id,
+                rec.predicate,
+                rec.polarity,
+                json.dumps(list(rec.target_ids)),
+                json.dumps(list(rec.addressee_ids)),
+                rec.scope,
+                rec.condition_text,
+                int(rec.valid_until_step) if rec.valid_until_step is not None else None,
+                json.dumps(list(rec.invalidated_by_predicates)),
+                rec.status,
+                rec.episode_id,
+                json.dumps(dict(rec.metadata)),
+            ),
         )
