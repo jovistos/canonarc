@@ -71,7 +71,7 @@ with World(":memory:") as world:
 - **Conflict logging (`BibleConflict`):** If Chapter 1 assigns `gender="M"` to an entity and Chapter 5 proposes `gender="F"`, `BibleBuilder` preserves the earlier canonical value and logs a structured `BibleConflict` on `report.draft.conflicts` for human review rather than silently flipping attributes.
 - **Per-section disk caching:** Pass `cache_dir=".bible_cache"` so re-running a 30-chapter bootstrap after fixing Chapter 12 reuses cached responses for unchanged chapters.
 - **Dry-run / draft-only mode:** Pass `commit=False` (or `dry_run=True`) to inspect `report.draft` or export it to `export_path="draft_bible.csv"` for human editing before committing to SQLite.
-- **Filtering kinds:** `allowed_kinds` defaults to `DEFAULT_ALLOWED_KINDS` (`character`, `location`, `faction`, `organization`, `artifact`, `item`, `term`).
+- **Filtering kinds:** `allowed_kinds` defaults to `DEFAULT_ALLOWED_KINDS` (`character`, `location`, `faction`, `organization`, `artifact`, `term`).
 
 ---
 

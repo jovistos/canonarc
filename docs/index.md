@@ -10,7 +10,7 @@ Welcome to the documentation for **`canonarc`** — a temporal, branching, and e
 
 ```mermaid
 flowchart TB
-    L3["Layer 3 — Toolkits & Workflows<br/>PromptAdapters • StepRunner • BibleService • VerificationService • ConversationalAnalysis"]
+    L3["Layer 3 — Toolkits & Workflows<br/>PromptAdapters • StepRunner • BibleService • VerificationService • ToMService"]
     L2["Layer 2 — Engine & Epistemics<br/>World (composition root) • Timeline handles • WritePipeline • EpistemicProjector"]
     L1["Layer 1 — Storage<br/>StorageBackend protocol • Built-in SQLiteStore (9 tables, recursive lineage CTE, FTS5)"]
     L0["Layer 0 — Pure Policy & Models<br/>WorldPolicy (frozen, JSON-serializable) • Input / Record / Projected Pydantic schemas"]
