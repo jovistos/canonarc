@@ -253,6 +253,55 @@ def test_from_assignments_and_entity_likelihoods() -> None:
     assert space.marginals()["a"]["x"] == pytest.approx(12.0 / 13.0)
 
 
+def test_cartesian_product_and_markov_transition_drift() -> None:
+    powers = ["FRANCE", "GERMANY", "ITALY"]
+    stances = ["cooperative", "defensive", "exploitative"]
+    space = ConstraintSpace.from_cartesian_product(
+        powers,
+        stances,
+        pinned_labels={"FRANCE": {"cooperative"}},
+    )
+    # 1 pinned label for FRANCE * 3 * 3 for GERMANY & ITALY = 9 worlds.
+    assert len(space.assignments) == 9
+    assert space.marginals()["FRANCE"]["cooperative"] == pytest.approx(1.0)
+    assert space.marginals()["GERMANY"]["exploitative"] == pytest.approx(1.0 / 3.0)
+
+    # Concentrate belief on GERMANY being cooperative, then apply Markov stance drift.
+    assert space.apply_entity_likelihoods(
+        "GERMANY",
+        {"cooperative": 0.90, "defensive": 0.05, "exploitative": 0.05},
+    )
+    coop_before = space.marginals()["GERMANY"]["cooperative"]
+    assert coop_before == pytest.approx(0.90)
+
+    assert space.apply_markov_transition(
+        drift_rate=0.30,
+        stationary_entities={"FRANCE"},
+    )
+    after = space.marginals()
+    # FRANCE stays pinned at cooperative=1.0; GERMANY relaxes toward 1/3 by exact Chapman-Kolmogorov:
+    # 0.90 * (1 - 0.30 + 0.10) + 0.10 * 0.10 = 0.90 * 0.80 + 0.01 = 0.73.
+    assert after["FRANCE"]["cooperative"] == pytest.approx(1.0)
+    assert after["GERMANY"]["cooperative"] == pytest.approx(0.73)
+    assert after["GERMANY"]["exploitative"] == pytest.approx(0.135)
+
+    # Custom asymmetric transition mapping (e.g. end-game pivot toward exploitative/demilitarizing).
+    assert space.apply_markov_transition(
+        entity_transitions={
+            "ITALY": {
+                "cooperative": {"cooperative": 0.5, "defensive": 0.2, "exploitative": 0.3},
+                "defensive": {"cooperative": 0.2, "defensive": 0.5, "exploitative": 0.3},
+                "exploitative": {"cooperative": 0.1, "defensive": 0.1, "exploitative": 0.8},
+            }
+        },
+        stationary_entities={"FRANCE", "GERMANY"},
+    )
+    # Uniform prior [1/3, 1/3, 1/3] multiplied by column [0.3, 0.3, 0.8] -> (0.3+0.3+0.8)/3 = 1.4/3.
+    assert space.marginals()["ITALY"]["exploitative"] == pytest.approx(1.4 / 3.0)
+    assert space.marginals()["GERMANY"]["cooperative"] == pytest.approx(0.73)
+
+
+
 def test_epistemic_writeback_targets_edges_not_entities() -> None:
     space = _servant_space()
     updates = space.to_epistemic_updates(
