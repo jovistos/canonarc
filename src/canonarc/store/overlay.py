@@ -15,6 +15,7 @@ from ..keys import (
 from ..models import (
     AliasInput,
     AliasRecord,
+    CommitmentRecord,
     DirectedEdgeRecord,
     EntityRecord,
     EpisodeRecord,
@@ -25,7 +26,7 @@ from ..models import (
     TimelineInfo,
     VoiceExemplar,
 )
-from .protocols import MutationStepIndex, StorageBackend
+from .protocols import MutationStepIndex, RevisionStampedStore, StorageBackend
 from .records import (
     BeliefRow,
     EpisodeQuery,
@@ -34,6 +35,8 @@ from .records import (
     TargetObserversRow,
     TimelineDiff,
     TimelineDiffChange,
+    commitment_is_active_at,
+    commitment_visible_to,
 )
 
 
@@ -48,6 +51,7 @@ class _GraphRevision:
     target_id: str | None
     is_tombstone: bool
     payload: dict[str, Any]
+    valid_until_step: int | None = None
 
 
 @dataclass
@@ -119,6 +123,8 @@ def _apply_write_op(store: StorageBackend, timeline_id: str, op: _WriteOp) -> No
         )
     elif op.kind == "episodes_delete":
         store.episodes.delete(timeline_id, op.payload)
+    elif op.kind == "commitments_record":
+        store.commitments.record(timeline_id, op.payload)
     else:
         raise ValueError(f"Unknown speculative write operation: {op.kind!r}")
 
@@ -170,12 +176,14 @@ class SpeculativeStoreOverlay:
         self._next_belief_seq = 1
         self._next_revision_seq = 1
         self._voice: dict[str, _VoiceEntry] = {}
+        self._commitments: list[CommitmentRecord] = []
         self._checkpoints: dict[int, StepCheckpoint] = {}
         self._metadata: dict[str, str] = {}
         self._metadata_deleted: set[str] = set()
         self._metadata_prefixes: list[str] = []
         self._write_ops: list[_WriteOp] = []
         self._metadata_ops: list[_MetadataOp] = []
+        self._revision_version = 0
         self._transaction_stack: list[dict[str, Any]] = []
         self._promoted = False
         self._persisted = False
@@ -185,6 +193,7 @@ class SpeculativeStoreOverlay:
         self.epistemics = _OverlayEpistemicRepo(self)
         self.episodes = _OverlayEpisodeRepo(self)
         self.voice = _OverlayVoiceRepo(self)
+        self.commitments = _OverlayCommitmentRepo(self)
         self.checkpoints = _OverlayCheckpointRepo(self)
         self.metadata = _OverlayMetadataRepo(self)
         self.timelines = _OverlayTimelineRepo(self)
@@ -225,6 +234,7 @@ class SpeculativeStoreOverlay:
             "next_belief_seq": self._next_belief_seq,
             "next_revision_seq": self._next_revision_seq,
             "voice": dict(self._voice),
+            "commitments": list(self._commitments),
             "checkpoints": dict(self._checkpoints),
             "metadata": dict(self._metadata),
             "metadata_deleted": set(self._metadata_deleted),
@@ -244,6 +254,7 @@ class SpeculativeStoreOverlay:
         self._next_belief_seq = snapshot["next_belief_seq"]
         self._next_revision_seq = snapshot["next_revision_seq"]
         self._voice = snapshot["voice"]
+        self._commitments = snapshot["commitments"]
         self._checkpoints = snapshot["checkpoints"]
         self._metadata = snapshot["metadata"]
         self._metadata_deleted = snapshot["metadata_deleted"]
@@ -260,6 +271,7 @@ class SpeculativeStoreOverlay:
         steps.update(entry.record.step for entry in self._episodes.values())
         steps.update(entry.step for entry in self._epistemics)
         steps.update(entry.exemplar.step for entry in self._voice.values())
+        steps.update(rec.step for rec in self._commitments)
         steps.update(self._checkpoints)
         return max(steps) if steps else self._cap
 
@@ -269,7 +281,16 @@ class SpeculativeStoreOverlay:
         return effective, base_cutoff
 
     def _record_write(self, op: _WriteOp) -> None:
+        self._revision_version += 1
         self._write_ops.append(op)
+
+    def revision_stamp(self, timeline_id: str) -> int:
+        base_stamp = (
+            self._base.revision_stamp(self._parent_timeline_id)
+            if isinstance(self._base, RevisionStampedStore)
+            else 0
+        )
+        return (self._revision_version << 32) ^ base_stamp
 
     def _record_metadata(self, op: _MetadataOp) -> None:
         self._metadata_ops.append(op)
@@ -307,6 +328,7 @@ class SpeculativeStoreOverlay:
         steps.update(rev.step for rev in self._graph_revisions)
         steps.update(entry.record.step for entry in self._episodes.values())
         steps.update(entry.step for entry in self._epistemics)
+        steps.update(rec.step for rec in self._commitments)
         base_limit = min(int(end_step), self._cap)
         if base_limit >= start_step:
             if isinstance(self._base, MutationStepIndex):
@@ -429,12 +451,14 @@ class SpeculativeStoreOverlay:
             self._deleted_episode_ids.clear()
             self._epistemics.clear()
             self._voice.clear()
+            self._commitments.clear()
             self._checkpoints.clear()
             self._metadata.clear()
             self._metadata_deleted.clear()
             self._metadata_prefixes.clear()
             self._write_ops.clear()
             self._metadata_ops.clear()
+            self._revision_version += 1
             self._cap = self._fork_step
 
     # --- Graph helpers --------------------------------------------------
@@ -458,6 +482,10 @@ class SpeculativeStoreOverlay:
 
     def _entity_from_revision(self, rev: _GraphRevision) -> EntityRecord:
         payload = rev.payload
+        raw_inv = payload.get("_invalidated_by_predicates")
+        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
+        raw_hl = payload.get("_salience_half_life")
+        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
         return EntityRecord(
             entity_id=rev.subject_key,
             kind=str(payload.get("kind", "character")),
@@ -466,6 +494,9 @@ class SpeculativeStoreOverlay:
             state=dict(payload.get("state", {})),
             private_state=dict(payload.get("private_state", {})),
             valid_from_step=rev.step,
+            valid_until_step=rev.valid_until_step,
+            invalidated_by_predicates=inv_preds,
+            salience_half_life=half_life,
             first_seen_step=rev.step,
             caused_by_episode_id=payload.get("caused_by_episode_id"),
             reason=payload.get("reason"),
@@ -476,12 +507,19 @@ class SpeculativeStoreOverlay:
 
     def _edge_from_revision(self, rev: _GraphRevision) -> DirectedEdgeRecord:
         payload = rev.payload
+        raw_inv = payload.get("_invalidated_by_predicates")
+        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
+        raw_hl = payload.get("_salience_half_life")
+        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
         return DirectedEdgeRecord(
             source_id=rev.source_id or "",
             target_id=rev.target_id or "",
             relation_type=rev.relation_type or "stance",
             state=dict(payload.get("state", {})),
             valid_from_step=rev.step,
+            valid_until_step=rev.valid_until_step,
+            invalidated_by_predicates=inv_preds,
+            salience_half_life=half_life,
             first_seen_step=rev.step,
             caused_by_episode_id=payload.get("caused_by_episode_id"),
             reason=payload.get("reason"),
@@ -554,6 +592,8 @@ class SpeculativeStoreOverlay:
             return None
         if rev.is_tombstone:
             return None
+        if rev.valid_until_step is not None and effective >= rev.valid_until_step:
+            return None
         return self._entity_from_revision(rev)
 
     def _get_edge(
@@ -585,6 +625,8 @@ class SpeculativeStoreOverlay:
         ):
             return None
         if rev.is_tombstone:
+            return None
+        if rev.valid_until_step is not None and effective >= rev.valid_until_step:
             return None
         return self._edge_from_revision(rev)
 
@@ -664,7 +706,7 @@ class SpeculativeStoreOverlay:
                     overlay_step=rev.step,
                 ):
                     continue
-                if rev.is_tombstone:
+                if rev.is_tombstone or rev.valid_until_step is not None and effective >= rev.valid_until_step:
                     entity_map.pop(subject_key, None)
                 else:
                     entity_map[subject_key] = self._entity_from_revision(rev)
@@ -694,7 +736,7 @@ class SpeculativeStoreOverlay:
                     overlay_step=rev.step,
                 ):
                     continue
-                if rev.is_tombstone:
+                if rev.is_tombstone or rev.valid_until_step is not None and effective >= rev.valid_until_step:
                     edge_map.pop(subject_key, None)
                 else:
                     overlay_edge = self._edge_from_revision(rev)
@@ -761,6 +803,17 @@ class SpeculativeStoreOverlay:
         if reason is None and active and delta.merge_state and not has_state_mutation:
             reason = active.reason
 
+        inv_preds = tuple(str(x) for x in getattr(delta, "invalidated_by_predicates", ()))
+        half_life = getattr(delta, "salience_half_life", None)
+        valid_until = getattr(delta, "valid_until_step", None)
+        if active is not None:
+            if not inv_preds and delta.merge_state and not getattr(delta, "replace_state", False):
+                inv_preds = active.invalidated_by_predicates
+            if half_life is None and delta.merge_state and not getattr(delta, "replace_state", False):
+                half_life = active.salience_half_life
+            if valid_until is None and delta.merge_state and not getattr(delta, "replace_state", False):
+                valid_until = active.valid_until_step
+
         is_noop = (
             active is not None
             and kind == active.kind
@@ -768,6 +821,9 @@ class SpeculativeStoreOverlay:
             and base_attrs == active.base_attributes
             and current_state == active.state
             and current_private == active.private_state
+            and valid_until == active.valid_until_step
+            and inv_preds == active.invalidated_by_predicates
+            and half_life == active.salience_half_life
         )
         if not is_noop:
             payload: dict[str, Any] = {
@@ -781,6 +837,10 @@ class SpeculativeStoreOverlay:
                 payload["caused_by_episode_id"] = caused_by
             if reason is not None:
                 payload["reason"] = reason
+            if inv_preds:
+                payload["_invalidated_by_predicates"] = list(inv_preds)
+            if half_life is not None:
+                payload["_salience_half_life"] = float(half_life)
             add_revision(
                 record_type="entity",
                 subject_key=delta.entity_id,
@@ -789,6 +849,7 @@ class SpeculativeStoreOverlay:
                 target_id=None,
                 is_tombstone=False,
                 payload=payload,
+                valid_until_step=valid_until,
             )
 
         for raw_alias in delta.add_aliases:
@@ -890,13 +951,34 @@ class SpeculativeStoreOverlay:
         if reason is None and active_edge and delta.merge and not has_edge_mutation:
             reason = active_edge.reason
 
-        if active_edge is not None and edge_state == active_edge.state:
+        inv_preds = tuple(str(x) for x in getattr(delta, "invalidated_by_predicates", ()))
+        half_life = getattr(delta, "salience_half_life", None)
+        valid_until = getattr(delta, "valid_until_step", None)
+        if active_edge is not None and delta.merge:
+            if not inv_preds:
+                inv_preds = active_edge.invalidated_by_predicates
+            if half_life is None:
+                half_life = active_edge.salience_half_life
+            if valid_until is None:
+                valid_until = active_edge.valid_until_step
+
+        if (
+            active_edge is not None
+            and edge_state == active_edge.state
+            and valid_until == active_edge.valid_until_step
+            and inv_preds == active_edge.invalidated_by_predicates
+            and half_life == active_edge.salience_half_life
+        ):
             return
         payload: dict[str, Any] = {"state": edge_state}
         if caused_by is not None:
             payload["caused_by_episode_id"] = caused_by
         if reason is not None:
             payload["reason"] = reason
+        if inv_preds:
+            payload["_invalidated_by_predicates"] = list(inv_preds)
+        if half_life is not None:
+            payload["_salience_half_life"] = float(half_life)
         add_revision(
             record_type="edge",
             subject_key=subject_key,
@@ -905,6 +987,7 @@ class SpeculativeStoreOverlay:
             target_id=delta.target_id,
             is_tombstone=False,
             payload=payload,
+            valid_until_step=valid_until,
         )
 
 
@@ -1046,6 +1129,7 @@ class _OverlayGraphRepo:
             target_id: str | None,
             is_tombstone: bool,
             payload: dict[str, Any],
+            valid_until_step: int | None = None,
         ) -> None:
             overlay._next_revision_seq += 1
             overlay._graph_revisions.append(
@@ -1059,6 +1143,7 @@ class _OverlayGraphRepo:
                     target_id=target_id,
                     is_tombstone=is_tombstone,
                     payload=payload,
+                    valid_until_step=valid_until_step,
                 )
             )
 
@@ -2111,6 +2196,14 @@ class _OverlayTimelineRepo:
                 kept_voice[exemplar_id] = voice_entry
         overlay._voice = kept_voice
 
+        kept_commitments: list[CommitmentRecord] = []
+        for rec in overlay._commitments:
+            if rec.step > target:
+                deleted += 1
+            else:
+                kept_commitments.append(rec)
+        overlay._commitments = kept_commitments
+
         kept_checkpoints = {
             step_key: checkpoint
             for step_key, checkpoint in overlay._checkpoints.items()
@@ -2178,6 +2271,14 @@ class _OverlayTimelineRepo:
             else:
                 kept_voice[exemplar_id] = voice_entry
         overlay._voice = kept_voice
+
+        kept_commitments: list[CommitmentRecord] = []
+        for rec in overlay._commitments:
+            if rec.step in remove_steps:
+                deleted += 1
+            else:
+                kept_commitments.append(rec)
+        overlay._commitments = kept_commitments
 
         kept_checkpoints = {
             step_key: checkpoint
@@ -2247,6 +2348,94 @@ class _OverlayTimelineRepo:
             identical=identical,
         )
 
+
+
+class _OverlayCommitmentRepo:
+    def __init__(self, overlay: SpeculativeStoreOverlay) -> None:
+        self._o = overlay
+
+    def _own(self, timeline_id: str) -> bool:
+        return timeline_id == self._o.timeline_id
+
+    def record(
+        self,
+        timeline_id: str,
+        commitments: Sequence[CommitmentRecord],
+    ) -> list[CommitmentRecord]:
+        if not self._own(timeline_id):
+            return self._o._base.commitments.record(timeline_id, commitments)
+        if not commitments:
+            return []
+        by_key = {(c.commitment_id, c.step): c for c in self._o._commitments}
+        for rec in commitments:
+            by_key[(rec.commitment_id, rec.step)] = rec
+        self._o._commitments = list(by_key.values())
+        self._o._record_write(
+            _WriteOp("commitments_record", max(int(c.step) for c in commitments), list(commitments))
+        )
+        return list(commitments)
+
+    def _merged_latest(self, cutoff_step: int | None) -> dict[str, CommitmentRecord]:
+        effective, base_cutoff = self._o._cutoffs(cutoff_step)
+        merged: dict[str, CommitmentRecord] = {
+            c.commitment_id: c
+            for c in self._o._base.commitments.list_active(
+                self._o._parent_timeline_id,
+                cutoff_step=base_cutoff,
+                include_inactive=True,
+            )
+        }
+        for rec in sorted(self._o._commitments, key=lambda item: int(item.step)):
+            if int(rec.step) > effective:
+                continue
+            prev = merged.get(rec.commitment_id)
+            if prev is None or int(rec.step) >= int(prev.step):
+                merged[rec.commitment_id] = rec
+        return merged
+
+    def get(
+        self,
+        timeline_id: str,
+        commitment_id: str,
+        *,
+        cutoff_step: int | None = None,
+    ) -> CommitmentRecord | None:
+        if not self._own(timeline_id):
+            return self._o._base.commitments.get(
+                timeline_id, commitment_id, cutoff_step=cutoff_step
+            )
+        return self._merged_latest(cutoff_step).get(commitment_id)
+
+    def list_active(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None = None,
+        *,
+        actor_id: str | None = None,
+        include_inactive: bool = False,
+        observer_filter: ObserverFilter | None = None,
+    ) -> list[CommitmentRecord]:
+        if not self._own(timeline_id):
+            return self._o._base.commitments.list_active(
+                timeline_id,
+                cutoff_step=cutoff_step,
+                actor_id=actor_id,
+                include_inactive=include_inactive,
+                observer_filter=observer_filter,
+            )
+        merged = self._merged_latest(cutoff_step)
+        out: list[CommitmentRecord] = []
+        for rec in sorted(
+            merged.values(), key=lambda c: (int(c.step), c.actor_id, c.commitment_id)
+        ):
+            if actor_id is not None and rec.actor_id != actor_id:
+                continue
+            if not include_inactive and not commitment_is_active_at(rec, cutoff_step):
+                continue
+            if not commitment_visible_to(rec, observer_filter):
+                continue
+            out.append(rec)
+        return out
 
 
 __all__ = ["SpeculativeStoreOverlay"]

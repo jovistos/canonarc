@@ -16,6 +16,7 @@ from .resolver import (
     query_awareness,
     resolve_observer_view,
     resolve_pov,
+    resolve_pov_batch,
     trace_prefixes,
 )
 from .trajectory import trace_gap_trajectory
@@ -36,6 +37,7 @@ __all__ = [
     "resolve_epistemic_disguises",
     "resolve_observer_view",
     "resolve_pov",
+    "resolve_pov_batch",
     "trace_gap_trajectory",
     "trace_prefixes",
 ]

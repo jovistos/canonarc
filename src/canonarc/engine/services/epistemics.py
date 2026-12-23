@@ -9,6 +9,7 @@ from ...epistemics.resolver import (
     epistemic_diff,
     query_awareness,
     resolve_pov,
+    resolve_pov_batch,
 )
 from ...epistemics.resolver import trace_prefixes as trace_prefixes_impl
 from ...epistemics.trajectory import trace_gap_trajectory
@@ -321,6 +322,29 @@ class EpistemicService:
             self._timeline_id,
             self._resolve_step(at_step),
             observer_chain,
+            epistemic_default=eff_default,
+            include_ground_truth=include_ground_truth,
+            include_episodes=self._runtime.policy.graph.has_tier(6),
+        )
+
+    def resolve_pov_batch(
+        self,
+        observer_chains: Sequence[Sequence[str]],
+        *,
+        at_step: int | None = None,
+        epistemic_default: Literal["closed", "open"] | None = None,
+        include_ground_truth: bool = False,
+    ) -> dict[tuple[str, ...], list[ResolvedBelief]]:
+        eff_default = (
+            epistemic_default
+            if epistemic_default is not None
+            else self._runtime.policy.epistemic_default
+        )
+        return resolve_pov_batch(
+            self._runtime.store,
+            self._timeline_id,
+            self._resolve_step(at_step),
+            observer_chains,
             epistemic_default=eff_default,
             include_ground_truth=include_ground_truth,
             include_episodes=self._runtime.policy.graph.has_tier(6),

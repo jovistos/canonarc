@@ -750,7 +750,7 @@ def test_legacy_schema_v2_migrates_is_deceptive_column(tmp_path) -> None:
         ver = store.conn.execute(
             "SELECT value FROM store_metadata WHERE key = 'schema_version'"
         ).fetchone()
-        assert ver is not None and ver[0] == "3"
+        assert ver is not None and ver[0] == "4"
 
         beliefs = store.epistemics.get_active_beliefs("main", 5, ["alice"], target_types=("episode",))
         assert len(beliefs) == 1

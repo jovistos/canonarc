@@ -199,7 +199,7 @@ class SQLiteEpistemicRepo:
         query = watermarked_revisions_query(cte)
         with self._session.lock:
             rows = self._session.conn.execute(query, params).fetchall()
-        return [watermarked_row_to_result(r) for r in rows]
+        return [watermarked_row_to_result(r, cutoff_step=cutoff_step) for r in rows]
 
     def get_known_episode_beliefs(
         self,

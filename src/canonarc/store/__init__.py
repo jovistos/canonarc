@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 from ..models import GraphPatch
+from .memory import InMemoryBackend
 from .overlay import SpeculativeStoreOverlay
 from .protocols import (
     CheckpointRepo,
+    CommitmentRepo,
     EpisodeRepo,
     EpistemicRepo,
     GraphRepo,
     MetadataRepo,
     MutationStepIndex,
     ReindexableRepo,
+    RevisionStampedStore,
     SnapshotExportableRepo,
     StorageBackend,
     TimelineBranchConflictError,
@@ -33,16 +36,19 @@ from .sqlite import SQLiteStore
 __all__ = [
     "BeliefRow",
     "CheckpointRepo",
+    "CommitmentRepo",
     "EpisodeQuery",
     "EpisodeRepo",
     "EpistemicRepo",
     "GraphPatch",
     "GraphRepo",
     "HistoryEntry",
+    "InMemoryBackend",
     "MetadataRepo",
     "MutationStepIndex",
     "ObserverFilter",
     "ReindexableRepo",
+    "RevisionStampedStore",
     "SQLiteStore",
     "SnapshotExportableRepo",
     "SpeculativeStoreOverlay",

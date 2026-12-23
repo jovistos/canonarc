@@ -59,11 +59,11 @@
 
 ---
 
-## 2. Storage Architecture & Default SQLite Schema (Schema v3)
+## 2. Storage Architecture & Default SQLite Schema (Schema v4)
 
-`canonarc` decouples its Layer 2 runtime from persistence through the `StorageBackend` protocol (`canonarc.store.protocols`)—7 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). You can pass any custom backend directly to `World(backend)` (see [Extending `canonarc`](extending-canonarc.md#45-custom-storagebackend-alternative-databases)), and additional backends can be plugged in without touching engine or epistemic logic.
+`canonarc` decouples its Layer 2 runtime from persistence through the `StorageBackend` protocol (`canonarc.store.protocols`)—8 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `commitments`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). You can pass any custom backend directly to `World(backend)` (see [Extending `canonarc`](extending-canonarc.md#45-custom-storagebackend-alternative-databases)), and additional backends can be plugged in without touching engine or epistemic logic.
 
-Out of the box, `canonarc` ships with `SQLiteStore`, which maintains the entire temporal graph and episodic multiverse in a single zero-infrastructure `.sqlite` database (Schema v3):
+Out of the box, `canonarc` ships with `SQLiteStore`, which maintains the entire temporal graph and episodic multiverse in a single zero-infrastructure `.sqlite` database (Schema v4):
 
 ```sql
 -- 1. Copy-on-Write Timeline Tree
@@ -198,6 +198,26 @@ END;
 CREATE TABLE IF NOT EXISTS store_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- 9. Actor Commitments Ledger (Schema v4)
+CREATE TABLE IF NOT EXISTS commitments (
+    commitment_id             TEXT NOT NULL,
+    timeline_id               TEXT NOT NULL REFERENCES timelines(timeline_id),
+    step                      INTEGER NOT NULL,
+    actor_id                  TEXT NOT NULL,
+    predicate                 TEXT NOT NULL,
+    polarity                  TEXT NOT NULL,
+    target_ids                TEXT NOT NULL DEFAULT '[]',
+    addressee_ids             TEXT NOT NULL DEFAULT '[]',
+    scope                     TEXT,
+    condition_text            TEXT,
+    valid_until_step          INTEGER,
+    invalidated_by_predicates TEXT NOT NULL DEFAULT '[]',
+    status                    TEXT NOT NULL DEFAULT 'open',
+    episode_id                TEXT,
+    metadata                  TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (timeline_id, commitment_id, step)
 );
 
 -- 9. Lineage-Aware Step Checkpoints (for Resumable Pipelines & plan_resume)

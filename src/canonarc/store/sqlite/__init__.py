@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from .checkpoints import SQLiteCheckpointRepo
+from .commitments import SQLiteCommitmentRepo
 from .episodes import SQLiteEpisodeRepo
 from .epistemics import SQLiteEpistemicRepo
 from .graph import SQLiteGraphRepo
@@ -29,6 +30,7 @@ class SQLiteStore:
         self.epistemics = SQLiteEpistemicRepo(self._session)
         self.episodes = SQLiteEpisodeRepo(self._session)
         self.voice = SQLiteVoiceRepo(self._session)
+        self.commitments = SQLiteCommitmentRepo(self._session)
         self.timelines = SQLiteTimelineRepo(
             self._session,
             self.graph,
@@ -65,6 +67,12 @@ class SQLiteStore:
             JOIN lineage l
               ON es.timeline_id = l.timeline_id
              AND (l.max_step IS NULL OR es.step <= l.max_step)
+            UNION
+            SELECT c.step AS step
+            FROM commitments c
+            JOIN lineage l
+              ON c.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR c.step <= l.max_step)
         )
         WHERE step >= :start_step AND step <= :end_step
         ORDER BY step ASC;
@@ -85,6 +93,11 @@ class SQLiteStore:
         """Underlying SQLite connection (for diagnostics and low-level inspection)."""
         return self._session.conn
 
+    def revision_stamp(self, timeline_id: str) -> int:
+        """Returns a monotonic mutation stamp covering writes and rollbacks."""
+        with self._session.lock:
+            return int(self._session.conn.total_changes) + int(self._session._version)
+
     def transaction(self) -> AbstractContextManager[None]:
         return self._session.transaction()
 
@@ -100,6 +113,7 @@ class SQLiteStore:
 
 __all__ = [
     "SQLiteCheckpointRepo",
+    "SQLiteCommitmentRepo",
     "SQLiteEpisodeRepo",
     "SQLiteEpistemicRepo",
     "SQLiteGraphRepo",

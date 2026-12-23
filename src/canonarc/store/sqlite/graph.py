@@ -106,6 +106,7 @@ class SQLiteGraphRepo:
                     "source_id": row["source_id"],
                     "target_id": row["target_id"],
                     "valid_from_step": row["valid_from_step"],
+                    "valid_until_step": row["valid_until_step"],
                     "first_seen_step": eff_first_seen,
                     "payload": payload_dict,
                     "revision_count": row["revision_count"] + rev_offset,
@@ -119,6 +120,10 @@ class SQLiteGraphRepo:
         p = rev["payload"]
         prior_p = rev.get("prior_payload")
         prior_state = prior_p.get("state") if isinstance(prior_p, dict) else None
+        raw_inv = p.get("_invalidated_by_predicates")
+        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
+        raw_hl = p.get("_salience_half_life")
+        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
         return EntityRecord(
             entity_id=rev["subject_key"],
             kind=p.get("kind", "character"),
@@ -127,6 +132,9 @@ class SQLiteGraphRepo:
             state=p.get("state", {}),
             private_state=p.get("private_state", {}),
             valid_from_step=rev["valid_from_step"],
+            valid_until_step=rev.get("valid_until_step"),
+            invalidated_by_predicates=inv_preds,
+            salience_half_life=half_life,
             first_seen_step=rev.get("first_seen_step", rev["valid_from_step"]),
             caused_by_episode_id=p.get("caused_by_episode_id"),
             reason=p.get("reason"),
@@ -137,16 +145,25 @@ class SQLiteGraphRepo:
 
     def _row_to_edge(self, rev: dict[str, Any], default_relation: str = "stance") -> DirectedEdgeRecord:
         state, caused_by, reason = unpack_edge_payload(rev["payload"])
+        raw_inv = state.pop("_invalidated_by_predicates", None)
+        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
+        raw_hl = state.pop("_salience_half_life", None)
+        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
         prior_p = rev.get("prior_payload")
         prior_state = None
         if isinstance(prior_p, dict):
             prior_state, _, _ = unpack_edge_payload(prior_p)
+            prior_state.pop("_invalidated_by_predicates", None)
+            prior_state.pop("_salience_half_life", None)
         return DirectedEdgeRecord(
             source_id=rev["source_id"],
             target_id=rev["target_id"],
             relation_type=rev.get("relation_type") or default_relation,
             state=state,
             valid_from_step=rev["valid_from_step"],
+            valid_until_step=rev.get("valid_until_step"),
+            invalidated_by_predicates=inv_preds,
+            salience_half_life=half_life,
             first_seen_step=rev.get("first_seen_step", rev["valid_from_step"]),
             caused_by_episode_id=caused_by,
             reason=reason,
@@ -382,6 +399,17 @@ class SQLiteGraphRepo:
         if reason is None and active and ed.merge_state and not has_state_mutation:
             reason = active.reason
 
+        inv_preds = tuple(str(x) for x in getattr(ed, "invalidated_by_predicates", ()))
+        half_life = getattr(ed, "salience_half_life", None)
+        valid_until = getattr(ed, "valid_until_step", None)
+        if active is not None:
+            if not inv_preds and ed.merge_state and not ed.replace_state:
+                inv_preds = active.invalidated_by_predicates
+            if half_life is None and ed.merge_state and not ed.replace_state:
+                half_life = active.salience_half_life
+            if valid_until is None and ed.merge_state and not ed.replace_state:
+                valid_until = active.valid_until_step
+
         is_noop_entity_state = (
             active is not None
             and kind == active.kind
@@ -389,6 +417,9 @@ class SQLiteGraphRepo:
             and base_attrs == active.base_attributes
             and current_state == active.state
             and current_private == active.private_state
+            and valid_until == active.valid_until_step
+            and inv_preds == active.invalidated_by_predicates
+            and half_life == active.salience_half_life
         )
         if not is_noop_entity_state:
             payload: dict[str, Any] = {
@@ -403,13 +434,17 @@ class SQLiteGraphRepo:
                 payload["caused_by_episode_id"] = caused_by
             if reason is not None:
                 payload["reason"] = reason
+            if inv_preds:
+                payload["_invalidated_by_predicates"] = list(inv_preds)
+            if half_life is not None:
+                payload["_salience_half_life"] = float(half_life)
 
             self._session.conn.execute(
                 """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 0, ?)
+                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, valid_until_step, payload)
+                VALUES (?, ?, 'entity', ?, ?, NULL, 0, ?, ?)
                 """,
-                (timeline_id, step, ed.entity_id, ed.entity_id, json.dumps(payload)),
+                (timeline_id, step, ed.entity_id, ed.entity_id, valid_until, json.dumps(payload)),
             )
 
         for alias in ed.add_aliases:
@@ -468,7 +503,24 @@ class SQLiteGraphRepo:
         if reason is None and active_edge and rd.merge and not has_edge_mutation:
             reason = active_edge.reason
 
-        if active_edge is not None and edge_state == active_edge.state:
+        inv_preds = tuple(str(x) for x in getattr(rd, "invalidated_by_predicates", ()))
+        half_life = getattr(rd, "salience_half_life", None)
+        valid_until = getattr(rd, "valid_until_step", None)
+        if active_edge is not None and rd.merge:
+            if not inv_preds:
+                inv_preds = active_edge.invalidated_by_predicates
+            if half_life is None:
+                half_life = active_edge.salience_half_life
+            if valid_until is None:
+                valid_until = active_edge.valid_until_step
+
+        if (
+            active_edge is not None
+            and edge_state == active_edge.state
+            and valid_until == active_edge.valid_until_step
+            and inv_preds == active_edge.invalidated_by_predicates
+            and half_life == active_edge.salience_half_life
+        ):
             return
 
         edge_payload = pack_edge_payload(
@@ -476,13 +528,26 @@ class SQLiteGraphRepo:
             caused_by_episode_id=caused_by,
             reason=reason,
         )
+        if inv_preds:
+            edge_payload["_invalidated_by_predicates"] = list(inv_preds)
+        if half_life is not None:
+            edge_payload["_salience_half_life"] = float(half_life)
 
         self._session.conn.execute(
             """
-            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
-            VALUES (?, ?, 'edge', ?, ?, ?, ?, 0, ?)
+            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, valid_until_step, payload)
+            VALUES (?, ?, 'edge', ?, ?, ?, ?, 0, ?, ?)
             """,
-            (timeline_id, step, subject_key, rd.relation_type, rd.source_id, rd.target_id, json.dumps(edge_payload)),
+            (
+                timeline_id,
+                step,
+                subject_key,
+                rd.relation_type,
+                rd.source_id,
+                rd.target_id,
+                valid_until,
+                json.dumps(edge_payload),
+            ),
         )
 
     def apply_patch(

@@ -17,6 +17,7 @@ class SQLiteSession:
         self.db_path = str(db_path)
         self._lock = threading.RLock()
         self._tx_depth = 0
+        self._version = 0
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._init_db()
@@ -37,12 +38,14 @@ class SQLiteSession:
                 yield
             except BaseException:
                 self._tx_depth -= 1
+                self._version += 1
                 if is_outermost and self.conn.in_transaction:
                     self.conn.rollback()
                 raise
             else:
                 self._tx_depth -= 1
                 if is_outermost and self.conn.in_transaction:
+                    self._version += 1
                     self.conn.commit()
 
     def _init_db(self) -> None:

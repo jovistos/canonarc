@@ -28,6 +28,8 @@ class ExtractionSchemaOptions:
     include_salience: bool = True
     include_metadata: bool = False
     include_epistemic_advanced: bool = False
+    include_commitments: bool = False
+    include_temporal_lifecycle: bool = False
     compact: bool = True
 
 
@@ -174,6 +176,17 @@ def build_extraction_schema(
         _prune_object_props(defs.get("EpistemicUpdate"), ("metadata",))
     if not opts.include_epistemic_advanced:
         _prune_object_props(defs.get("EpistemicUpdate"), ("representation", "as_of_step"))
+    if not opts.include_commitments:
+        _prune_object_props(raw_schema, ("commitments",))
+        defs.pop("CommitmentRecord", None)
+    if not opts.include_temporal_lifecycle:
+        lifecycle_fields = (
+            "valid_until_step",
+            "invalidated_by_predicates",
+            "salience_half_life",
+        )
+        _prune_object_props(defs.get("EntityDelta"), lifecycle_fields)
+        _prune_object_props(defs.get("EdgeDelta"), lifecycle_fields)
 
     return apply_vocabulary_schema_constraints(
         raw_schema, eff_graph, eff_extraction.vocabulary

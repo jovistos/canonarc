@@ -26,6 +26,7 @@ from .resume import rollback_timeline
 from .retrieval import retrieve_context_impl
 from .runtime import EngineContext, TextProcessor
 from .services.checkpoints import CheckpointService
+from .services.commitments import CommitmentService
 from .services.entities import EntityService
 from .services.episodes import EpisodeService
 from .services.epistemics import EpistemicService
@@ -71,6 +72,7 @@ class Timeline:
         self.epistemics = EpistemicService(runtime, timeline_id)
         self.episodes = EpisodeService(runtime, timeline_id)
         self.voice = VoiceService(runtime, timeline_id)
+        self.commitments = CommitmentService(runtime, timeline_id)
         self.checkpoints = CheckpointService(runtime, timeline_id)
 
     def clone(self) -> Timeline:

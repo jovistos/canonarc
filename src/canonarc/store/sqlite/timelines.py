@@ -12,12 +12,15 @@ from ..records import TimelineDiff, TimelineDiffChange
 from ._timeline_snapshots import (
     collect_snapshot_epistemics_and_voice,
     collect_snapshot_watermark_revisions,
+    snapshot_has_invalidation_triggers,
     write_snapshot_checkpoints,
+    write_snapshot_commitments,
     write_snapshot_episodes,
     write_snapshot_epistemics,
     write_snapshot_graph_revisions,
 )
 from .checkpoints import SQLiteCheckpointRepo
+from .commitments import SQLiteCommitmentRepo
 from .episodes import SQLiteEpisodeRepo
 from .graph import SQLiteGraphRepo
 from .schema import (  # noqa: F401
@@ -385,6 +388,9 @@ class SQLiteTimelineRepo:
             lineage_checkpoints = self._checkpoints.list_all(
                 timeline_id, cutoff_step=at_step
             )
+            lineage_commitments = SQLiteCommitmentRepo(self._session).list_active(
+                timeline_id, cutoff_step=at_step, include_inactive=True
+            )
             epistemic_rows, lineage_exemplars = self._collect_snapshot_epistemics_and_voice(
                 timeline_id, at_step
             )
@@ -400,6 +406,12 @@ class SQLiteTimelineRepo:
             write_snapshot_epistemics(export_store.conn, epistemic_rows)
             if lineage_exemplars:
                 SQLiteVoiceRepo(export_store).insert("main", lineage_exemplars)
+            if lineage_commitments:
+                write_snapshot_commitments(export_store.conn, lineage_commitments)
             write_snapshot_checkpoints(export_store.conn, lineage_checkpoints)
+            if snapshot_has_invalidation_triggers(active_revs, lineage_commitments):
+                export_store.conn.execute(
+                    "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('_has_invalidation_triggers', '1')"
+                )
         export_store.close()
         return path

@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 CommitmentPolarity = Literal["affirm", "deny", "include", "exclude", "promise"]
+CommitmentStatus = Literal["open", "fulfilled", "breached", "retracted", "expired"]
 
 
 class CommitmentRecord(BaseModel):
@@ -19,7 +20,12 @@ class CommitmentRecord(BaseModel):
     predicate: str
     polarity: CommitmentPolarity
     target_ids: tuple[str, ...] = ()
+    addressee_ids: tuple[str, ...] = ()
     scope: str | None = None
+    condition_text: str | None = None
+    valid_until_step: int | None = None
+    invalidated_by_predicates: tuple[str, ...] = ()
+    status: CommitmentStatus = "open"
     step: int
     episode_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -57,6 +63,7 @@ class ContradictionRecord(BaseModel):
 __all__ = [
     "CommitmentPolarity",
     "CommitmentRecord",
+    "CommitmentStatus",
     "ContradictionRecord",
     "ObservedBehavior",
 ]

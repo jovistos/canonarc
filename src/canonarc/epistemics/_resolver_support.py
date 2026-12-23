@@ -111,10 +111,13 @@ def _lookup_watermarked_revision(
     """Resolves the watermarked graph revision for one belief, if one exists."""
     if as_of_step is not None:
         watermark: int | None = as_of_step
+        ttl_step: int | None = as_of_step
     elif believed_payload is None:
         watermark = step
+        ttl_step = cutoff_step if cutoff_step is not None else step
     else:
         watermark = None
+        ttl_step = None
 
     rev_state: dict[str, Any] | None = None
     rev_step: int | None = None
@@ -127,6 +130,13 @@ def _lookup_watermarked_revision(
             entity = store.graph.get_entity(
                 timeline_id, target_key, cutoff_step=watermark
             )
+            if (
+                entity is not None
+                and ttl_step is not None
+                and entity.valid_until_step is not None
+                and ttl_step >= entity.valid_until_step
+            ):
+                entity = None
             if entity is not None:
                 rev_state = dict(entity.state)
                 rev_step = entity.valid_from_step
@@ -141,6 +151,13 @@ def _lookup_watermarked_revision(
                     relation_type=parsed.relation_type,
                     cutoff_step=watermark,
                 )
+                if (
+                    edge is not None
+                    and ttl_step is not None
+                    and edge.valid_until_step is not None
+                    and ttl_step >= edge.valid_until_step
+                ):
+                    edge = None
                 if edge is not None:
                     rev_state = dict(edge.state)
                     rev_step = edge.valid_from_step

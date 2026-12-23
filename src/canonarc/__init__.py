@@ -25,6 +25,8 @@ from .epistemics import PrefixSupport, PrefixSupportTrace
 from .hooks import EngineHooks
 from .models import (
     AliasRecord,
+    CommitmentRecord,
+    CommitmentStatus,
     CommitResult,
     DirectedEdgeRecord,
     EntityRecord,
@@ -45,11 +47,13 @@ from .models import (
 )
 from .observability import ObservabilityPolicy
 from .policy import VerificationPolicy
-from .store import SQLiteStore, StorageBackend
+from .store import InMemoryBackend, SQLiteStore, StorageBackend
 
 __all__ = [
     "AliasRecord",
     "CommitResult",
+    "CommitmentRecord",
+    "CommitmentStatus",
     "DirectedEdgeRecord",
     "EngineHooks",
     "EntityRecord",
@@ -58,6 +62,7 @@ __all__ = [
     "EpisodeRecord",
     "EpistemicUpdate",
     "FuzzyEntityMatch",
+    "InMemoryBackend",
     "ObservabilityPolicy",
     "POVSpec",
     "PrefixSupport",
