@@ -31,6 +31,7 @@ from ..models import (
     EpisodeRecord,
     ObservedBehavior,
 )
+from ..store.records import commitment_is_active_at
 
 if TYPE_CHECKING:
     from ..engine.timeline import Timeline
@@ -390,6 +391,8 @@ class ContradictionDetector:
                 if commitment.actor_id != behavior.actor_id:
                     continue
                 if int(behavior.step) < int(commitment.step):
+                    continue
+                if not commitment_is_active_at(commitment, int(behavior.step)):
                     continue
                 if (
                     int(behavior.step) == int(commitment.step)

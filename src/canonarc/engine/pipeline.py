@@ -6,9 +6,12 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from ..models import (
+    CommitmentRecord,
     CommitResult,
     DirectedEdgeRecord,
+    EdgePatch,
     EntityDelta,
+    EntityPatch,
     EntityRecord,
     EpisodeInput,
     EpisodeRecord,
@@ -64,6 +67,7 @@ class PreparedWriteBatch:
     prepared_episodes: tuple[tuple[EpisodeRecord, bytes], ...] = ()
     epistemic_updates: tuple[EpistemicUpdate, ...] = ()
     epistemic_embeddings: Mapping[int, bytes] = field(default_factory=dict)
+    prepared_commitments: tuple[CommitmentRecord, ...] = ()
     prepared_exemplars: tuple[tuple[VoiceExemplar, bytes], ...] = ()
     record_checkpoint: bool = False
     content_hash: str | None = None
@@ -497,6 +501,83 @@ class WritePipeline:
             skip_embeddings=batch.skip_embeddings,
         )
         graph_patch = observation_delta.to_graph_patch()
+        prepared_commitments: list[CommitmentRecord] = [
+            rec if int(rec.step) == int(step) else rec.model_copy(update={"step": int(step)})
+            for rec in observation_delta.commitments
+        ]
+
+        # Write-time trigger retirement: evaluate invalidated_by_predicates on
+        # active entities, edges, and commitments when matching episode predicates
+        # arrive in this step, emitting explicit retirement tombstones so read
+        # CTEs remain O(1)-fast.
+        triggered_predicates = {
+            ep.predicate.strip()
+            for ep in prepared_episodes
+            if ep.predicate and ep.predicate.strip()
+        }
+        if triggered_predicates and runtime.store.metadata.get("_has_invalidation_triggers") == "1":
+            active_entities, _, active_edges = runtime.store.graph.get_active_state(
+                tl, cutoff, include_edges=graph.has_tier(2)
+            )
+            mutated_entities = {ed.entity_id for ed in graph_patch.entities}
+            mutated_edges = {
+                (rd.source_id, rd.target_id, rd.relation_type) for rd in graph_patch.edges
+            }
+            retired_entities: list[EntityPatch] = []
+            for ent in active_entities:
+                if ent.entity_id in mutated_entities or not ent.invalidated_by_predicates:
+                    continue
+                hits = sorted(triggered_predicates.intersection(ent.invalidated_by_predicates))
+                if hits:
+                    retired_entities.append(
+                        EntityPatch(
+                            entity_id=ent.entity_id,
+                            remove=True,
+                            reason=f"invalidated_by_predicate:{hits[0]}",
+                        )
+                    )
+            retired_edges: list[EdgePatch] = []
+            for edge in active_edges:
+                edge_key = (edge.source_id, edge.target_id, edge.relation_type)
+                if edge_key in mutated_edges or not edge.invalidated_by_predicates:
+                    continue
+                hits = sorted(triggered_predicates.intersection(edge.invalidated_by_predicates))
+                if hits:
+                    retired_edges.append(
+                        EdgePatch(
+                            source_id=edge.source_id,
+                            target_id=edge.target_id,
+                            relation_type=edge.relation_type,
+                            remove=True,
+                            reason=f"invalidated_by_predicate:{hits[0]}",
+                        )
+                    )
+            if retired_entities or retired_edges:
+                graph_patch = GraphPatch(
+                    entities=[*graph_patch.entities, *retired_entities],
+                    edges=[*graph_patch.edges, *retired_edges],
+                )
+            explicit_commitment_ids = {rec.commitment_id for rec in prepared_commitments}
+            for active_c in runtime.store.commitments.list_active(tl, cutoff_step=cutoff):
+                if active_c.commitment_id in explicit_commitment_ids:
+                    continue
+                if not active_c.invalidated_by_predicates:
+                    continue
+                hits = sorted(triggered_predicates.intersection(active_c.invalidated_by_predicates))
+                if hits:
+                    prepared_commitments.append(
+                        active_c.model_copy(
+                            update={
+                                "step": int(step),
+                                "status": "retracted",
+                                "metadata": {
+                                    **active_c.metadata,
+                                    "retired_by_predicate": hits[0],
+                                },
+                            }
+                        )
+                    )
+
         prepared_exemplars = tuple(
             prepare_voice_exemplars(
                 runtime,
@@ -516,6 +597,7 @@ class WritePipeline:
             prepared_episodes=prepared_episode_pairs,
             epistemic_updates=tuple(observation_delta.epistemic_updates),
             epistemic_embeddings=epistemic_embeddings,
+            prepared_commitments=tuple(prepared_commitments),
             prepared_exemplars=prepared_exemplars,
             record_checkpoint=batch.record_checkpoint,
             content_hash=batch.content_hash,
@@ -547,6 +629,14 @@ class WritePipeline:
             )
         if not prepared.graph_patch.is_empty:
             runtime.store.graph.apply_patch(tl, step, prepared.graph_patch)
+            if any(ed.invalidated_by_predicates for ed in prepared.graph_patch.entities) or any(
+                rd.invalidated_by_predicates for rd in prepared.graph_patch.edges
+            ):
+                runtime.store.metadata.set("_has_invalidation_triggers", "1")
+        if prepared.prepared_commitments:
+            runtime.store.commitments.record(tl, list(prepared.prepared_commitments))
+            if any(c.invalidated_by_predicates for c in prepared.prepared_commitments):
+                runtime.store.metadata.set("_has_invalidation_triggers", "1")
 
         indexed_exemplars: list[VoiceExemplar] = []
         if prepared.prepared_exemplars:
