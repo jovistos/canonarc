@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,7 +16,7 @@ from ..models import TimelineInfo
 from ..observability import ExplicitWitnessPolicy, ObservabilityPolicy
 from ..policy import DEFAULT_WORLD_POLICY, WorldPolicy
 from ..resolver import DefaultLexicalResolver, MentionResolver
-from ..store import SQLiteStore, StorageBackend, TimelineDiff
+from ..store import InMemoryBackend, SQLiteStore, StorageBackend, TimelineDiff
 from ..text_masking import TextNormalizer, compile_ignore_patterns
 from ..voice import (
     HeuristicVoiceQualityScorer,
@@ -112,6 +114,138 @@ class World:
 
         if effective_policy.graph.has_tier(5) or effective_policy.graph.has_tier(6):
             self._runtime.embeddings.check_compatibility()
+
+    @classmethod
+    def ephemeral(
+        cls,
+        *,
+        policy: WorldPolicy | None = None,
+        plugins: WorldPlugins | None = None,
+    ) -> World:
+        """Creates a pure-Python in-memory World backed by :class:`InMemoryBackend`."""
+        return cls(store=InMemoryBackend(), policy=policy, plugins=plugins)
+
+    def export_sqlite(self, path: str | Path) -> Path:
+        """Serializes this World (all timelines and history) to a SQLite database file."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        store = self._runtime.store
+        if isinstance(store, SQLiteStore):
+            if target.exists():
+                target.unlink()
+            dest = sqlite3.connect(str(target))
+            try:
+                store.conn.backup(dest)
+            finally:
+                dest.close()
+            return target
+        if not isinstance(store, InMemoryBackend):
+            raise NotImplementedError(
+                f"{type(store).__name__} does not support export_sqlite()."
+            )
+
+        if target.exists():
+            target.unlink()
+        raw = store.dump_raw()
+        dest_store = SQLiteStore(target)
+        try:
+            with dest_store.transaction():
+                conn = dest_store.conn
+                for key, val in raw["metadata"].items():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO store_metadata (key, value) VALUES (?, ?)",
+                        (key, val),
+                    )
+                for tl in raw["timelines"]:
+                    tid = tl["timeline_id"]
+                    if tid != "main":
+                        conn.execute(
+                            "INSERT INTO timelines (timeline_id, parent_id, fork_step, metadata) "
+                            "VALUES (?, ?, ?, ?)",
+                            (tid, tl["parent_id"], tl["fork_step"], json.dumps(tl["metadata"])),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE timelines SET metadata = ? WHERE timeline_id = 'main'",
+                            (json.dumps(tl["metadata"]),),
+                        )
+                    for rev in tl["revisions"]:
+                        conn.execute(
+                            """
+                            INSERT INTO graph_revisions (
+                                timeline_id, step, record_type, subject_key, relation_type,
+                                source_id, target_id, is_tombstone, valid_until_step, payload
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                tid,
+                                rev["step"],
+                                rev["record_type"],
+                                rev["subject_key"],
+                                rev["relation_type"],
+                                rev["source_id"],
+                                rev["target_id"],
+                                rev["is_tombstone"],
+                                rev["valid_until_step"],
+                                json.dumps(rev["payload"]),
+                            ),
+                        )
+                    if tl["episodes"]:
+                        dest_store.episodes.insert(tid, tl["episodes"])
+                    for epi in tl["epistemics"]:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO epistemic_states (
+                                timeline_id, step, scope, observer_chain, belief_order,
+                                target_type, target_key, status, source, representation,
+                                as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                tid,
+                                epi["step"],
+                                epi["scope"],
+                                epi["observer_chain"],
+                                epi["belief_order"],
+                                epi["target_type"],
+                                epi["target_key"],
+                                epi["status"],
+                                epi["source"],
+                                epi["representation"],
+                                epi["as_of_step"],
+                                (
+                                    json.dumps(epi["believed_payload"])
+                                    if epi["believed_payload"] is not None
+                                    else None
+                                ),
+                                epi["is_deceptive"],
+                                epi["believed_embedding"],
+                                json.dumps(epi["metadata"]),
+                            ),
+                        )
+                        new_id = int(cur.lastrowid or 0)
+                        if epi["group_members"]:
+                            conn.executemany(
+                                "INSERT OR IGNORE INTO epistemic_group_members (epistemic_id, entity_id) "
+                                "VALUES (?, ?)",
+                                [(new_id, member_id) for member_id in epi["group_members"]],
+                            )
+                    if tl["voice"]:
+                        dest_store.voice.insert(tid, tl["voice"])
+                    if tl["commitments"]:
+                        dest_store.commitments.record(tid, tl["commitments"])
+                    for cp in tl["checkpoints"]:
+                        dest_store.checkpoints.record(
+                            tid,
+                            cp.step,
+                            content_hash=cp.content_hash,
+                            metadata=cp.metadata,
+                        )
+        finally:
+            dest_store.close()
+        return target
 
     # --- Immutable policy/service accessors ---
 
