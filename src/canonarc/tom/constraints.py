@@ -330,6 +330,90 @@ class ConstraintSpace:
         return cls(clean_entities, labels, generated)
 
     @classmethod
+    def from_cartesian_product(
+        cls,
+        entities: Sequence[str],
+        labels: Sequence[str],
+        *,
+        pinned_labels: Mapping[str, Collection[str]] | None = None,
+        world_predicate: Callable[[Mapping[str, str]], bool] | None = None,
+        label_priors: Mapping[str, float] | None = None,
+    ) -> ConstraintSpace:
+        """Enumerates independent Cartesian-product worlds ``labels ** len(entities)``.
+
+        Unlike :meth:`from_label_counts` (sampling without replacement from a
+        fixed deck/role multiset), each entity independently takes any label in
+        ``labels`` allowed by ``pinned_labels`` and ``world_predicate``.  Optional
+        ``label_priors`` assigns per-label prior weights multiplied across
+        entities in each world.
+        """
+        clean_entities = tuple(str(entity) for entity in entities)
+        if not clean_entities or len(set(clean_entities)) != len(clean_entities):
+            raise ValueError("entities must be non-empty and unique")
+        clean_labels = tuple(str(label) for label in labels)
+        if not clean_labels or len(set(clean_labels)) != len(clean_labels):
+            raise ValueError("labels must be non-empty and unique")
+
+        label_weight_map: dict[str, float] = {label: 1.0 for label in clean_labels}
+        if label_priors is not None:
+            unknown_priors = {str(k) for k in label_priors} - set(clean_labels)
+            if unknown_priors:
+                raise ValueError(
+                    f"label_priors references unknown labels: {sorted(unknown_priors)}"
+                )
+            for label in clean_labels:
+                if label in label_priors:
+                    w = float(label_priors[label])
+                    if not math.isfinite(w) or w <= 0.0:
+                        raise ValueError("label_priors values must be finite and > 0")
+                    label_weight_map[label] = w
+
+        allowed_by_entity: list[tuple[str, ...]] = []
+        for entity in clean_entities:
+            if pinned_labels is not None and entity in pinned_labels:
+                allowed_set = {str(label) for label in pinned_labels[entity]}
+                if not allowed_set:
+                    raise ValueError(f"pinned_labels for {entity!r} is empty")
+                unknown = allowed_set - set(clean_labels)
+                if unknown:
+                    raise ValueError(
+                        f"pinned_labels for {entity!r} uses unknown labels: {sorted(unknown)}"
+                    )
+                ordered_allowed = tuple(lbl for lbl in clean_labels if lbl in allowed_set)
+            else:
+                ordered_allowed = clean_labels
+            allowed_by_entity.append(ordered_allowed)
+
+        current: dict[str, str] = {}
+        generated: list[dict[str, str]] = []
+        weights: list[float] = []
+
+        def backtrack(position: int, running_weight: float) -> None:
+            if position == len(clean_entities):
+                candidate = dict(current)
+                if world_predicate is None or world_predicate(candidate):
+                    generated.append(candidate)
+                    weights.append(running_weight)
+                return
+            entity = clean_entities[position]
+            for label in allowed_by_entity[position]:
+                current[entity] = label
+                backtrack(position + 1, running_weight * label_weight_map[label])
+                del current[entity]
+
+        backtrack(0, 1.0)
+        if not generated:
+            raise ValueError(
+                "labels, pinned_labels, and world_predicate admit zero valid assignments"
+            )
+        return cls(
+            clean_entities,
+            clean_labels,
+            generated,
+            prior_weights=weights if label_priors is not None else None,
+        )
+
+    @classmethod
     def from_assignments(
         cls,
         entities: Sequence[str],
@@ -588,6 +672,145 @@ class ConstraintSpace:
         if not bool(np.isfinite(candidate).any()):
             self.conflict_detected = True
             return False
+        return self._set_log_weights(candidate)
+
+    def _coerce_transition_kernel(
+        self,
+        spec: Sequence[Sequence[float]] | np.ndarray | Mapping[str, Mapping[str, float]] | None,
+        *,
+        drift_rate: float = 0.0,
+    ) -> np.ndarray:
+        """Validates or constructs a row-stochastic ``(L, L)`` label transition matrix."""
+        num_labels = len(self.labels)
+        if spec is None:
+            rate = float(drift_rate)
+            if not math.isfinite(rate) or rate < 0.0 or rate > 1.0:
+                raise ValueError("drift_rate must be finite and in [0, 1]")
+            if num_labels == 1:
+                return np.ones((1, 1), dtype=float)
+            uniform = np.full((num_labels, num_labels), rate / float(num_labels), dtype=float)
+            return uniform + (1.0 - rate) * np.eye(num_labels, dtype=float)
+
+        if isinstance(spec, Mapping):
+            unknown_rows = {str(k) for k in spec} - set(self.labels)
+            if unknown_rows:
+                raise ValueError(
+                    f"transition mapping references unknown source labels: {sorted(unknown_rows)}"
+                )
+            kernel = np.zeros((num_labels, num_labels), dtype=float)
+            for src_idx, src_label in enumerate(self.labels):
+                row_map = spec.get(src_label)
+                if row_map is None:
+                    kernel[src_idx, src_idx] = 1.0
+                    continue
+                unknown_cols = {str(k) for k in row_map} - set(self.labels)
+                if unknown_cols:
+                    raise ValueError(
+                        f"transition mapping for {src_label!r} references unknown target labels: "
+                        f"{sorted(unknown_cols)}"
+                    )
+                for dst_idx, dst_label in enumerate(self.labels):
+                    val = float(row_map.get(dst_label, 0.0))
+                    if not math.isfinite(val) or val < 0.0:
+                        raise ValueError("transition probabilities must be finite and >= 0")
+                    kernel[src_idx, dst_idx] = val
+        else:
+            kernel = np.asarray(spec, dtype=float)
+            if kernel.shape != (num_labels, num_labels):
+                raise ValueError(
+                    f"transition_matrix must have shape ({num_labels}, {num_labels}); "
+                    f"got {kernel.shape}"
+                )
+            if not bool(np.all(np.isfinite(kernel))) or bool(np.any(kernel < 0.0)):
+                raise ValueError("transition_matrix entries must be finite and >= 0")
+
+        row_sums = kernel.sum(axis=1)
+        if bool(np.any(row_sums <= 0.0)):
+            raise ValueError("every row of a transition matrix must have positive mass")
+        return kernel / row_sums[:, None]
+
+    def apply_markov_transition(
+        self,
+        transition_matrix: (
+            Sequence[Sequence[float]] | np.ndarray | Mapping[str, Mapping[str, float]] | None
+        ) = None,
+        *,
+        drift_rate: float = 0.0,
+        entity_transitions: (
+            Mapping[
+                str,
+                Sequence[Sequence[float]]
+                | np.ndarray
+                | Mapping[str, Mapping[str, float]],
+            ]
+            | None
+        ) = None,
+        stationary_entities: Collection[str] = (),
+        preserve_eliminated: bool = True,
+    ) -> bool:
+        """Applies a factored Markov transition step across hidden entity labels.
+
+        Implements the exact forward Chapman-Kolmogorov prediction step
+        ``P_t(w') = sum_w P_{t-1}(w) * prod_j K^(j)[w_j, w'_j]`` over finite
+        worlds, enabling dynamic hidden-state tracking (e.g. shifting alliances,
+        latent diplomatic stances, or regime changes) without losing hard
+        eliminations when ``preserve_eliminated=True``.
+        """
+        surviving = np.isfinite(self.log_weights)
+        if not bool(surviving.any()):
+            self.conflict_detected = True
+            return False
+
+        stationary_set = {str(entity) for entity in stationary_entities}
+        unknown_stationary = stationary_set - set(self.entities)
+        if unknown_stationary:
+            raise ValueError(
+                f"stationary_entities references unknown entities: {sorted(unknown_stationary)}"
+            )
+        if entity_transitions is not None:
+            unknown_entities = {str(entity) for entity in entity_transitions} - set(self.entities)
+            if unknown_entities:
+                raise ValueError(
+                    f"entity_transitions references unknown entities: {sorted(unknown_entities)}"
+                )
+
+        default_kernel = self._coerce_transition_kernel(
+            transition_matrix, drift_rate=drift_rate
+        )
+        identity_kernel = np.eye(len(self.labels), dtype=float)
+        kernels: list[np.ndarray] = []
+        for entity in self.entities:
+            if entity in stationary_set:
+                kernels.append(identity_kernel)
+            elif entity_transitions is not None and entity in entity_transitions:
+                kernels.append(self._coerce_transition_kernel(entity_transitions[entity]))
+            else:
+                kernels.append(default_kernel)
+
+        if all(np.allclose(kernel, identity_kernel, atol=1e-12, rtol=0.0) for kernel in kernels):
+            return True
+
+        probs = self._probabilities()
+        src_indices = np.flatnonzero(surviving)
+        dst_indices = (
+            src_indices
+            if preserve_eliminated
+            else np.arange(len(self.assignments), dtype=np.intp)
+        )
+        joint_kernel = np.ones((src_indices.size, dst_indices.size), dtype=float)
+        for col, kernel in enumerate(kernels):
+            src_labels = self._label_matrix[src_indices, col]
+            dst_labels = self._label_matrix[dst_indices, col]
+            joint_kernel *= kernel[src_labels[:, None], dst_labels[None, :]]
+
+        next_mass = probs[src_indices] @ joint_kernel
+        candidate = np.full(self.log_weights.shape, -np.inf, dtype=float)
+        positive = next_mass > 0.0
+        if not bool(positive.any()):
+            self.conflict_detected = True
+            return False
+        with np.errstate(divide="ignore"):
+            candidate[dst_indices[positive]] = np.log(next_mass[positive])
         return self._set_log_weights(candidate)
 
     # -- Conditioning / partition slicing ---------------------------------
