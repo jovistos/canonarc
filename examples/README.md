@@ -2,7 +2,7 @@
 
 Self-contained Jupyter notebooks demonstrating how `canonarc` works across its core domains of application—each with explanations of **why** the architecture fits that domain, **how** the 6-tier engine operates under the hood, and live **automated LLM `StepDelta` extraction**.
 
-The notebooks pair **cloud DeepSeek API** and **local Qwen via LM Studio** across different domains to showcase `canonarc`'s backend diversity, using the zero-dependency `OfflineNgramEmbedder` and an in-memory SQLite store (`":memory:"`).
+All four notebooks default to the **cloud DeepSeek API** (`from_deepseek`, easily swappable to **local Qwen via LM Studio** or **Gemini**), using the zero-dependency `OfflineNgramEmbedder` and an in-memory SQLite store (`":memory:"`).
 
 ## Notebooks
 
