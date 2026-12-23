@@ -12,7 +12,7 @@ This document explains every column in the `canonarc` model extraction benchmark
 
 | Priority | Recommended Model | 4-Story Mean Quality (`none`) | 12K Long-Horizon Quality | Cost (4 × 3K Stories) | Key Takeaway |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Highest Accuracy (Cloud)** | `gemini-4-hydrogen` | `99.2%` *(obsidian_signet_3k)* | — | ~$0.0046 / story | Near-oracle unguided extraction (`0` epistemic leaks, `0` POV leaks). |
+| **Highest Accuracy (Cloud)** | `gemini-4-hydrogen` | `98.0%` *(obsidian_signet_3k)* | — | $0.00000 *(cached run)* | Near-oracle unguided extraction (`0` epistemic leaks, `0` POV leaks). |
 | **Best Value (Cloud)** | `deepseek-flash` | **`88.8% ± 4.8%`** | `72.7%` | **$0.025 total** | Strongest epistemic fidelity (`91.2%`) and POV isolation (`89.4%`) at pennies per book. |
 | **Best Local / Zero-Cost** | `qwen/qwen3.8-27b` (LM Studio) | **`81.0% ± 3.1%`** | **`75.8%`** | **$0.00** | Highest spatial/state accuracy (`91.2%`) and strongest 18-chunk marathon score; zero API cost. |
 | **Lightweight Local (9B)** | `qwen/qwen3.5-9b` (LM Studio) | `70.1% ± 1.0%` | `65.2%` | **$0.00** | Viable for fast local iteration; benefits most from schema pruning (`ExtractionSchemaOptions`). |
@@ -96,13 +96,10 @@ Aggregated across all four 3K-token stories (`obsidian_signet_3k`, `chronos_stat
 #### A. Unguided (`guidance_mode = "none"`)
 Source: [`tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_none.md`](../tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_none.md).
 
-| Model | Run Status | Overall Quality | Strict Checks | Step-Delta Checks | Cumulative State | Room Occ. Jaccard | Loc Delta F1 | Mood Soft Acc | Witness F1 | Silent Witness | Epistemic Leaks | Inform F1 | POV Secret Leaks | Flashback Guard | Hallucinated IDs | Retries | Tokens | Latency (s) | Est. Cost (USD) |
-| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
-| `gemini-4-hydrogen` | SKIPPED (Cached) | **99.2%** | **100.0%** | **100.0%** | **100.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 0 | PASS | 0 (0%) | 0 | 43,527 | 143.8s | $0.00463 |
-| `deepseek-flash` | SKIPPED (Cached) | **87.8%** | 84.0% | 75.0% | 85.7% | 100.0% | 100.0% | 75.0% | 100.0% | 100.0% | 0 | 40.0% | 1 | PASS | 0 (0%) | 0 | 42,693 | 51.8s | $0.00645 |
-| `qwen/qwen3.8-27b` | SKIPPED (Cached) | **77.1%** | 84.0% | 75.0% | 85.7% | 85.7% | 90.9% | 91.7% | 93.3% | 100.0% | 2 | 33.3% | 5 | PASS | 0 (0%) | 0 | 39,038 | 78.0s | $0.00000 |
-| `qwen/qwen3.5-9b` | SKIPPED (Cached) | **71.5%** | 82.0% | 62.5% | 85.7% | 88.9% | 66.7% | 83.3% | 75.0% | 83.3% | 1 | 50.0% | 3 | PASS | 0 (0%) | 0 | 38,373 | 48.7s | $0.00000 |
-| `rule-based-non-llm` | SKIPPED (Cached) | **57.7%** | 56.0% | 50.0% | 57.1% | 55.6% | 0.0% | 70.8% | 90.3% | 100.0% | 3 | 0.0% | 8 | PASS | 0 (0%) | 0 | 0 | 0.0s | $0.00000 |
+| Model | Run Status | Overall Quality | Strict Checks | Step-Delta Checks | Cumulative State | Room Occ. Jaccard | Loc Delta F1 | Mood Soft Acc | Witness F1 | Silent Witness | Epistemic Leaks | Inform F1 | Voice Reg. Acc | POV Secret Leaks | Flashback Guard | Hallucinated IDs | Retries | Tokens | Latency (s) | Est. Cost (USD) |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `gemini-4-hydrogen` | SKIPPED (Cached) | **98.0%** | 94.0% | 100.0% | 92.9% | 100.0% | 100.0% | 87.5% | 100.0% | 100.0% | 0 | 100.0% | 100.0% | 0 | PASS | 0 (0%) | 0 | 0 | 123.0s | $0.00000 |
+| `deepseek-flash` | SKIPPED (Cached) | **80.2%** | 74.0% | 75.0% | 73.8% | 100.0% | 100.0% | 54.2% | 88.0% | 100.0% | 0 | 40.0% | 83.3% | 1 | PASS | 0 (0%) | 4 | 0 | 112.2s | $0.00000 |
 
 #### B. Zero-ID Surface-Only Mode (`guidance_mode = "surface_only"`)
 Source: [`tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_surface_only.md`](../tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_surface_only.md).
@@ -117,12 +114,10 @@ Source: [`tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_surfa
 #### C. Beat-Guided (`guidance_mode = "full_hints"`)
 Source: [`tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_full_hints.md`](../tests/synthetic_stories/obsidian_signet_3k/benchmarks/comparison_full_hints.md).
 
-| Model | Run Status | Overall Quality | Strict Checks | Step-Delta Checks | Cumulative State | Room Occ. Jaccard | Loc Delta F1 | Mood Soft Acc | Witness F1 | Silent Witness | Epistemic Leaks | Inform F1 | POV Secret Leaks | Flashback Guard | Hallucinated IDs | Retries | Tokens | Latency (s) | Est. Cost (USD) |
-| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
-| `gemini-4-hydrogen` | SKIPPED (Cached) | **100.0%** | 90.0% | 100.0% | 88.1% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 0 | PASS | 0 (0%) | 0 | 32,472 | 31.0s | $0.00351 |
-| `deepseek-flash` | SKIPPED (Cached) | **99.2%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 0 | PASS | 0 (0%) | 0 | 27,293 | 0.0s | $0.00417 |
-| `qwen/qwen3.8-27b` | RAN | **98.1%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 85.7% | 0 | PASS | 0 (0%) | 0 | 30,098 | 62.9s | $0.00000 |
-| `qwen/qwen3.5-9b` | SKIPPED (Cached) | **99.2%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 0 | PASS | 0 (0%) | 1 | 34,278 | 38.3s | $0.00000 |
+| Model | Run Status | Overall Quality | Strict Checks | Step-Delta Checks | Cumulative State | Room Occ. Jaccard | Loc Delta F1 | Mood Soft Acc | Witness F1 | Silent Witness | Epistemic Leaks | Inform F1 | Voice Reg. Acc | POV Secret Leaks | Flashback Guard | Hallucinated IDs | Retries | Tokens | Latency (s) | Est. Cost (USD) |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `gemini-4-hydrogen` | SKIPPED (Cached) | **97.0%** | 98.0% | 87.5% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 100.0% | 0 | PASS | 0 (0%) | 0 | 0 | 82.7s | $0.00000 |
+| `deepseek-flash` | SKIPPED (Cached) | **100.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 100.0% | 100.0% | 0 | PASS | 0 (0%) | 0 | 21,782 | 20.1s | $0.00309 |
 
 ---
 
