@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -16,7 +18,7 @@ from ..models import (
     TargetType,
     extract_episode_override_summary,
 )
-from ..store import StorageBackend, WatermarkedGraphRepo
+from ..store import RevisionStampedStore, StorageBackend, WatermarkedGraphRepo
 from ._awareness import query_awareness  # noqa: F401  (re-exported for the public resolver API)
 from ._resolver_support import (
     _classify_gap_kind,
@@ -29,6 +31,153 @@ from .pov import (
     POVSpec,
     ResolvedPOV,
 )
+
+_POVCacheKey = tuple[
+    str,
+    tuple[str, ...],
+    int,
+    Literal["closed", "open"],
+    bool,
+    bool,
+    Literal["chains", "public", "reader"],
+]
+
+
+class _POVCache:
+    """Thread-safe per-store incremental POV watermark cache."""
+
+    def __init__(self, max_entries: int = 512) -> None:
+        self._lock = threading.RLock()
+        self._max_entries = max_entries
+        self._entries: dict[_POVCacheKey, tuple[int, list[ResolvedBelief]]] = {}
+        self._watermarks: dict[tuple[str, tuple[str, ...]], int] = {}
+
+    def get(
+        self,
+        key: _POVCacheKey,
+        stamp: int,
+    ) -> list[ResolvedBelief] | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            cached_stamp, beliefs = entry
+            if cached_stamp != stamp:
+                self._entries.pop(key, None)
+                return None
+            return list(beliefs)
+
+    def put(
+        self,
+        key: _POVCacheKey,
+        stamp: int,
+        beliefs: list[ResolvedBelief],
+    ) -> None:
+        timeline_id, chain_tuple, cutoff_step = key[0], key[1], key[2]
+        with self._lock:
+            if len(self._entries) >= self._max_entries:
+                # Evict oldest inserted key to keep memory bounded.
+                oldest = next(iter(self._entries))
+                self._entries.pop(oldest, None)
+            self._entries[key] = (stamp, list(beliefs))
+            self._watermarks[(timeline_id, chain_tuple)] = cutoff_step
+
+
+_POV_CACHES: weakref.WeakKeyDictionary[Any, _POVCache] = weakref.WeakKeyDictionary()
+_POV_CACHES_LOCK = threading.RLock()
+
+
+def _get_pov_cache(store: StorageBackend) -> _POVCache | None:
+    if not isinstance(store, RevisionStampedStore):
+        return None
+    try:
+        with _POV_CACHES_LOCK:
+            cache = _POV_CACHES.get(store)
+            if cache is None:
+                cache = _POVCache()
+                _POV_CACHES[store] = cache
+            return cache
+    except TypeError:
+        return None
+
+
+def _resolve_single_pov_with_gt(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    clean_chain: list[str],
+    *,
+    query_chain: list[str],
+    scope_mode: Literal["chains", "public", "reader"],
+    epistemic_default: Literal["closed", "open"],
+    include_ground_truth: bool,
+    gt_values: _GroundTruthValues,
+    gt_valid_from: dict[tuple[TargetType, str], int],
+    disguise_alias_keys: set[str],
+    tracked_targets: set[tuple[TargetType, str]] | None = None,
+) -> list[ResolvedBelief]:
+    order = len(clean_chain)
+    all_latest = _get_scoped_active_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        query_chain,
+        scope_mode=scope_mode,
+        clean_chain=clean_chain,
+        include_inactive=True,
+    )
+    inactive_keys: set[tuple[str, str]] = {
+        (b.target_type, b.target_key) for b in all_latest if b.status != "active"
+    }
+
+    resolved, seen_targets = _resolve_graph_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        clean_chain,
+        query_chain=query_chain,
+        scope_mode=scope_mode,
+        order=order,
+        gt_values=gt_values,
+        include_ground_truth=include_ground_truth,
+    )
+    ep_resolved, ep_seen_targets = _resolve_episode_beliefs(
+        store,
+        timeline_id,
+        cutoff_step,
+        clean_chain,
+        query_chain=query_chain,
+        scope_mode=scope_mode,
+        order=order,
+        gt_values=gt_values,
+        include_ground_truth=include_ground_truth,
+    )
+    resolved.extend(ep_resolved)
+    seen_targets.update(ep_seen_targets)
+
+    if epistemic_default == "open":
+        if scope_mode in ("public", "reader"):
+            seen_targets.update(
+                tracked_targets
+                if tracked_targets is not None
+                else _collect_tracked_targets(store, timeline_id, cutoff_step)
+            )
+        resolved.extend(
+            _resolve_open_world_beliefs(
+                gt_values,
+                gt_valid_from,
+                disguise_alias_keys=disguise_alias_keys,
+                seen_targets=seen_targets,
+                inactive_keys=inactive_keys,
+                cutoff_step=cutoff_step,
+                order=order,
+                clean_chain=clean_chain,
+                include_ground_truth=include_ground_truth,
+            )
+        )
+
+    resolved.sort(key=lambda b: (b.target_type, b.target_key))
+    return resolved
 
 
 def resolve_pov(
@@ -59,81 +208,133 @@ def resolve_pov(
         if not clean_chain:
             return []
         query_chain = list(clean_chain)
-    order = len(clean_chain)
+
+    cache = _get_pov_cache(store)
+    cache_key: _POVCacheKey = (
+        timeline_id,
+        tuple(clean_chain),
+        int(cutoff_step),
+        epistemic_default,
+        bool(include_ground_truth),
+        bool(include_episodes),
+        scope_mode,
+    )
+    stamp = (
+        store.revision_stamp(timeline_id)
+        if isinstance(store, RevisionStampedStore)
+        else 0
+    )
+    if cache is not None:
+        hit = cache.get(cache_key, stamp)
+        if hit is not None:
+            return hit
 
     gt_values, gt_valid_from, disguise_alias_keys = _materialize_ground_truth(
         store, timeline_id, cutoff_step, include_episodes=include_episodes
     )
-
-    # Track explicitly suppressed/forgotten targets so epistemic_default='open' respects them
-    all_latest = _get_scoped_active_beliefs(
-        store,
-        timeline_id,
-        cutoff_step,
-        query_chain,
-        scope_mode=scope_mode,
-        clean_chain=clean_chain,
-        include_inactive=True,
-    )
-    inactive_keys: set[tuple[str, str]] = {
-        (b.target_type, b.target_key)
-        for b in all_latest
-        if b.status != "active"
-    }
-
-    # 1. Graph beliefs (entity, edge, alias) with optional backend watermark join,
-    #    falling back to per-watermark graph lookups on backends without it.
-    resolved, seen_targets = _resolve_graph_beliefs(
+    resolved = _resolve_single_pov_with_gt(
         store,
         timeline_id,
         cutoff_step,
         clean_chain,
         query_chain=query_chain,
         scope_mode=scope_mode,
-        order=order,
-        gt_values=gt_values,
+        epistemic_default=epistemic_default,
         include_ground_truth=include_ground_truth,
-    )
-
-    # 2. Episode beliefs
-    ep_resolved, ep_seen_targets = _resolve_episode_beliefs(
-        store,
-        timeline_id,
-        cutoff_step,
-        clean_chain,
-        query_chain=query_chain,
-        scope_mode=scope_mode,
-        order=order,
         gt_values=gt_values,
-        include_ground_truth=include_ground_truth,
+        gt_valid_from=gt_valid_from,
+        disguise_alias_keys=disguise_alias_keys,
     )
-    resolved.extend(ep_resolved)
-    seen_targets.update(ep_seen_targets)
-
-    # 3. Open-world fallback for untracked entities, edges, and non-disguise aliases
-    if epistemic_default == "open":
-        if scope_mode in ("public", "reader"):
-            # Explicit secrets tracked for other observers must stay hidden even when
-            # an open default would otherwise reveal untracked background facts.
-            seen_targets.update(
-                _collect_tracked_targets(store, timeline_id, cutoff_step)
-            )
-        resolved.extend(
-            _resolve_open_world_beliefs(
-                gt_values,
-                gt_valid_from,
-                disguise_alias_keys=disguise_alias_keys,
-                seen_targets=seen_targets,
-                inactive_keys=inactive_keys,
-                cutoff_step=cutoff_step,
-                order=order,
-                clean_chain=clean_chain,
-                include_ground_truth=include_ground_truth,
-            )
-        )
-
-    resolved.sort(key=lambda b: (b.target_type, b.target_key))
+    if cache is not None:
+        cache.put(cache_key, stamp, resolved)
     return resolved
+
+
+def resolve_pov_batch(
+    store: StorageBackend,
+    timeline_id: str,
+    cutoff_step: int,
+    observer_chains: Sequence[Sequence[str]],
+    *,
+    epistemic_default: Literal["closed", "open"] = "open",
+    include_ground_truth: bool = False,
+    include_episodes: bool = True,
+    scope_mode: Literal["chains", "public", "reader"] = "chains",
+) -> dict[tuple[str, ...], list[ResolvedBelief]]:
+    """Batched multi-observer POV resolution sharing ground truth and watermark cache."""
+    if not observer_chains:
+        return {}
+    cache = _get_pov_cache(store)
+    stamp = (
+        store.revision_stamp(timeline_id)
+        if isinstance(store, RevisionStampedStore)
+        else 0
+    )
+    results: dict[tuple[str, ...], list[ResolvedBelief]] = {}
+    misses: list[tuple[list[str], list[str], _POVCacheKey]] = []
+    seen_keys: set[tuple[str, ...]] = set()
+
+    for raw_chain in observer_chains:
+        clean_chain = [c.strip() for c in raw_chain if isinstance(c, str) and c.strip()]
+        if scope_mode == "public":
+            query_chain = list(PUBLIC_OBSERVER_CHAIN)
+        elif scope_mode == "reader":
+            if not clean_chain:
+                clean_chain = [READER_DEFAULT_ID]
+            query_chain = list(clean_chain)
+        else:
+            if not clean_chain:
+                continue
+            query_chain = list(clean_chain)
+        chain_key = tuple(clean_chain)
+        if chain_key in seen_keys:
+            continue
+        seen_keys.add(chain_key)
+        cache_key: _POVCacheKey = (
+            timeline_id,
+            chain_key,
+            int(cutoff_step),
+            epistemic_default,
+            bool(include_ground_truth),
+            bool(include_episodes),
+            scope_mode,
+        )
+        if cache is not None:
+            hit = cache.get(cache_key, stamp)
+            if hit is not None:
+                results[chain_key] = hit
+                continue
+        misses.append((clean_chain, query_chain, cache_key))
+
+    if misses:
+        gt_values, gt_valid_from, disguise_alias_keys = _materialize_ground_truth(
+            store, timeline_id, cutoff_step, include_episodes=include_episodes
+        )
+        tracked_targets = (
+            _collect_tracked_targets(store, timeline_id, cutoff_step)
+            if epistemic_default == "open" and scope_mode in ("public", "reader")
+            else None
+        )
+        for clean_chain, query_chain, cache_key in misses:
+            resolved = _resolve_single_pov_with_gt(
+                store,
+                timeline_id,
+                cutoff_step,
+                clean_chain,
+                query_chain=query_chain,
+                scope_mode=scope_mode,
+                epistemic_default=epistemic_default,
+                include_ground_truth=include_ground_truth,
+                gt_values=gt_values,
+                gt_valid_from=gt_valid_from,
+                disguise_alias_keys=disguise_alias_keys,
+                tracked_targets=tracked_targets,
+            )
+            results[cache_key[1]] = resolved
+            if cache is not None:
+                cache.put(cache_key, stamp, resolved)
+
+    return results
 
 
 @dataclass(frozen=True)
