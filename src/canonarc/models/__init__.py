@@ -3,6 +3,7 @@ from __future__ import annotations
 from .commitments import (
     CommitmentPolarity,
     CommitmentRecord,
+    CommitmentStatus,
     ContradictionRecord,
     ObservedBehavior,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "CommitResult",
     "CommitmentPolarity",
     "CommitmentRecord",
+    "CommitmentStatus",
     "ContinuityWarning",
     "ContradictionRecord",
     "DialogueCandidate",

@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .commitments import CommitmentRecord
 from .episodes import EpisodeInput
 from .epistemics import EpistemicUpdate
 from .graph import AliasInput
@@ -24,6 +25,9 @@ class EntityDelta(BaseModel):
     remove: bool = False
     caused_by_episode_id: str | None = None
     reason: str | None = None
+    valid_until_step: int | None = None
+    invalidated_by_predicates: tuple[str, ...] = ()
+    salience_half_life: float | None = None
 
 
 class EdgeDelta(BaseModel):
@@ -40,6 +44,9 @@ class EdgeDelta(BaseModel):
     remove: bool = Field(default=False, description="Writes a tombstone closing this predicate edge at this step")
     caused_by_episode_id: str | None = None
     reason: str | None = None
+    valid_until_step: int | None = None
+    invalidated_by_predicates: tuple[str, ...] = ()
+    salience_half_life: float | None = None
 
 
 class EntityPatch(EntityDelta):
@@ -85,6 +92,7 @@ class StepDelta(BaseModel):
     edges: list[EdgeDelta] = Field(default_factory=list)
     episodes: list[EpisodeInput] = Field(default_factory=list)
     epistemic_updates: list[EpistemicUpdate] = Field(default_factory=list)
+    commitments: list[CommitmentRecord] = Field(default_factory=list)
     is_flashback: bool = False
     story_time: int | float | str | None = None
     chapter_id: str | None = None

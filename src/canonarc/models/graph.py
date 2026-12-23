@@ -55,6 +55,9 @@ class EntityRecord(EntityInput):
 
     valid_from_step: int = 0
     valid_to_step: int | None = None
+    valid_until_step: int | None = None
+    invalidated_by_predicates: tuple[str, ...] = ()
+    salience_half_life: float | None = None
     first_seen_step: int | None = None
     prior_state: dict[str, Any] | None = None
     prior_step: int | None = None
@@ -115,6 +118,9 @@ class DirectedEdgeRecord(BaseModel):
     )
     valid_from_step: int = 0
     valid_to_step: int | None = None
+    valid_until_step: int | None = None
+    invalidated_by_predicates: tuple[str, ...] = ()
+    salience_half_life: float | None = None
     first_seen_step: int | None = None
     # Causal provenance (Pitfall 2) & state trajectory (Pitfall 5)
     caused_by_episode_id: str | None = None

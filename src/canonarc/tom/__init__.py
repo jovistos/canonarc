@@ -10,6 +10,7 @@ from __future__ import annotations
 from ..models import (
     CommitmentPolarity,
     CommitmentRecord,
+    CommitmentStatus,
     ContradictionRecord,
     ObservedBehavior,
 )
@@ -19,8 +20,8 @@ from .commitments import (
     find_intervening_episode_ids,
 )
 from .constraints import (
-    ConstraintSpace,
     BeliefSpace,
+    ConstraintSpace,
     JointAssignmentSpace,
     SubsetCountConstraint,
     revise_edge_credence,
@@ -46,9 +47,10 @@ from .types import (
 
 __all__ = [
     "AbsenceInterval",
-    "CommitmentPolarity",
     "BeliefSpace",
+    "CommitmentPolarity",
     "CommitmentRecord",
+    "CommitmentStatus",
     "ConstraintSpace",
     "ContradictionDetector",
     "ContradictionRecord",
