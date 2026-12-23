@@ -16,7 +16,7 @@
 >   4. Defend multi-hundred-chapter graphs against duplicate entities using **morphological inflections**, write-time **`FuzzyEntityGuardConfig`**, and atomic **`timeline.entities.merge()`**.
 >   5. Debug `.sqlite` saves from the terminal (`canonarc` CLI) and evaluate narrative engines scientifically across scaling, extraction, and Theory-of-Mind benchmarks.
 > - **Theoretical Concepts:** Human-in-the-Loop Series Bibles; Pre-Commit Deterministic Verification (Localization, Continuity & Epistemic Plausibility); Offset-Preserving Text Masking; Three-Layer Entity Hygiene; Atomic Referential Merging; Narrative & Theory-of-Mind Evaluation Methodology.
-> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `VerificationService`, `default_verification_rules`, opt-in verification rules (`PlaceholderPreservationRule`, `ScriptConsistencyRule`, `ObserverInferenceProbeRule`, etc.), `CallableVerificationRule`, `VerifyContext`, `VerificationIssue` (`canonarc.verify`); `TextPolicy`, `TextProcessor`, `COMMON_MARKUP_PATTERNS`; `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 10-command `canonarc` CLI.
+> - **New `canonarc` API Unlocked:** `BibleService`, `BibleSection`, `BibleConflict` (`canonarc.bible`); `VerificationService`, `default_verification_rules`, opt-in verification rules (`PlaceholderPreservationRule`, `ScriptConsistencyRule`, `ObserverInferenceProbeRule`, etc.), `CallableVerificationRule`, `VerifyContext`, `VerificationIssue` (`canonarc.verify`); `TextPolicy`, `TextProcessor`, `COMMON_MARKUP_PATTERNS`; `CallableInflectionGenerator` / `LLMInflectionGenerator`; `FuzzyEntityGuardConfig` (`WorldPolicy(fuzzy_guard=...)`), `timeline.entities.merge()`; and the 11-command `canonarc` CLI.
 
 ---
 
@@ -112,6 +112,7 @@ Every `.sqlite` save file can be inspected, audited, or repaired directly from t
 | `canonarc tree <db>` | Visualize the branching timeline DAG (`head` & `fork@step`). |
 | `canonarc inspect <db> --step N [--pov ...]` | Render world state or POV projection (`--pov-chain a>b`) at Step `N`. |
 | `canonarc epistemic-diff <db> <a> <b>` | Compare subjective or omniscient belief gaps between two characters. |
+| `canonarc trace-gaps <db> ...` | Trace epistemic trajectory gaps and how beliefs diverged across steps. |
 | `canonarc diff <db> <tl_a> <tl_b>` | Inspect counterfactual state/edge divergence between two timelines. |
 | `canonarc history <db> <subject_key>` | Print the full revision trajectory (`valid_from_step`, payloads, tombstones). |
 | `canonarc export` / `canonarc import` | Export Series Bible (`.csv`, `.json`, `.md`) and sync human edits (`--dry-run`, `--if-changed`). |
@@ -464,7 +465,7 @@ Congratulations—you have journeyed from a blank Python dictionary in Chapter 1
 - **Human-in-the-Loop Series Bibles:** `BibleService` bootstraps cast sheets with `BibleConflict` logging, exports Excel-safe CSV/JSON/Markdown, and syncs edits idempotently via `sync_if_changed()`.
 - **Conceptual Law 12.1 (Pre-Commit Deterministic Verification):** `VerificationService.verify_draft()` catches exonym leaks, broken placeholders, and unexplained register flips in `<1ms` before staging.
 - **Conceptual Law 12.2 (Atomic Referential Merge Integrity):** `timeline.entities.merge()` migrates all 6 tiers atomically while tombstoning duplicates, backed proactively by inflections and `FuzzyEntityGuardConfig`.
-- **Inspect & Benchmark Rigorously:** Pair the 10-command `canonarc` CLI with latency, long-horizon extraction, and FANToM Theory-of-Mind benchmarks.
+- **Inspect & Benchmark Rigorously:** Pair the 11-command `canonarc` CLI with latency, long-horizon extraction, and FANToM Theory-of-Mind benchmarks.
 
 ---
 

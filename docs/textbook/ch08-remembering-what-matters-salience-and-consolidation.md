@@ -115,7 +115,7 @@ Score three Camelot episodes at **`step = 95`** when Arthur and Merlin sit in `l
 | Episode | Step ($\Delta$) | Salience | P1: Causal Pin | P2: Actors + Room | P3: Meaning | P4: Importance + Freshness | **Total** |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
 | **`ep_arg_82`** *(pinned prophecy clash, 2 actors, same room)* | 82 ($\Delta 13$) | `9.0` | `+1.00` | `+0.60 + 0.25` | `+0.20` | `+0.225 + 0.181` | **2.46** *(Rank #1)* |
-| **`ep_oath_5`** *(unpinned coronation oath, 2 actors, other room)* | 5 ($\Delta 90$) | `9.5` | `+0.00` | `+0.60 + 0.00` | `+0.08` | `+0.238 + 0.123` | **1.04** *(Rank #2)* |
+| **`ep_oath_5`** *(unpinned coronation oath, 2 actors, other room)* | 5 ($\Delta 90$) | `9.5` | `+0.00` | `+0.60 + 0.00` | `+0.08` | `+0.238 + 0.119` | **1.04** *(Rank #2)* |
 | **`ep_tea_94`** *(routine tea remark, 1 actor, same room)* | 94 ($\Delta 1$) | `1.5` | `+0.00` | `+0.30 + 0.25` | `+0.08` | `+0.038 + 0.193` | **0.86** *(Rank #3)* |
 
 Look at that result: even though `ep_tea_94` happened **one step ago** in the exact same room, both the pinned Step 82 argument and the ancient Step 5 coronation oath beat it cleanly!

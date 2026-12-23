@@ -42,8 +42,8 @@ assert "Art" in naive_find_entities("The artifact was starting to glow.")
 hits = naive_find_entities("The old wizard stepped into the council chamber.")
 assert "Merlin" not in hits and "wizard" in hits
 
-# Failure 3 (Inflected Case Ending): In Serbian/Slavic prose, "Artur" becomes "Arturu" (dative).
-assert naive_find_entities("Predao je mač Arturu.") == []
+# Failure 3 (Inflected Case Ending): "Arturu" (dative) only accidentally matches the substring "Art".
+assert naive_find_entities("Predao je mač Arturu.") == ["Art"]
 ```
 
 Three bugs in fifteen lines of code:
@@ -93,8 +93,8 @@ A living storyworld contains more than characters. Every entity carries a `kind`
 
 | `AliasRecord.kind` | Purpose | Example |
 | :--- | :--- | :--- |
-| **`"permanent"`** *(default)* | Standing alternate name or localized exonym | `"Artur"` $\to$ `char_arthur` |
-| **`"epithet"`** | Descriptive literary phrase used by narrators | `"the old wizard"` $\to$ `char_merlin` |
+| **`"permanent"`** | Standing alternate name or localized exonym | `"Artur"` $\to$ `char_arthur` |
+| **`"epithet"`** *(default)* | Descriptive literary phrase used by narrators | `"the old wizard"` $\to$ `char_merlin` |
 | **`"title"`** | Formal office or honorific | `"Court Wizard"` $\to$ `char_merlin` |
 | **`"inflection"`** | Grammatical case form in inflected languages | `"Arturu"` $\to$ `char_arthur` |
 | **`"disguise"`** | Secret persona (*gains special anti-metagaming powers in Part II!*) | `"the grey pilgrim"` $\to$ `char_merlin` |
@@ -176,7 +176,7 @@ with World(":memory:") as world:
             base_attributes={"target_name": "Merlin", "gender": "M", "title": "Court Wizard"},
         ),
         aliases=[
-            "the old wizard",  # Shorthand string alias (defaults to kind="permanent")
+            "the old wizard",  # Shorthand string alias (defaults to kind="epithet")
             AliasRecord(alias="Court Wizard", entity_id="char_merlin", kind="title"),
         ],
         step=0,
