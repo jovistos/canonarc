@@ -13,12 +13,8 @@ from ..models import (
     TargetType,
 )
 from ..store import StorageBackend
-from ..store.protocols import MutationStepIndex
-from .resolver import (
-    ObserverArg,
-    _resolve_diff_view_pair,
-    epistemic_diff,
-)
+from .diff import epistemic_diff, resolve_diff_view_pair
+from .views import ObserverArg
 
 
 @dataclass(frozen=True)
@@ -109,12 +105,9 @@ def _collect_steps(
 ) -> list[int]:
     if end_step < start_step:
         raise ValueError("end_step must be greater than or equal to start_step.")
-    if isinstance(store, MutationStepIndex):
-        steps = store.list_mutation_steps(
-            timeline_id, start_step=start_step, end_step=end_step
-        )
-    else:
-        steps = list(range(start_step, end_step + 1))
+    steps = store.list_mutation_steps(
+        timeline_id, start_step=start_step, end_step=end_step
+    )
     merged = {int(start_step), int(end_step), *(int(step) for step in steps)}
     return sorted(step for step in merged if start_step <= step <= end_step)
 
@@ -232,7 +225,7 @@ def trace_gap_trajectory(
         dict[tuple[TargetType, str], _ObservedState],
     ] | None = None
     for step in steps:
-        view_a, view_b, _ = _resolve_diff_view_pair(
+        view_a, view_b, _ = resolve_diff_view_pair(
             store,
             timeline_id,
             step,

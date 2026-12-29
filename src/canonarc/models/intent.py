@@ -39,7 +39,7 @@ class StateTrajectoryCue(BaseModel):
     """A deterministic state shift (entity or outgoing edge) with causal provenance."""
 
     subject_key: str = Field(
-        description="Entity ID or source_id->target_id:relation_type for an edge",
+        description="Entity ID or canonical edge key source_id:relation_type->target_id",
     )
     shifts: dict[str, tuple[Any, Any]] = Field(
         default_factory=dict,

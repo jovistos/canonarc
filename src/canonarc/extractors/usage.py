@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 
@@ -18,12 +19,7 @@ def load_dotenv(
     """Zero-dependency .env file parser and loader."""
     path = Path(dotenv_path)
     if not path.is_file():
-        # Also check repository root relative to this package if running from subdirectories
-        alt_path = Path(__file__).resolve().parents[3] / ".env"
-        if alt_path.is_file():
-            path = alt_path
-        else:
-            return {}
+        return {}
 
     loaded: dict[str, str] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -42,29 +38,31 @@ def load_dotenv(
     return loaded
 
 
-MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float, float]] = {
-    # (input_uncached_per_1m, input_cached_per_1m, output_per_1m)
-    # DeepSeek official pricing page, checked 2026-12-15 for
-    # DeepSeek-V4.1-Flash-1214.  Rates below are the OFF-PEAK rates actually
-    # billed by the benchmark runs (peak rates are exactly 2x: peak hours are
-    # 01:00-04:00 and 06:00-10:00 UTC Mon-Fri, excluding Chinese holidays).
-    "deepseek-flash": (0.15, 0.003, 0.60),
-    # Legacy aliases are intentionally left at their historical rates: the
-    # official 2026-12 pricing page no longer documents their mapping.
-    "deepseek-chat": (0.14, 0.014, 0.28),
-    "deepseek-v3": (0.14, 0.014, 0.28),
-    "deepseek-reasoner": (0.55, 0.14, 2.19),
-    "deepseek-r1": (0.55, 0.14, 2.19),
-    "gemini-4-hydrogen": (0.10, 0.025, 0.40),
-    "gemini-2.5-flash": (0.10, 0.025, 0.40),
-    "gemini-2.0-flash": (0.10, 0.025, 0.40),
-    "gemini-2.5-pro": (1.25, 0.3125, 10.00),
-    "gpt-4o-mini": (0.15, 0.075, 0.60),
-    "gpt-4o": (2.50, 1.25, 10.00),
-    "rule-based-non-llm": (0.0, 0.0, 0.0),
-    "deterministic_compiler": (0.0, 0.0, 0.0),
-    "local-model": (0.0, 0.0, 0.0),
-}
+MODEL_PRICING_PER_1M_USD: Mapping[str, tuple[float, float, float]] = MappingProxyType(
+    {
+        # (input_uncached_per_1m, input_cached_per_1m, output_per_1m)
+        # DeepSeek official pricing page, checked 2026-12-15 for
+        # DeepSeek-V4.1-Flash-1214.  Rates below are the OFF-PEAK rates actually
+        # billed by the benchmark runs (peak rates are exactly 2x: peak hours are
+        # 01:00-04:00 and 06:00-10:00 UTC Mon-Fri, excluding Chinese holidays).
+        "deepseek-flash": (0.15, 0.003, 0.60),
+        # Legacy aliases are intentionally left at their historical rates: the
+        # official 2026-12 pricing page no longer documents their mapping.
+        "deepseek-chat": (0.14, 0.014, 0.28),
+        "deepseek-v3": (0.14, 0.014, 0.28),
+        "deepseek-reasoner": (0.55, 0.14, 2.19),
+        "deepseek-r1": (0.55, 0.14, 2.19),
+        "gemini-4-hydrogen": (0.10, 0.025, 0.40),
+        "gemini-2.5-flash": (0.10, 0.025, 0.40),
+        "gemini-2.0-flash": (0.10, 0.025, 0.40),
+        "gemini-2.5-pro": (1.25, 0.3125, 10.00),
+        "gpt-4o-mini": (0.15, 0.075, 0.60),
+        "gpt-4o": (2.50, 1.25, 10.00),
+        "rule-based-non-llm": (0.0, 0.0, 0.0),
+        "deterministic_compiler": (0.0, 0.0, 0.0),
+        "local-model": (0.0, 0.0, 0.0),
+    }
+)
 
 _LOCAL_OR_FREE_MODEL_PREFIXES: tuple[str, ...] = (
     "qwen/",

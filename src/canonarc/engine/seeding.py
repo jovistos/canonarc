@@ -3,18 +3,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from ..inflections import InflectionRequest, generate_inflections_batch
+from ..lexical import (
+    InflectionRequest,
+    emit_continuity_warning,
+    find_fuzzy_entity_match,
+    generate_inflections_batch,
+    ignored_duplicate_targets,
+)
 from ..models import (
     AliasInput,
     AliasRecord,
     EntityDelta,
     EntityInput,
     StepDelta,
-)
-from ..resolver import (
-    _ignored_duplicate_targets,
-    emit_continuity_warning,
-    find_fuzzy_entity_match,
 )
 from .mutations import apply_delta_impl
 from .runtime import EngineContext
@@ -150,7 +151,7 @@ def _check_registration_fuzzy_guard(
         active_entities,
         active_aliases,
         cfg,
-        ignored_targets=_ignored_duplicate_targets(entity.base_attributes),
+        ignored_targets=ignored_duplicate_targets(entity.base_attributes),
     )
     if match is None:
         return False

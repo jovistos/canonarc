@@ -5,19 +5,16 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 
-from ..json_utils import strip_json_fences as _strip_json_fences
+from ..json_utils import strip_json_fences
 from ..models import StepDelta
 from .usage import TokenUsage, UsageInput
 
 RawStepDelta = str | dict[str, Any] | StepDelta
 CallableReturn = RawStepDelta | tuple[RawStepDelta, UsageInput]
 
-class DeltaExtractor(Protocol):
-    """Protocol for LLM-backed structured StepDelta extraction.
 
-    Implementations receive the static system prompt and dynamic user prompt
-    separately so prefix-cache-friendly extractors can forward them verbatim.
-    """
+class DeltaExtractor(Protocol):
+    """Protocol for LLM-backed structured StepDelta extraction."""
 
     def extract_delta(
         self,
@@ -61,31 +58,31 @@ def validate_json_completion_client(client: Any) -> JsonCompletionClient:
     return client
 
 
-def _coerce_step_delta(raw: str | dict[str, Any] | StepDelta) -> StepDelta:
+def coerce_step_delta(raw: str | dict[str, Any] | StepDelta) -> StepDelta:
     if isinstance(raw, StepDelta):
         return raw
     if isinstance(raw, dict):
         return StepDelta.model_validate(raw)
     if isinstance(raw, str):
-        cleaned = _strip_json_fences(raw)
-        return StepDelta.model_validate_json(cleaned)
+        return StepDelta.model_validate_json(strip_json_fences(raw))
     raise TypeError(f"Unsupported StepDelta payload type: {type(raw).__name__}")
 
 
-def _unpack_callable_result(raw: Any) -> tuple[Any, UsageInput]:
+def unpack_callable_result(raw: Any) -> tuple[Any, UsageInput]:
     if isinstance(raw, tuple) and len(raw) == 2:
         return raw[0], raw[1]
     return raw, None
 
 
-def _invoke_with_optional_kwargs(
+def invoke_with_optional_kwargs(
     fn: Callable[..., Any],
     *args: Any,
+    system_prompt: str | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
 ) -> Any:
     kwargs: dict[str, Any] = {}
-    if max_tokens is not None or temperature is not None:
+    if system_prompt is not None or max_tokens is not None or temperature is not None:
         try:
             params: tuple[inspect.Parameter, ...] = tuple(
                 inspect.signature(fn).parameters.values()
@@ -96,8 +93,16 @@ def _invoke_with_optional_kwargs(
         kw_names = {
             p.name
             for p in params
-            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
         }
+        if system_prompt is not None and (
+            accepts_var_kw or "system_prompt" in kw_names
+        ):
+            kwargs["system_prompt"] = system_prompt
         if max_tokens is not None and (accepts_var_kw or "max_tokens" in kw_names):
             kwargs["max_tokens"] = max_tokens
         if temperature is not None and (accepts_var_kw or "temperature" in kw_names):
@@ -105,7 +110,7 @@ def _invoke_with_optional_kwargs(
     return fn(*args, **kwargs)
 
 
-def _coerce_json_content(raw: Any) -> str:
+def coerce_json_content(raw: Any) -> str:
     if isinstance(raw, str):
         return raw
     if isinstance(raw, StepDelta):
@@ -113,3 +118,17 @@ def _coerce_json_content(raw: Any) -> str:
     if isinstance(raw, (Mapping, list)):
         return json.dumps(raw, ensure_ascii=False)
     raise TypeError(f"Unsupported JSON completion payload type: {type(raw).__name__}")
+
+
+__all__ = [
+    "CallableReturn",
+    "DeltaExtractor",
+    "JsonCompletionClient",
+    "RawStepDelta",
+    "coerce_json_content",
+    "coerce_step_delta",
+    "invoke_with_optional_kwargs",
+    "resolve_client_model",
+    "unpack_callable_result",
+    "validate_json_completion_client",
+]

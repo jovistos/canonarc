@@ -22,10 +22,9 @@ from .commitments import (
 from .constraints import (
     BeliefSpace,
     ConstraintSpace,
-    JointAssignmentSpace,
     SubsetCountConstraint,
-    revise_edge_credence,
 )
+from .credence import revise_edge_credence
 from .goals import GoalInferenceClient, GoalInferenceResult, infer_actor_goals
 from .presence import (
     detect_joining_participants,
@@ -56,7 +55,6 @@ __all__ = [
     "ContradictionRecord",
     "GoalInferenceClient",
     "GoalInferenceResult",
-    "JointAssignmentSpace",
     "ObservedBehavior",
     "PresenceSegment",
     "PresenceSource",

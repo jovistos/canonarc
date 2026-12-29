@@ -87,7 +87,7 @@ Real-world localization and narrative inputs contain markup (`<i>...</i>`, `[[IM
 - **`timeline.text_processor.strip(text)`** removes ignored spans and collapses whitespace for `IngestionGate` dialogue harvesting and query embeddings.
 - **`RetrievalQuery(text=chunk, prev_text=prev_chunk)`** activates a sliding-window mention halo whenever `< 2` characters match in `text`, so pronoun-heavy paragraphs (*"He drew his blade and answered her quietly."*) still pull the active scene cast without leaking markup or future text.
 
-If `report.passed` is `False`, **`report.format_repair_instructions()`** generates a concise, targeted repair prompt you feed back to your generator LLM for an automatic retry *before* `tx.stage_delta(...)` ever commits! And you can add project-specific checks in 5 lines with `CallableVerificationRule`.
+If `report.passed` is `False`, **`format_repair_instructions(report)`** (from `canonarc.verify`) generates a concise, targeted repair prompt you feed back to your generator LLM for an automatic retry *before* `tx.stage_delta(...)` ever commits! And you can add project-specific checks in 5 lines with `CallableVerificationRule`.
 
 > [!IMPORTANT]
 > **Conceptual Law 12.1 — Pre-Commit Deterministic Verification**
@@ -208,6 +208,7 @@ from canonarc.verify import (
     CallableVerificationRule,
     PlaceholderPreservationRule,
     default_verification_rules,
+    format_repair_instructions,
 )
 from canonarc.models import EntityInput
 
@@ -243,7 +244,7 @@ with World(":memory:") as world:
     with tl.step(1, RetrievalQuery(text=source)) as tx:
         scorecard = verifier.verify_draft(tx.context, bad_draft, source_text=source)
         assert not scorecard.passed
-        repair_prompt = scorecard.format_repair_instructions()
+        repair_prompt = format_repair_instructions(scorecard)
         assert "no_todo" in repair_prompt or "TODO" in repair_prompt
 
         fixed_draft = "Artur je ušao u dvoranu. [[IMG_1]]"
@@ -256,7 +257,7 @@ with World(":memory:") as world:
 ```python
 from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World, WorldPlugins, WorldPolicy
 from canonarc.verify import VerificationService
-from canonarc.inflections import CallableInflectionGenerator
+from canonarc.lexical import CallableInflectionGenerator
 from canonarc.models import EntityInput
 from canonarc.policy import FuzzyEntityGuardConfig
 
@@ -486,7 +487,7 @@ Congratulations—you have journeyed from a blank Python dictionary in Chapter 1
 
 ### Tier B — Guided Coding Labs
 
-4. **Exercise 12.4 (Custom Anachronism Audit Rule):** Write a `CallableVerificationRule` named `"no_modern_tech"` that flags `"smartphone"` or `"internet"` in `ctx.target_text` as an `"error"`. Test it with `VerificationService.verify_draft()` inside `with tl.step(1, ...) as tx:`, assert `not report.passed`, verify `format_repair_instructions()` mentions `"no_modern_tech"` or `"smartphone"`, and confirm a clean medieval draft passes.
+4. **Exercise 12.4 (Custom Anachronism Audit Rule):** Write a `CallableVerificationRule` named `"no_modern_tech"` that flags `"smartphone"` or `"internet"` in `ctx.target_text` as an `"error"`. Test it with `VerificationService.verify_draft()` inside `with tl.step(1, ...) as tx:`, assert `not report.passed`, verify `format_repair_instructions(report)` mentions `"no_modern_tech"` or `"smartphone"`, and confirm a clean medieval draft passes.
 5. **Exercise 12.5 (End-to-End Duplicate Scan & Atomic Merge):** Register `char_arthur`, `char_merlin`, and `char_lord_merlin` (`"Lord Merlin"`). Commit an edge `char_arthur -> char_lord_merlin` and an episode witnessed by `char_lord_merlin`. Run `VerificationService(tl).find_duplicate_candidates(at_step=2, fuzzy_threshold=70.0)` (assert 1 candidate), preview `tl.entities.merge("char_lord_merlin", "char_merlin", step=3, dry_run=True)`, execute the merge, and assert both the edge target and episode witness now point to `"char_merlin"`.
 
 ### Tier C — Capstone Research Project

@@ -14,18 +14,15 @@ from typing import Any
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
-    _coerce_usage,
-    _strip_json_fences,
-    record_usage,
-    resolve_client_model,
-    suppress_usage_recording,
+    call_and_parse_json,
+    strip_json_fences,
     validate_json_completion_client,
 )
 from ..models import DialogueCandidate, StepContext
-from ..voice.scoring import (
+from ..voice import (
     VoiceQualityScorer,
     VoiceScoreResult,
-    _coerce_voice_score_result,
+    coerce_voice_score_result,
     score_voice_candidates_batch,
 )
 
@@ -37,18 +34,7 @@ def _parse_llm_voice_scores(
     """Parses a batched LLM JSON response into candidate_id -> VoiceScoreResult."""
     parsed: Any = raw
     if isinstance(raw, str):
-        cleaned = _strip_json_fences(raw).strip()
-        if not cleaned.startswith(("{", "[")):
-            first_brace = cleaned.find("{")
-            last_brace = cleaned.rfind("}")
-            first_bracket = cleaned.find("[")
-            last_bracket = cleaned.rfind("]")
-            if first_brace != -1 and last_brace > first_brace and (
-                first_bracket == -1 or first_brace < first_bracket
-            ):
-                cleaned = cleaned[first_brace : last_brace + 1]
-            elif first_bracket != -1 and last_bracket > first_bracket:
-                cleaned = cleaned[first_bracket : last_bracket + 1]
+        cleaned = strip_json_fences(raw).strip()
         parsed = json.loads(cleaned)
 
     if isinstance(parsed, dict):
@@ -97,7 +83,7 @@ def _parse_llm_voice_scores(
             if isinstance(val, str) and val.strip() and direct_key not in updates:
                 updates[direct_key] = val.strip()
 
-        results[cid] = _coerce_voice_score_result(
+        results[cid] = coerce_voice_score_result(
             VoiceScoreResult(score=float(raw_score), reason=reason, metadata_updates=updates)
         )
     return results
@@ -180,30 +166,31 @@ class LLMVoiceQualityScorer:
             chunk_metas = metadatas[start : start + self.batch_size]
             prompt = self._build_batch_prompt(chunk_cands, chunk_metas)
 
-            parsed_chunk: dict[str, VoiceScoreResult] | None = None
-            last_exc: Exception | None = None
-            for _attempt in range(self.max_retries + 1):
-                with suppress_usage_recording():
-                    content, raw_usage = self.extractor.call_json_api(
-                        prompt,
-                        system_prompt=self.system_prompt,
-                        max_tokens=self.max_tokens,
-                        temperature=self.temperature,
-                    )
+            def _parse_chunk(
+                content: str,
+                *,
+                cands: Sequence[DialogueCandidate] = chunk_cands,
+            ) -> dict[str, VoiceScoreResult]:
+                return _parse_llm_voice_scores(content, cands)
+
+            def _on_attempt(attempt_usage: TokenUsage) -> None:
                 self.api_calls += 1
-                call_usage = _coerce_usage(raw_usage, latency_ms=0.0)
-                self.last_usage = call_usage
-                self.total_usage.add(call_usage)
-                record_usage(
-                    call_usage,
-                    model=resolve_client_model(self.extractor),
+                self.last_usage = attempt_usage
+                self.total_usage.add(attempt_usage)
+
+            try:
+                parsed_chunk, _, _ = call_and_parse_json(
+                    self.extractor,
+                    prompt,
+                    _parse_chunk,
+                    system_prompt=self.system_prompt,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    max_retries=self.max_retries,
+                    append_error_feedback=False,
+                    on_attempt=_on_attempt,
                 )
-                try:
-                    parsed_chunk = _parse_llm_voice_scores(content, chunk_cands)
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-            if parsed_chunk is None:
+            except Exception:
                 if self.fallback_scorer is not None:
                     fallback_res = score_voice_candidates_batch(
                         self.fallback_scorer, chunk_cands, chunk_metas, context=context
@@ -211,8 +198,7 @@ class LLMVoiceQualityScorer:
                     for c, res in zip(chunk_cands, fallback_res):
                         resolved[c.candidate_id] = res
                     continue
-                assert last_exc is not None
-                raise last_exc
+                raise
             resolved.update(parsed_chunk)
 
         out: list[VoiceScoreResult] = []
@@ -221,7 +207,7 @@ class LLMVoiceQualityScorer:
                 out.append(resolved[cand.candidate_id])
             elif self.fallback_scorer is not None:
                 out.append(
-                    _coerce_voice_score_result(
+                    coerce_voice_score_result(
                         self.fallback_scorer.score_candidate(cand, metadata=meta, context=context)
                     )
                 )

@@ -5,8 +5,6 @@ import sqlite3
 from collections.abc import Sequence
 from typing import Any
 
-from ...models import EpisodeRecord
-
 SCHEMA_VERSION = 4
 
 TIMELINE_OWNED_TABLES: tuple[str, ...] = (
@@ -248,9 +246,22 @@ ranked_revisions AS (
         COUNT(*) OVER (
             PARTITION BY record_type, subject_key
         ) AS revision_count,
+        SUM(
+            COALESCE(
+                CAST(json_extract(payload, '$._revision_count_offset') AS INTEGER),
+                0
+            )
+        ) OVER (
+            PARTITION BY record_type, subject_key
+        ) AS total_rev_offset,
         MIN(CASE WHEN is_tombstone = 0 THEN step END) OVER (
             PARTITION BY record_type, subject_key
         ) AS first_seen_step,
+        MIN(
+            CAST(json_extract(payload, '$._first_seen_step') AS INTEGER)
+        ) OVER (
+            PARTITION BY record_type, subject_key
+        ) AS min_stored_first_seen,
         LEAD(payload) OVER (
             PARTITION BY record_type, subject_key
             ORDER BY depth ASC, step DESC, revision_id DESC
@@ -275,8 +286,10 @@ SELECT
     valid_from_step,
     valid_until_step,
     first_seen_step,
+    min_stored_first_seen,
     payload,
     revision_count,
+    total_rev_offset,
     prior_payload,
     prior_step,
     prior_is_tombstone
@@ -285,32 +298,6 @@ WHERE rn = 1
   AND is_tombstone = 0
   AND (:cutoff_step IS NULL OR valid_until_step IS NULL OR :cutoff_step < valid_until_step);
 """
-
-
-def _pack_episode_metadata(ep: EpisodeRecord) -> dict[str, Any]:
-    """Serializes optional narrative-time and consolidation attributes into episode metadata."""
-    meta = dict(ep.metadata)
-    if ep.story_time is not None:
-        meta["_story_time"] = ep.story_time
-    if ep.chapter_id is not None:
-        meta["_chapter_id"] = ep.chapter_id
-    if ep.scene_id is not None:
-        meta["_scene_id"] = ep.scene_id
-    if ep.consolidated_from:
-        meta["_consolidated_from"] = list(ep.consolidated_from)
-    return meta
-
-
-def _unpack_episode_metadata(
-    raw_meta: dict[str, Any],
-) -> tuple[dict[str, Any], int | float | str | None, str | None, str | None, list[str]]:
-    """Extracts narrative-time and consolidation fields from stored episode metadata."""
-    meta = dict(raw_meta)
-    story_time = meta.pop("_story_time", None)
-    chapter_id = meta.pop("_chapter_id", None)
-    scene_id = meta.pop("_scene_id", None)
-    consolidated_from = meta.pop("_consolidated_from", None) or []
-    return meta, story_time, chapter_id, scene_id, list(consolidated_from)
 
 
 def _bind_in_clause(prefix: str, values: Sequence[str], params: dict[str, Any]) -> str:

@@ -30,6 +30,14 @@ class CommitmentRecord(BaseModel):
     episode_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    def is_active_at(self, cutoff_step: int | None) -> bool:
+        """Returns True when this commitment is open and not expired at ``cutoff_step``."""
+        if self.status != "open":
+            return False
+        if cutoff_step is not None and self.valid_until_step is not None:
+            return int(cutoff_step) < int(self.valid_until_step)
+        return True
+
 
 class ObservedBehavior(BaseModel):
     """A later observable behavior that can fulfill or breach a commitment."""

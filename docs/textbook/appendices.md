@@ -94,7 +94,7 @@ Every `canonarc` primitive is introduced strictly when its conceptual need arise
 | **Neuro-Symbolic Loop** | Pairing a fluent neural LLM (prose & extraction) with a deterministic symbolic world engine (temporal, causal & epistemic invariants). | `timeline.step()` + `StepRunner` + `PromptAdapter` |
 | **Open-World vs. Closed-World** | Whether unrecorded entities/edges default to visible ground truth (`"open"`) or hidden (`"closed"`). | `WorldPolicy(epistemic_default="open" | "closed")` |
 | **Per-Dyad Round-Robin Voice** | Resolving voice register constraints per `(speaker, addressee)` pair and dealing exemplars turn-by-turn across co-present listeners. | `VoiceBank` (`rank_exemplars_for_targets`) |
-| **Pre-Commit Deterministic QA** | Zero-LLM rule verification evaluated purely against `tx.context` before staging a delta, generating repair prompts on failure. | `VerificationService.verify_draft()` + `format_repair_instructions()` |
+| **Pre-Commit Deterministic QA** | Zero-LLM rule verification evaluated purely against `tx.context` before staging a delta, generating repair prompts on failure. | `VerificationService.verify_draft()` + `format_repair_instructions(card)` |
 | **Recursive Lineage CTE** | Single-pass `WITH RECURSIVE` SQL query climbing ancestor timelines, clamping at `fork_step`, deduplicating same-step shadows, and computing `prior_state` via `LEAD()`. | `SQLiteStore.graph` (Schema v3) |
 | **Resolve-on-Write** | Merging deltas into a complete materialized snapshot at commit time for constant-time reads. | `EntityDelta(merge_state=True)` |
 | **Root Type-Token Ratio (Root-TTR)** | Guiraud's length-fair vocabulary richness index (`unique_words / sqrt(total_words)`), one weighted component of Gate 1's composite distinctiveness score (`D >= 0.40`). | `IngestionGate` (`min_distinctiveness=0.40`) |
@@ -896,6 +896,7 @@ with World(":memory:") as world:
 from canonarc import EpisodeInput, RetrievalQuery, StepDelta, World, WorldPolicy
 from canonarc.models import EntityInput
 from canonarc.policy import EpisodicPolicy, EpisodicScoringPolicy
+from canonarc.store import EpisodeQuery
 
 policy = WorldPolicy(
     episodic=EpisodicPolicy(
@@ -939,7 +940,7 @@ with World(":memory:", policy=policy) as world:
     ctx = tl.retrieve_context(60, RetrievalQuery(text="Arthur reflected silently.", top_k_episodes=1))
     assert [ep.episode_id for ep in ctx.episodes] == ["ep_old_climax"]
 
-    betrayals = tl.episodes.query(predicate="betrayal", min_salience=9.0)
+    betrayals = tl.episodes.query(query=EpisodeQuery(predicate="betrayal", min_salience=9.0))
     assert [ep.episode_id for ep in betrayals] == ["ep_old_climax"]
 ```
 
@@ -1351,7 +1352,13 @@ In one atomic transaction, `timeline.entities.merge()` migrates:
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.verify import VerifyContext, VerificationIssue, VerificationService, CallableVerificationRule
+from canonarc.verify import (
+    CallableVerificationRule,
+    VerificationIssue,
+    VerificationService,
+    VerifyContext,
+    format_repair_instructions,
+)
 from canonarc.models import EntityInput
 
 
@@ -1380,7 +1387,7 @@ with World(":memory:") as world:
     with tl.step(1, RetrievalQuery(text="Arthur checked the message.")) as tx:
         bad = verifier.verify_draft(tx.context, "Arthur checked his smartphone for news.")
         assert not bad.passed
-        repair = bad.format_repair_instructions()
+        repair = format_repair_instructions(bad)
         assert "no_modern_tech" in repair or "smartphone" in repair
 
         good = verifier.verify_draft(tx.context, "Arthur broke the wax seal on the courier's parchment.")

@@ -3,7 +3,6 @@ from __future__ import annotations
 import inspect
 import json
 import math
-import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -13,24 +12,9 @@ from typing import Any, Protocol
 import numpy as np
 
 from .embedders import Embedder, OfflineNgramEmbedder, cosine_similarity
+from .json_utils import strip_json_fences
 from .models import EpisodeRecord, ProjectedEpisode
 from .policy import DEFAULT_EPISODIC_POLICY, EpisodicScoringPolicy
-
-_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
-_THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL)
-
-
-def _strip_json_fences(raw: str) -> str:
-    """Removes reasoning blocks and markdown code fences from a model response."""
-    stripped = _THINK_RE.sub("", raw).strip()
-    match = _FENCE_RE.search(stripped)
-    if match:
-        return match.group(1).strip()
-    first_brace = stripped.find("{")
-    last_brace = stripped.rfind("}")
-    if first_brace != -1 and last_brace > first_brace and not stripped.startswith("{"):
-        return stripped[first_brace : last_brace + 1].strip()
-    return stripped
 
 
 class EpisodeRanker(Protocol):
@@ -140,8 +124,7 @@ class DefaultEpisodeRanker:
                 + salience_score
                 + recency_score
             )
-            ep_copy = ep.model_copy()
-            ep_copy.match_score = round(total_score, 4)
+            ep_copy = ep.model_copy(update={"match_score": round(total_score, 4)})
             scored.append((total_score, ep.step, ep.seq, ep_copy))
 
         scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
@@ -160,7 +143,7 @@ class ConsolidationSummary:
     location_id: str | None = None
 
 
-_EMPTY_ENTITY_NAMES: Mapping[str, str] = MappingProxyType({})
+EMPTY_ENTITY_NAMES: Mapping[str, str] = MappingProxyType({})
 
 
 class EpisodeConsolidator(Protocol):
@@ -175,7 +158,7 @@ class EpisodeConsolidator(Protocol):
     ) -> ConsolidationSummary: ...
 
 
-def _parse_consolidation_summary(
+def parse_consolidation_summary(
     raw: ConsolidationSummary | Mapping[str, Any] | str,
     episodes: Sequence[EpisodeRecord],
     *,
@@ -202,7 +185,7 @@ def _parse_consolidation_summary(
 
     parsed: Any = raw
     if isinstance(raw, str):
-        cleaned = _strip_json_fences(raw).strip()
+        cleaned = strip_json_fences(raw).strip()
         if not cleaned:
             raise ValueError("Consolidation response was empty.")
         if cleaned.startswith("{") or strict_json:
@@ -283,7 +266,7 @@ class CallableEpisodeConsolidator:
         self,
         episodes: Sequence[EpisodeRecord],
         *,
-        entity_names: Mapping[str, str] = _EMPTY_ENTITY_NAMES,
+        entity_names: Mapping[str, str] = EMPTY_ENTITY_NAMES,
         chapter_id: str | None = None,
     ) -> ConsolidationSummary:
         if not episodes:
@@ -300,7 +283,7 @@ class CallableEpisodeConsolidator:
         if accepts_var_kw or "chapter_id" in kw_names:
             kwargs["chapter_id"] = chapter_id
         raw = self.fn(episodes, **kwargs)
-        return _parse_consolidation_summary(
+        return parse_consolidation_summary(
             raw,
             episodes,
             min_salience=self.min_salience,
@@ -326,7 +309,7 @@ class HeuristicEpisodeConsolidator:
         self,
         episodes: Sequence[EpisodeRecord],
         *,
-        entity_names: Mapping[str, str] = _EMPTY_ENTITY_NAMES,
+        entity_names: Mapping[str, str] = EMPTY_ENTITY_NAMES,
         chapter_id: str | None = None,
     ) -> ConsolidationSummary:
         if not episodes:
@@ -364,10 +347,12 @@ class HeuristicEpisodeConsolidator:
         )
 
 __all__ = [
+    "EMPTY_ENTITY_NAMES",
     "CallableEpisodeConsolidator",
     "ConsolidationSummary",
     "DefaultEpisodeRanker",
     "EpisodeConsolidator",
     "EpisodeRanker",
     "HeuristicEpisodeConsolidator",
+    "parse_consolidation_summary",
 ]

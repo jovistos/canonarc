@@ -7,11 +7,10 @@ from dataclasses import dataclass, field
 from ..embedders import Embedder
 from ..episodic import EpisodeConsolidator, EpisodeRanker
 from ..hooks import EngineHooks
-from ..inflections import InflectionGenerator
+from ..lexical import InflectionGenerator, MentionResolver
 from ..models import AliasRecord, EntityRecord, ResolvedMention
 from ..observability import ObservabilityPolicy
 from ..policy import WorldPolicy
-from ..resolver import MentionResolver
 from ..store import StorageBackend
 from ..text_masking import (
     TextNormalizer,

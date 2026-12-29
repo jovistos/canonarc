@@ -15,7 +15,6 @@ from .formatting import (
     _render_budgeted_blocks,
     _scene_agent_ids,
     _truncate_attr_value,
-    _validate_episode_ordering,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,13 +81,15 @@ class TranslationAdapter(BasePromptAdapter):
                     )
                 merged_headers[key] = val
 
+        super().__init__(
+            include_background_edges=include_background_edges,
+            order_episodes_by=order_episodes_by,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+        )
         self.lexicon_only: bool = lexicon_only
-        self.include_background_edges: bool = include_background_edges
         self.show_entity_ids: bool = show_entity_ids
         self.include_kind: bool | Literal["non_character"] = include_kind
-        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_awareness: bool = show_awareness
-        self.show_ignorant: bool = show_ignorant
         self.extra_attributes: tuple[str, ...] = tuple(extra_attributes)
         self.max_attr_chars: int | None = max_attr_chars
         self.empty_text: str = empty_text
@@ -426,7 +427,7 @@ class TranslationAdapter(BasePromptAdapter):
             "   - ALWAYS use `relation_type='stance'` and ALWAYS include `'register'` and `'tone'` keys for interpersonal register shifts "
             "(do not hide register shifts under ad-hoc relation types like `'accusation'` or omit `'register'`).\n"
             "3. **Episodes (`episodes`) — Concise Plot Beats & Strict Witness Scoping**:\n"
-            "   - Emit 1–2 primary `EpisodeRecord`s for the major plot beats in the chunk.\n"
+            "   - Emit 1–2 primary `EpisodeInput`s for the major plot beats in the chunk.\n"
             "   - Only include characters physically present in the room during the beat in `participants`/`witnesses` "
             "(exclude anyone who already stepped outside, e.g., onto a balcony; include silent/disguised observers inside the room using their canonical `entity_id`).\n"
             "4. **Flashbacks (`is_flashback=True`)**:\n"

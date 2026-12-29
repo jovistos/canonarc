@@ -8,6 +8,7 @@ from ..embedders import Embedder, OfflineNgramEmbedder, cosine_similarity
 from ..models import VoiceExemplar
 from ..policy import VoicePolicy
 from .gate import IngestionGate
+from .targets import VoiceTarget
 
 
 class VoiceBank:
@@ -100,12 +101,11 @@ class VoiceBank:
                 quality_factor = eff_policy.quality_weight * (ex.quality_score / 10.0)
 
                 total_score = sim + soft_bonus + addr_bonus + quality_factor - penalty
-                ex_copy = ex.model_copy()
-                ex_copy.match_score = round(total_score, 4)
+                ex_updates: dict[str, object] = {"match_score": round(total_score, 4)}
                 if mismatched_keys and eff_policy.hard_filter_fallback_note:
                     note = eff_policy.hard_filter_fallback_note.format(keys=", ".join(mismatched_keys))
-                    ex_copy.metadata = {**ex_copy.metadata, "fallback_note": note}
-                scored_items.append((total_score, ex_copy))
+                    ex_updates["metadata"] = {**ex.metadata, "fallback_note": note}
+                scored_items.append((total_score, ex.model_copy(update=ex_updates)))
             return scored_items
 
         scored_items = _score_pass(allow_hard_mismatch=False)
@@ -120,7 +120,7 @@ class VoiceBank:
         query_text: str,
         candidates: Sequence[tuple[VoiceExemplar, bytes]],
         *,
-        targets: Sequence[tuple[str | None, dict[str, str]] | tuple[str | None, str, str]],
+        targets: Sequence[VoiceTarget],
         policy: VoicePolicy | None = None,
         top_k: int = 3,
     ) -> list[VoiceExemplar]:
@@ -131,45 +131,37 @@ class VoiceBank:
         if not targets:
             return self.rank_exemplars(query_text, candidates, policy=eff_policy, top_k=top_k)
 
-        normalized_targets: list[tuple[str | None, dict[str, str]]] = []
-        for t in targets:
-            if len(t) == 2:
-                normalized_targets.append((t[0], t[1]))
-            else:
-                addr, reg, tone = t
-                c: dict[str, str] = {}
-                if reg:
-                    c["register"] = reg
-                if tone:
-                    c["tone"] = tone
-                normalized_targets.append((addr, c))
-
-        if len(normalized_targets) == 1:
-            addr, c = normalized_targets[0]
+        if len(targets) == 1:
+            target = targets[0]
             return self.rank_exemplars(
                 query_text=query_text,
                 candidates=candidates,
-                target_constraints=c,
-                target_addressee=addr,
+                target_constraints=dict(target.constraints),
+                target_addressee=target.addressee_id,
                 policy=eff_policy,
                 top_k=top_k,
             )
 
         per_target_queues: list[list[VoiceExemplar]] = []
-        for addr, c in normalized_targets:
+        for target in targets:
             ranked = self.rank_exemplars(
                 query_text=query_text,
                 candidates=candidates,
-                target_constraints=c,
-                target_addressee=addr,
+                target_constraints=dict(target.constraints),
+                target_addressee=target.addressee_id,
                 policy=eff_policy,
                 top_k=top_k,
             )
-            for ex in ranked:
-                if addr and "for_addressee" not in ex.metadata:
-                    ex.metadata = {**ex.metadata, "for_addressee": addr}
-            if ranked:
-                per_target_queues.append(ranked)
+            annotated = [
+                ex.model_copy(
+                    update={"metadata": {**ex.metadata, "for_addressee": target.addressee_id}}
+                )
+                if target.addressee_id and "for_addressee" not in ex.metadata
+                else ex
+                for ex in ranked
+            ]
+            if annotated:
+                per_target_queues.append(annotated)
 
         merged: list[VoiceExemplar] = []
         seen_ids: set[str] = set()

@@ -1,0 +1,78 @@
+"""Modular E2E synthetic story benchmark harness."""
+
+from .blueprints import (
+    compile_deterministic_long_story_chunks,
+    get_story_blueprint_catalog,
+    validate_story_prose_contract,
+)
+from .compiler import DeterministicStoryCompiler
+from .extractors import (
+    BlueprintOracleExtractor,
+    HeuristicNarrativeExtractor,
+    LLMStoryClosedLoopHarness,
+    NoOpBaselineExtractor,
+    RuleBasedNarrativeExtractor,
+    SimulatedModelTierExtractor,
+)
+from .manager import StoryLibraryManager, SyntheticStoryE2ERunner
+from .models import (
+    DEFAULT_STORIES_ROOT,
+    ArtifactSeed,
+    BoundaryDiagnostic,
+    CharacterSeed,
+    ChunkBeatBlueprint,
+    CrossStoryBenchmarkReport,
+    CrossStoryModelAggregate,
+    E2ERunReport,
+    ExtractionBenchmarkMetrics,
+    GuidanceMode,
+    InitialEdgeSeed,
+    LocationSeed,
+    LongStoryBlueprint,
+    ModelComparisonReport,
+    SavedSyntheticStory,
+    StepExtractionMetrics,
+    StoryE2EExecutionResult,
+    SyntheticChunkSpec,
+    SynthStoryParams,
+    estimate_text_tokens,
+    moods_soft_match,
+)
+from .scorer import ExtractionBenchmarkScorer
+
+__all__ = [
+    "DEFAULT_STORIES_ROOT",
+    "ArtifactSeed",
+    "BlueprintOracleExtractor",
+    "BoundaryDiagnostic",
+    "CharacterSeed",
+    "ChunkBeatBlueprint",
+    "CrossStoryBenchmarkReport",
+    "CrossStoryModelAggregate",
+    "DeterministicStoryCompiler",
+    "E2ERunReport",
+    "ExtractionBenchmarkMetrics",
+    "ExtractionBenchmarkScorer",
+    "GuidanceMode",
+    "HeuristicNarrativeExtractor",
+    "InitialEdgeSeed",
+    "LLMStoryClosedLoopHarness",
+    "LocationSeed",
+    "LongStoryBlueprint",
+    "ModelComparisonReport",
+    "NoOpBaselineExtractor",
+    "RuleBasedNarrativeExtractor",
+    "SavedSyntheticStory",
+    "SimulatedModelTierExtractor",
+    "StepExtractionMetrics",
+    "StoryE2EExecutionResult",
+    "StoryLibraryManager",
+    "SynthStoryParams",
+    "SyntheticChunkSpec",
+    "SyntheticStoryE2ERunner",
+    "compile_deterministic_long_story_chunks",
+    "estimate_text_tokens",
+    "get_story_blueprint_catalog",
+    "moods_soft_match",
+    "validate_story_prose_contract",
+]

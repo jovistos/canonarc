@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "canonarc"
-version = "0.4.0"
+version = "0.5.0"
 description = "Branchable, spoiler-free narrative memory & world-state engine for LLM games, interactive fiction, multi-agent simulations, and localization — zero-infra SQLite out of the box, with a pluggable storage layer."
 readme = "README.md"
 license = "Apache-2.0"
@@ -78,9 +78,12 @@ canonarc = "canonarc.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "tests"]
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "live_llm: tests that invoke live external or local LLM endpoints",
+]
 
 [tool.ruff]
 target-version = "py311"

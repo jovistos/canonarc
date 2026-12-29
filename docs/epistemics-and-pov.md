@@ -361,7 +361,7 @@ When a POV (`POVSpec`/`POVView`) is active, `retrieve_context()` enforces four b
   - Request gaps on the POV spec itself: `POVSpec.single("char_anne", include_epistemic_gaps=True)` (also available on `POVSpec.multi(...)` and `POVSpec.nested(...)`). Contiguous stretches of episodes unobserved by the active POV appear in `ctx.view.episode_gaps` (`list[EpisodeGap(start_step, end_step, count, reported_episodes)]`).
   - **Pre-truncation & direct-witness invariant:** Gaps are computed by comparing *all* lineage episode steps up to `cutoff_step` against *all* directly witnessed episode steps (`is_direct_witness=True`) prior to `top_k_episodes` ranking/truncation—so episodes dropped for prompt budget are never falsely labeled as absences, while turns only learned secondhand via testimony/recaps still remain in `episode_gaps` because the POV observer was not directly present.
   - **Zero-prose-leakage invariant:** Each `EpisodeGap` carries step bounds, a count, and non-prose `reported_episodes` cross-references (`GapRecapRef` with `episode_id`, `episode_step`, `reported_at_step`, `source`, and `completeness`) — no summaries, speakers, locations, or predicates. When rendered chronologically in `ConversationalAdapter(order_episodes_by="step")`, gap markers interleave cleanly into the conversation history (e.g., `- [Turns 1–12: 12 turns occurred while absent/unobserved]`).
-- **Lower-level Episode Queries:** For direct episode lookups without building a full `StepContext`, use `tl.episodes.query(cutoff_step=..., known_to=("char_anne",), ...)`. `known_to` applies the same observer filter (each ID becomes a 1st-order chain, combined with `mode="any"`).
+- **Lower-level Episode Queries:** For direct episode lookups without building a full `StepContext`, use `tl.episodes.query(cutoff_step=..., query=EpisodeQuery(observer_filter=ObserverFilter.from_chains([("char_anne",)])))`.
 
 ---
 
@@ -453,11 +453,11 @@ canonarc trace-gaps world.sqlite char_anne public --from-step 0 --to-step 20 --p
 
 ## 8. Pluggable Write-Side Observability (`ObservabilityPolicy`)
 
-Domain physics (who sees what when a `StepDelta` mutates the world) stay decoupled from core storage via `ObservabilityPolicy` (`canonarc.observability`). The protocol exposes `requires_active_state: bool` and `derive_epistemics(...)`; policies are injected through the `World`'s runtime plugins, not through a constructor argument on a facade:
+Domain physics (who sees what when a `StepDelta` mutates the world) stay decoupled from core storage via `ObservabilityPolicy` (`canonarc.observability`). The protocol exposes `requires_active_state: bool` and `derive_epistemics(...)`; policies are injected through the `World`'s runtime plugins, not through a constructor argument on a facade (`ExplicitWitnessPolicy` lives in `canonarc.observability`, while spatial `CoLocationObservabilityPolicy` lives in `canonarc.epistemics`):
 
 ```python
 from canonarc import World, WorldPlugins, WorldPolicy
-from canonarc.observability import CoLocationObservabilityPolicy
+from canonarc.epistemics import CoLocationObservabilityPolicy
 
 world = World(
     ":memory:",
@@ -476,8 +476,8 @@ world = World(
 
 ```python
 from canonarc import StepDelta, World, WorldPlugins, WorldPolicy
+from canonarc.epistemics import CoLocationObservabilityPolicy
 from canonarc.models import EntityDelta, EntityInput
-from canonarc.observability import CoLocationObservabilityPolicy
 
 observability = CoLocationObservabilityPolicy(
     restricted_rooms={"loc_vault": {"char_charlie"}},
@@ -663,15 +663,14 @@ missed = tom.find_unobserved_episodes("char_sally", before_step=3)
 `detect_recently_joined_participants()`, `find_unobserved_episodes()`,
 `get_presence_segments()`, `get_absence_intervals()`, `get_segment_cohort()`,
 `link_recap_or_overhearing()`, `infer_actor_goals()`, `revise_edge_credence()`,
-`record_constraint_edges()`, and `detect_contradictions()` (plus
+`apply_constraint_space()`, and `detect_contradictions()` (plus
 `detect_commitment_breaches()` / `detect_facade_reversals()`). All helpers read
 through `timeline.snapshot()` / `timeline.retrieve_context()` and never touch
 `.store`.
 
 ### 10.2 Exact Finite Constraint Space & Credence Revision (`ConstraintSpace`)
 
-`ConstraintSpace` (a clean rename of `JointAssignmentSpace`, which remains an
-alias) maintains a vectorized NumPy log-weight distribution over finite
+`ConstraintSpace` maintains a vectorized NumPy log-weight distribution over finite
 hidden-role or latent-trait assignment worlds:
 
 - **Constructors:** `ConstraintSpace.from_label_counts(entities, label_counts, *, pinned_labels=None, world_predicate=None)` enumerates multiset permutations satisfying global counts, pins, and optional predicates; `from_assignments(entities, assignments, *, prior_weights=None)` accepts arbitrary world dicts.
@@ -679,7 +678,7 @@ hidden-role or latent-trait assignment worlds:
 - **Log-space Bayesian updates & conditioning:** `apply_evidence_log_odds(...)`, `apply_world_log_likelihoods(...)`, `apply_world_likelihoods(..., likelihood_floor=1e-3, temperature=1.0)`, `apply_entity_likelihoods(...)`, `conditioned_on_mask(valid_mask)`, and `partition_posteriors(partition_ids)`.
 - **Exact queries:** `marginals()`, `group_marginals(...)`, `prob_subset_count(...)`, `subset_count_bounds(...)`, `prob_entity_label(...)`, `entity_label_mask(...)`, `entropy(normalized=True)`, `map_assignment()`, and `support_size()`.
 - **Bayesian edge credence revision (`revise_edge_credence`):** updates an `observer_id -> target_id` edge's scalar credence in log-odds space given a `likelihood_ratio` (clamped to `[min_credence, max_credence]`), with `apply=True` writing back an `EdgeDelta` (also available on `ToMService.revise_edge_credence(...)`).
-- **Edge-targeted write-back (`to_epistemic_updates`):** emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(...), source="inference", ...)` (or use `ToMService.record_constraint_edges(space, observer_id, apply=True)`). Targeting an edge preserves later direct perceptions from clobbering the observer's inferred-role posterior.
+- **Edge-targeted write-back (`to_epistemic_updates`):** emits `EpistemicUpdate(scope="chain", observer_chain=[observer_id], target_type="edge", target_key=edge_subject_key(...), source="inference", ...)` (or use `ToMService.apply_constraint_space(space, observer_id, apply=True)`). Targeting an edge preserves later direct perceptions from clobbering the observer's inferred-role posterior.
 
 ```python
 from canonarc.tom import ConstraintSpace, SubsetCountConstraint

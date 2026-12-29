@@ -7,23 +7,15 @@ previously available module-level name.
 
 from __future__ import annotations
 
-import uuid  # noqa: F401
-from collections import Counter  # noqa: F401
 from collections.abc import Sequence
-from typing import Literal  # noqa: F401
 
 from ...episodic import EpisodeConsolidator
-from ...models import EpisodeInput, EpisodeRecord, EpistemicUpdate, StepDelta  # noqa: F401
-from ...store import EpisodeQuery, ObserverFilter, TimelineBranchConflictError  # noqa: F401
+from ...models import EpisodeInput, EpisodeRecord
+from ...store import EpisodeQuery
 from ..config import ConsolidationConfig
 from ..mutations import index_episodes_impl
-from ..pipeline import StepCommitBatch, WritePipeline  # noqa: F401
 from ..runtime import EngineContext
-from ._consolidation import (  # noqa: F401
-    _active_provenance_episode_ids,
-    _assert_consolidation_branch_safe,
-    _commit_consolidated_batch,
-    _select_consolidation_targets,
+from ._consolidation import (
     consolidate_chapter_impl,
     consolidate_episodes_auto_impl,
     consolidate_episodes_impl,
@@ -47,34 +39,11 @@ class EpisodeService:
         *,
         cutoff_step: int | None = None,
         query: EpisodeQuery | None = None,
-        participants: Sequence[str] = (),
-        match_all_participants: bool = False,
-        predicate: str | None = None,
-        location_id: str | None = None,
-        known_to: Sequence[str] = (),
-        min_salience: float = 0.0,
-        step_range: tuple[int, int] | None = None,
     ) -> list[EpisodeRecord]:
-        effective = query or EpisodeQuery(
-            participants=tuple(participants),
-            match_all_participants=match_all_participants,
-            predicate=predicate,
-            location_id=location_id,
-            min_salience=min_salience,
-            step_range=step_range,
-            observer_filter=(
-                ObserverFilter(
-                    observer_chains=tuple((eid,) for eid in known_to if eid),
-                    mode="any",
-                )
-                if known_to
-                else None
-            ),
-        )
         return self._runtime.store.episodes.query(
             self._timeline_id,
             cutoff_step=cutoff_step,
-            query=effective,
+            query=query or EpisodeQuery(),
         )
 
     def count_consolidatable(

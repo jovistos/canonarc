@@ -7,12 +7,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..extractors import JsonCompletionClient
-from ..extractors.json_utils import (
-    invoke_with_optional_kwargs,
-    strip_json_fences,
-    unpack_callable_result,
-)
+from ..extractors import call_and_parse_json, strip_json_fences
 from ..models import EpisodeRecord, EpistemicSource, EpistemicUpdate, RecapCompleteness
 from ._util import dedup_ids
 from .presence import detect_recently_joined_participants, find_unobserved_episodes
@@ -132,27 +127,28 @@ def _invoke_linker_client(
     *,
     max_tokens: int | None = 512,
     temperature: float | None = 0.0,
-) -> Any:
-    if isinstance(client, JsonCompletionClient):
-        raw_text, _ = client.call_json_api(
+    max_retries: int = 1,
+) -> list[dict[str, Any]]:
+    def _parse_strict(content: str) -> list[dict[str, Any]]:
+        cleaned = strip_json_fences(content)
+        if not cleaned:
+            raise ValueError("Empty JSON response from recap linker client.")
+        payload = json.loads(cleaned)
+        return _parse_linker_payload(payload)
+
+    try:
+        parsed, _, _ = call_and_parse_json(
+            client,
             prompt,
+            _parse_strict,
             system_prompt=_LINKER_SYSTEM_PROMPT,
             max_tokens=max_tokens,
             temperature=temperature,
+            max_retries=max_retries,
         )
-        return raw_text
-    if callable(client):
-        raw = invoke_with_optional_kwargs(
-            client,
-            prompt,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
-        unpacked, _ = unpack_callable_result(raw)
-        return unpacked
-    raise TypeError(
-        f"client must be a JsonCompletionClient or callable, got {type(client).__name__}"
-    )
+        return parsed
+    except Exception:  # noqa: BLE001
+        return []
 
 
 @dataclass(frozen=True)
@@ -405,28 +401,6 @@ def _resolve_presence_context(
     return present, room_present
 
 
-def _resolve_present_participants(
-    timeline: Timeline,
-    *,
-    step: int,
-    active_joining: Sequence[str],
-    present_participants: Sequence[str] | None,
-    location_id: str,
-    speakers: Sequence[str],
-    agent_kinds: Collection[str],
-) -> list[str]:
-    present, _room_present = _resolve_presence_context(
-        timeline,
-        step=step,
-        active_joining=active_joining,
-        present_participants=present_participants,
-        location_id=location_id,
-        speakers=speakers,
-        agent_kinds=agent_kinds,
-    )
-    return present
-
-
 def link_recap_or_overhearing(
     timeline: Timeline,
     step: int,
@@ -502,13 +476,12 @@ def link_recap_or_overhearing(
         candidate_episodes_by_participant=candidates_by_participant,
         prior_turns=prior_turns,
     )
-    raw = _invoke_linker_client(
+    links = _invoke_linker_client(
         client,
         prompt,
         max_tokens=max_tokens,
         temperature=temperature,
     )
-    links = _parse_linker_payload(raw)
     if not links:
         return []
 

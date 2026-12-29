@@ -7,10 +7,10 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import pairwise
 from typing import Any
 
-from ..embedders import _tokenize_units
 from ..models import DialogueCandidate, VoiceExemplar
 from ..policy import TextPolicy, VoicePolicy
 from ..text_masking import TextNormalizer, compile_ignore_patterns, strip_ignored_spans
+from ..text_units import tokenize_units
 
 # Quoted dialogue patterns across English, European, Balkan, and CJK typographic conventions
 _OUTWARD_GUILLEMET_PATTERN = re.compile(r'«([^»]+)»')
@@ -19,7 +19,7 @@ _DASH_DIALOGUE_PATTERN = re.compile(r'(?:^|\n)\s*[—–―]\s*([^\n]+)')
 _DASH_INTERJECTION_SPLIT_RE = re.compile(r'\s+[—–―]\s+')
 _DASH_LINE_PREFIX_RE = re.compile(r'^\s*[—–―]\s*')
 
-DIALOGUE_PATTERNS = [
+DIALOGUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r'"([^"]+)"'),                   # Straight double quotes
     re.compile(r'„([^“”]+)[“”]'),               # Serbian / Croatian / Polish / Hungarian / German
     re.compile(r'“([^”]+)”'),                   # English curved quotes
@@ -27,7 +27,7 @@ DIALOGUE_PATTERNS = [
     re.compile(r'「([^」]+)」'),                  # Japanese / Traditional Chinese
     re.compile(r'『([^』]+)』'),                  # Japanese / Traditional Chinese inner quotes
     _DASH_DIALOGUE_PATTERN,                     # Em-dash / en-dash / quotation-dash dialogue lines
-]
+)
 
 
 def _split_dash_dialogue(raw_line: str) -> tuple[str, str]:
@@ -100,8 +100,8 @@ class IngestionGate:
     @staticmethod
     def text_similarity(text_a: str, text_b: str) -> float:
         """Computes normalized lexical similarity in [0.0, 1.0] between two utterances."""
-        units_a, _ = _tokenize_units(text_a)
-        units_b, _ = _tokenize_units(text_b)
+        units_a, _ = tokenize_units(text_a)
+        units_b, _ = tokenize_units(text_b)
         if not units_a or not units_b:
             return 0.0
         norm_a = " ".join(units_a)
@@ -328,6 +328,45 @@ class IngestionGate:
             return False
         return True
 
+    def _evaluate_span(
+        self,
+        span: str,
+        *,
+        existing_texts: Sequence[str],
+        on_rejected: Callable[[str, str, dict[str, Any]], None] | None,
+    ) -> tuple[int, float, float] | None:
+        """Runs Gate 1 length, distinctiveness, and similarity checks on a dialogue span."""
+        units, is_cjk = tokenize_units(span)
+        unit_count = len(units)
+        effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
+        if not (self.min_words <= unit_count <= effective_max):
+            self._reject(
+                on_rejected,
+                span,
+                f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
+                {
+                    "unit_count": unit_count,
+                    "min_words": self.min_words,
+                    "max_words": effective_max,
+                },
+            )
+            return None
+
+        distinctiveness, lexical_diversity = self._score_distinctiveness(units, is_cjk)
+        if distinctiveness < self.min_distinctiveness:
+            self._reject(
+                on_rejected,
+                span,
+                f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
+                {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
+            )
+            return None
+
+        if not self._check_similarity(span, existing_texts, on_rejected):
+            return None
+
+        return unit_count, distinctiveness, lexical_diversity
+
     def evaluate_utterance(
         self,
         text: str,
@@ -353,30 +392,12 @@ class IngestionGate:
         if not span:
             return None
 
-        units, is_cjk = _tokenize_units(span)
-        unit_count = len(units)
-        effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
-        if not (self.min_words <= unit_count <= effective_max):
-            self._reject(
-                on_rejected,
-                span,
-                f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
-                {"unit_count": unit_count, "min_words": self.min_words, "max_words": effective_max},
-            )
+        evaluated = self._evaluate_span(
+            span, existing_texts=existing_texts, on_rejected=on_rejected
+        )
+        if evaluated is None:
             return None
-
-        distinctiveness, lexical_diversity = self._score_distinctiveness(units, is_cjk)
-        if distinctiveness < self.min_distinctiveness:
-            self._reject(
-                on_rejected,
-                span,
-                f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
-                {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
-            )
-            return None
-
-        if not self._check_similarity(span, existing_texts, on_rejected):
-            return None
+        unit_count, distinctiveness, lexical_diversity = evaluated
 
         return DialogueCandidate(
             candidate_id=str(uuid.uuid4())[:8],
@@ -423,31 +444,12 @@ class IngestionGate:
                 continue
             seen_spans.add(span)
 
-            units, is_cjk = _tokenize_units(span)
-            unit_count = len(units)
-            effective_max = int(self.max_words * 1.8) if is_cjk else self.max_words
-            if not (self.min_words <= unit_count <= effective_max):
-                self._reject(
-                    on_rejected,
-                    span,
-                    f"word_count {unit_count} outside [{self.min_words}, {effective_max}]",
-                    {"unit_count": unit_count, "min_words": self.min_words, "max_words": effective_max},
-                )
+            evaluated = self._evaluate_span(
+                span, existing_texts=prior_texts, on_rejected=on_rejected
+            )
+            if evaluated is None:
                 continue
-
-            distinctiveness, lexical_diversity = self._score_distinctiveness(units, is_cjk)
-
-            if distinctiveness < self.min_distinctiveness:
-                self._reject(
-                    on_rejected,
-                    span,
-                    f"distinctiveness {distinctiveness:.3f} < {self.min_distinctiveness}",
-                    {"distinctiveness": distinctiveness, "threshold": self.min_distinctiveness},
-                )
-                continue
-
-            if not self._check_similarity(span, prior_texts, on_rejected):
-                continue
+            unit_count, distinctiveness, lexical_diversity = evaluated
 
             speaker_id, addressee_id, speaker_surface = self._resolve_speaker(
                 text,

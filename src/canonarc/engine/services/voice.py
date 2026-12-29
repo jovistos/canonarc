@@ -12,7 +12,7 @@ from ...models import (
     StepDelta,
     VoiceExemplar,
 )
-from ...voice import VoiceQualityScorer, score_voice_candidates_batch
+from ...voice import VoiceQualityScorer, VoiceTarget, score_voice_candidates_batch
 from ..runtime import EngineContext
 from ._voice_extraction import _make_gate1_rejector, extract_dialogue_candidates_with_delta
 
@@ -52,13 +52,14 @@ def _overlay_staged_metadata_entities(
                 entity_id=ed.entity_id,
                 canonical_name=ed.canonical_name or ed.entity_id,
                 kind=ed.kind or "character",
-                base_attributes=dict(ed.base_attributes),
-                state=dict(ed.state),
+                base_attributes={k: v for k, v in ed.base_attributes.items() if v is not None},
+                state={k: v for k, v in ed.state.items() if v is not None},
             )
         else:
-            merged_state = (
+            raw_state = (
                 {**existing.state, **ed.state} if ed.merge_state else dict(ed.state)
             )
+            merged_state = {k: v for k, v in raw_state.items() if v is not None}
             ent_by_id[ed.entity_id] = existing.model_copy(
                 update={
                     "canonical_name": ed.canonical_name or existing.canonical_name,
@@ -286,7 +287,7 @@ class VoiceService:
     def rank_for_targets(
         self,
         speaker_id: str,
-        targets: Sequence[tuple[str | None, Mapping[str, str]]],
+        targets: Sequence[VoiceTarget],
         *,
         at_step: int,
         query_text: str = "",
@@ -316,14 +317,10 @@ class VoiceService:
             if persona_candidates:
                 candidates = persona_candidates
 
-        norm_targets = [
-            (addressee_id, dict(constraints))
-            for addressee_id, constraints in targets
-        ]
         return self._runtime.voice_bank.rank_exemplars_for_targets(
             query_text=self._runtime.text.strip(query_text),
             candidates=candidates,
-            targets=norm_targets,
+            targets=targets,
             policy=self._runtime.policy.voice,
             top_k=top_k,
         )
@@ -483,6 +480,35 @@ class VoiceService:
                 gate1_rejected=gate1_rejected,
             )
 
+        return self._score_and_build_harvest_result(
+            eligible,
+            step=step,
+            cutoff_step=cutoff_step,
+            context=context,
+            staged_delta=staged_delta,
+            scorer=scorer,
+            min_quality=min_quality,
+            infer_addressee=infer_addressee,
+            extra_metadata=extra_metadata,
+            candidates_extracted=candidates_extracted,
+            gate1_rejected=gate1_rejected,
+        )
+
+    def _score_and_build_harvest_result(
+        self,
+        eligible: Sequence[DialogueCandidate],
+        *,
+        step: int,
+        cutoff_step: int,
+        context: StepContext,
+        staged_delta: StepDelta | None,
+        scorer: VoiceQualityScorer | None,
+        min_quality: float | None,
+        infer_addressee: bool,
+        extra_metadata: Mapping[str, str] | None,
+        candidates_extracted: int,
+        gate1_rejected: int,
+    ) -> VoiceHarvestResult:
         scored_candidates, base_metadatas = self._prepare_scored_candidates(
             eligible,
             context=context,
@@ -491,7 +517,6 @@ class VoiceService:
             infer_addressee=infer_addressee,
             extra_metadata=extra_metadata,
         )
-
         active_scorer = scorer or self._runtime.voice_scorer
         score_results = score_voice_candidates_batch(
             active_scorer,
@@ -499,10 +524,8 @@ class VoiceService:
             base_metadatas,
             context=context,
         )
-
         gate_min = self._runtime.voice_bank.gate.min_quality
         effective_min_quality = gate_min if min_quality is None else float(min_quality)
-
         passing, gate2_rejected = self._build_passing_exemplars(
             scored_candidates,
             base_metadatas,
@@ -564,41 +587,18 @@ class VoiceService:
             )
 
         meta_context = context or StepContext(timeline_id=self._timeline_id, step=step)
-        scored_candidates, base_metadatas = self._prepare_scored_candidates(
+        return self._score_and_build_harvest_result(
             [candidate],
+            step=step,
+            cutoff_step=cutoff_step,
             context=meta_context,
             staged_delta=staged_delta,
-            cutoff_step=cutoff_step,
+            scorer=scorer,
+            min_quality=min_quality,
             infer_addressee=infer_addressee,
             extra_metadata=extra_metadata,
-        )
-
-        active_scorer = scorer or self._runtime.voice_scorer
-        score_results = score_voice_candidates_batch(
-            active_scorer,
-            scored_candidates,
-            base_metadatas,
-            context=context,
-        )
-
-        gate_min = self._runtime.voice_bank.gate.min_quality
-        effective_min_quality = gate_min if min_quality is None else float(min_quality)
-
-        passing, gate2_rejected = self._build_passing_exemplars(
-            scored_candidates,
-            base_metadatas,
-            score_results,
-            step=step,
-            effective_min_quality=effective_min_quality,
-            extra_metadata=extra_metadata,
-        )
-        requires_bypass_gate = any(ex.quality_score < gate_min for ex in passing)
-        return VoiceHarvestResult(
-            exemplars=passing,
             candidates_extracted=1,
             gate1_rejected=0,
-            gate2_rejected=gate2_rejected,
-            requires_bypass_gate=requires_bypass_gate,
         )
 
     def index(

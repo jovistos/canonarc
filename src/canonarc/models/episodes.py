@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .types import EpistemicSource, RecapCompleteness
 
@@ -66,6 +66,8 @@ class EpisodeRecord(EpisodeInput):
     Adds engine-managed coordinates (``timeline_id``, ``step``, ``seq``) and
     retrieval-only annotations on top of :class:`EpisodeInput`.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     timeline_id: str = "main"
     step: int = 0

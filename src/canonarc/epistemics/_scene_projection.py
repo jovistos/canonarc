@@ -284,25 +284,29 @@ def _project_scene_entities(
                 elif not ent_belief_list:
                     continue
 
-        ent_copy = ProjectedEntity.from_record(ent)
-        if ent_copy.entity_id in pierced_disguises:
-            alias_rec = pierced_disguises[ent_copy.entity_id]
-            ent_copy.disguised_as = alias_rec.persona_name or alias_rec.alias
+        ent_updates: dict[str, Any] = {}
+        if ent.entity_id in pierced_disguises:
+            alias_rec = pierced_disguises[ent.entity_id]
+            ent_updates["disguised_as"] = alias_rec.persona_name or alias_rec.alias
 
         if has_pov:
-            if ent_copy.entity_id not in first_order_self_ids:
-                ent_copy.private_state = {}
+            if ent.entity_id not in first_order_self_ids:
+                ent_updates["private_state"] = {}
                 if (
-                    ent_copy.caused_by_episode_id
-                    and ent_copy.caused_by_episode_id not in pov_known_episode_ids
+                    ent.caused_by_episode_id
+                    and ent.caused_by_episode_id not in pov_known_episode_ids
                 ):
-                    ent_copy.caused_by_episode_id = None
-                    ent_copy.reason = None
+                    ent_updates["caused_by_episode_id"] = None
+                    ent_updates["reason"] = None
             merged_state = _merge_state_beliefs(
                 ent_belief_list, observer_chains=observer_chains, pov_mode=pov_mode
             )
             if merged_state is not None:
-                ent_copy.state = merged_state
+                ent_updates["state"] = merged_state
+
+        ent_copy = ProjectedEntity.from_record(ent)
+        if ent_updates:
+            ent_copy = ent_copy.model_copy(update=ent_updates)
 
         projected_entities.append(ent_copy)
 
@@ -367,20 +371,22 @@ def _project_scene_edges(
         ):
             continue
 
-        edge_copy = edge.model_copy(deep=True)
+        edge_updates: dict[str, Any] = {}
         if has_pov:
             if (
                 not is_self_edge
-                and edge_copy.caused_by_episode_id
-                and edge_copy.caused_by_episode_id not in pov_known_episode_ids
+                and edge.caused_by_episode_id
+                and edge.caused_by_episode_id not in pov_known_episode_ids
             ):
-                edge_copy.caused_by_episode_id = None
-                edge_copy.reason = None
+                edge_updates["caused_by_episode_id"] = None
+                edge_updates["reason"] = None
             merged_edge_state = _merge_state_beliefs(
                 edge_belief_list, observer_chains=observer_chains, pov_mode=pov_mode
             )
             if merged_edge_state is not None:
-                edge_copy.state = merged_edge_state
+                edge_updates["state"] = merged_edge_state
+
+        edge_copy = edge.model_copy(deep=True, update=edge_updates or None)
 
         projected_edges.append(edge_copy)
 

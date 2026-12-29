@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..engine.config import RetrievalQuery
+from ..keys import edge_subject_key
 from ..models import (
     CommitmentRecord,
     ContradictionRecord,
@@ -226,7 +227,7 @@ class LedgerFactConsistencyRule:
         edges: dict[str, dict[str, Any]] = {}
         for edge in visible_edges:
             edges[
-                f"{edge.source_id}:{edge.relation_type}->{edge.target_id}"
+                edge_subject_key(edge.source_id, edge.target_id, edge.relation_type)
             ] = dict(edge.state)
         return entities, edges
 
@@ -365,7 +366,7 @@ class LedgerFactConsistencyRule:
         if subject_ids and target_ids:
             for subject in subject_ids:
                 for target in target_ids:
-                    edge_key = f"{subject}:{staged.predicate}->{target}"
+                    edge_key = edge_subject_key(subject, target, staged.predicate)
                     edge_state = edges.get(edge_key)
                     if edge_state is None:
                         continue

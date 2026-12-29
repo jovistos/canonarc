@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from ...models import AliasRecord, DialogueCandidate, EntityRecord, StepDelta
+from ...models import AliasInput, AliasRecord, DialogueCandidate, EntityRecord, StepDelta
 from ..runtime import EngineContext
 
 
@@ -36,18 +36,25 @@ def _overlay_staged_delta_entities(
             continue
         existing = ent_by_id.get(ed.entity_id)
         if existing is None:
+            clean_base = {k: v for k, v in ed.base_attributes.items() if v is not None}
+            clean_state = {k: v for k, v in ed.state.items() if v is not None}
             ent_by_id[ed.entity_id] = EntityRecord(
                 entity_id=ed.entity_id,
                 canonical_name=ed.canonical_name or ed.entity_id,
                 kind=ed.kind or "character",
-                base_attributes=dict(ed.base_attributes),
-                state=dict(ed.state),
+                base_attributes=clean_base,
+                state=clean_state,
             )
         else:
-            merged_base = {**existing.base_attributes, **ed.base_attributes}
-            merged_state = (
+            merged_base = {
+                k: v
+                for k, v in {**existing.base_attributes, **ed.base_attributes}.items()
+                if v is not None
+            }
+            raw_state = (
                 {**existing.state, **ed.state} if ed.merge_state else dict(ed.state)
             )
+            merged_state = {k: v for k, v in raw_state.items() if v is not None}
             ent_by_id[ed.entity_id] = existing.model_copy(
                 update={
                     "canonical_name": ed.canonical_name or existing.canonical_name,
@@ -56,9 +63,30 @@ def _overlay_staged_delta_entities(
                     "state": merged_state,
                 }
             )
+        if ed.remove_aliases:
+            removed_norm = {a.strip().lower() for a in ed.remove_aliases if a.strip()}
+            aliases = [
+                a
+                for a in aliases
+                if not (
+                    a.entity_id == ed.entity_id
+                    and a.alias.strip().lower() in removed_norm
+                )
+            ]
         for alias_item in ed.add_aliases:
             if isinstance(alias_item, AliasRecord):
                 aliases.append(alias_item)
+            elif isinstance(alias_item, AliasInput):
+                if alias_item.alias.strip():
+                    aliases.append(
+                        AliasRecord(
+                            alias=alias_item.alias.strip(),
+                            entity_id=ed.entity_id,
+                            kind=alias_item.kind,
+                            lang=alias_item.lang,
+                            persona_name=alias_item.persona_name,
+                        )
+                    )
             elif isinstance(alias_item, str) and alias_item.strip():
                 aliases.append(
                     AliasRecord(alias=alias_item.strip(), entity_id=ed.entity_id)

@@ -30,10 +30,10 @@ from ..models.verification import (
     VERIFICATION_SEVERITY_RANK,
     DuplicateCandidate,
     duplicate_candidate_from_issue,
-    infer_verification_export_format,
 )
 from ..policy import WorldPolicy
 from ..text_masking import TextNormalizer, apply_text_masking
+from .formatting import infer_verification_export_format
 
 if TYPE_CHECKING:
     from ..engine.timeline import Timeline

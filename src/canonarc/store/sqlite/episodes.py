@@ -9,12 +9,16 @@ from typing import Any
 from ...keys import canonical_observer_chain
 from ...models import EpisodeRecord
 from ..records import EpisodeQuery, ObserverFilter
+from .codec import (
+    pack_episode_metadata as _pack_episode_metadata,
+)
+from .codec import (
+    unpack_episode_metadata as _unpack_episode_metadata,
+)
 from .schema import (
     LINEAGE_CTE_SQL,
     _bind_in_clause,
     _build_fts_query,
-    _pack_episode_metadata,
-    _unpack_episode_metadata,
 )
 from .session import SQLiteSession
 

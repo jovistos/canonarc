@@ -6,8 +6,8 @@ verification bookkeeping) and must never be imported by Layer 2 engine modules.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,9 @@ from ..models import (
     StepDelta,
     VerificationScorecard,
 )
+
+if TYPE_CHECKING:
+    from ..engine import StepTransaction
 
 KnownEntityScope = Literal["scene", "characters_compact", "all_compact"]
 
@@ -133,6 +136,66 @@ class StepTrace(BaseModel):
     # Situated-intent provenance (None for classic / deterministic turns).
     situated_digest: SituatedDigest | None = None
     situated_intent: SituatedIntent | None = None
+
+    @classmethod
+    def from_transaction(
+        cls,
+        tx: StepTransaction,
+        *,
+        timeline_id: str,
+        step: int,
+        duration_ms: float,
+        rerun_clean: bool,
+        content_hash: str | None,
+        checkpoint_metadata: Mapping[str, Any] | None,
+        usage_events: Sequence[UsageEvent],
+        verification_traces: Sequence[DraftVerificationTrace],
+        raw_delta: StepDelta | None = None,
+        staged_delta: StepDelta | None = None,
+        fuzzy_entity_matches: Sequence[FuzzyEntityMatch] = (),
+        extraction_skipped_by_policy: bool = False,
+        voice_harvest: VoiceHarvestTrace | None = None,
+        situated_digest: SituatedDigest | None = None,
+        situated_intent: SituatedIntent | None = None,
+    ) -> StepTrace:
+        """Assembles a standardized :class:`StepTrace` from a finished :class:`StepTransaction`."""
+        commit = tx.result
+        normalized = staged_delta if staged_delta is not None else StepDelta()
+        eff_voice = voice_harvest if voice_harvest is not None else VoiceHarvestTrace()
+        return cls(
+            timeline_id=timeline_id,
+            step=step,
+            lang=tx.lang,
+            rerun_clean=rerun_clean,
+            status=tx.status,
+            content_hash=content_hash,
+            checkpoint_metadata=dict(checkpoint_metadata) if checkpoint_metadata else {},
+            duration_ms=duration_ms,
+            context=tx.context.to_summary(),
+            verification_traces=list(verification_traces),
+            extraction_skipped_by_policy=extraction_skipped_by_policy,
+            raw_delta=raw_delta,
+            staged_delta=normalized,
+            fuzzy_entity_matches=list(fuzzy_entity_matches),
+            delta_counts={
+                "entities": len(normalized.entities),
+                "edges": len(normalized.edges),
+                "episodes": len(normalized.episodes),
+                "epistemic_updates": len(normalized.epistemic_updates),
+            },
+            voice_harvest=eff_voice,
+            harvested_voice_count=eff_voice.staged_count,
+            committed_episode_ids=(
+                [ep.episode_id for ep in commit.episodes] if commit is not None else []
+            ),
+            indexed_exemplar_ids=(
+                [ex.exemplar_id for ex in commit.exemplars] if commit is not None else []
+            ),
+            error=tx.error,
+            usage=_build_transaction_usage_summary(usage_events),
+            situated_digest=situated_digest,
+            situated_intent=situated_intent,
+        )
 
 
 def _stage_usage_from_event(event: UsageEvent) -> StageUsageSummary:

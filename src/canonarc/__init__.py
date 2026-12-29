@@ -7,6 +7,8 @@ cohesive subpackages (``canonarc.verify``, ``canonarc.bible``, ``canonarc.tom``,
 
 from __future__ import annotations
 
+__version__ = "0.5.0"
+
 from .engine import (
     POVSpec,
     RetrievalQuery,
@@ -90,4 +92,5 @@ __all__ = [
     "World",
     "WorldPlugins",
     "WorldPolicy",
+    "__version__",
 ]

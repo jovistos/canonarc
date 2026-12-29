@@ -6,10 +6,15 @@ import numpy as np
 from rapidfuzz import fuzz
 
 from ..embedders import Embedder, OfflineNgramEmbedder, cosine_similarity
+from ..keys import edge_subject_key
+from ..lexical import (
+    ignored_duplicate_targets,
+    normalize_entity_label,
+    strip_entity_id_slug,
+)
 from ..models import AliasRecord, DirectedEdgeRecord, EntityRecord, POVView
-from ..voice.targets import resolve_speaker_voice_targets
+from ..voice import VoiceTarget, resolve_speaker_voice_targets
 from .models import VerificationDimension, VerificationIssue, VerificationSeverity, VerifyContext, make_issue
-from .text_utils import _entity_id_slug, _normalize_label
 
 _TV_REGISTER_TOKENS: frozenset[str] = frozenset(
     {"vi", "ti", "vous", "tu", "sie", "du", "usted", "lei", "vy", "ty"}
@@ -41,24 +46,19 @@ class NearDuplicateEntityRule:
 
     @staticmethod
     def _ignored_targets(entity: EntityRecord) -> set[str]:
-        raw = entity.base_attributes.get("ignore_duplicate_of")
-        if isinstance(raw, str) and raw.strip():
-            return {raw.strip()}
-        if isinstance(raw, (list, tuple, set)):
-            return {str(x).strip() for x in raw if str(x).strip()}
-        return set()
+        return ignored_duplicate_targets(entity.base_attributes)
 
     @staticmethod
     def _candidate_labels(entity: EntityRecord) -> list[tuple[str, str]]:
         labels: list[tuple[str, str]] = []
         if entity.canonical_name.strip():
-            labels.append(("canonical_name", _normalize_label(entity.canonical_name)))
+            labels.append(("canonical_name", normalize_entity_label(entity.canonical_name)))
         tname = entity.base_attributes.get("target_name")
         if isinstance(tname, str) and tname.strip():
-            norm_t = _normalize_label(tname)
+            norm_t = normalize_entity_label(tname)
             if norm_t and norm_t not in {lbl for _, lbl in labels}:
                 labels.append(("target_name", norm_t))
-        slug = _entity_id_slug(entity.entity_id)
+        slug = strip_entity_id_slug(entity.entity_id)
         if slug and len(slug) >= 4 and slug not in {lbl for _, lbl in labels}:
             labels.append(("entity_id", slug))
         return [(src, lbl) for src, lbl in labels if lbl]
@@ -79,15 +79,15 @@ class NearDuplicateEntityRule:
 
         exist_labels: list[tuple[str, str]] = []
         if existing.canonical_name.strip():
-            exist_labels.append(("canonical_name", _normalize_label(existing.canonical_name)))
+            exist_labels.append(("canonical_name", normalize_entity_label(existing.canonical_name)))
         etname = existing.base_attributes.get("target_name")
         if isinstance(etname, str) and etname.strip():
-            exist_labels.append(("target_name", _normalize_label(etname)))
+            exist_labels.append(("target_name", normalize_entity_label(etname)))
         for al in existing_aliases:
             if al.alias.strip():
-                exist_labels.append((f"alias:{al.alias}", _normalize_label(al.alias)))
+                exist_labels.append((f"alias:{al.alias}", normalize_entity_label(al.alias)))
             if al.persona_name and al.persona_name.strip():
-                exist_labels.append((f"persona:{al.persona_name}", _normalize_label(al.persona_name)))
+                exist_labels.append((f"persona:{al.persona_name}", normalize_entity_label(al.persona_name)))
 
         best: tuple[float, str, str, str] | None = None
         for c_src, c_lbl in cand_labels:
@@ -241,7 +241,9 @@ class UnexplainedRegisterFlipRule:
         for edge in ctx.mutated_edges:
             if edge.prior_state is None or edge.revision_count <= 1:
                 continue
-            subject_key = f"{edge.source_id}:{edge.relation_type}->{edge.target_id}"
+            subject_key = edge_subject_key(
+                edge.source_id, edge.target_id, edge.relation_type
+            )
 
             for key in tracked_keys:
                 prior_val = edge.prior_state.get(key)
@@ -355,7 +357,9 @@ class RegisterVocabularyDriftRule:
                 if val is None or not str(val).strip():
                     continue
                 if str(val).strip().lower() not in self.allowed_values:
-                    subject_key = f"{edge.source_id}:{edge.relation_type}->{edge.target_id}"
+                    subject_key = edge_subject_key(
+                edge.source_id, edge.target_id, edge.relation_type
+            )
                     issues.append(
                         make_issue(
                             code="register_vocabulary_drift",
@@ -475,7 +479,7 @@ class VoiceTargetAlignmentRule:
 
     def _resolve_targets(
         self, ctx: VerifyContext, speaker_id: str
-    ) -> list[tuple[str | None, dict[str, str]]]:
+    ) -> list[VoiceTarget]:
         if self.addressee_id:
             constraints: dict[str, str] = {}
             edges = [
@@ -503,7 +507,7 @@ class VoiceTargetAlignmentRule:
                     value = edge.state.get(key)
                     if value is not None and str(value).strip():
                         constraints[key] = str(value)
-            return [(self.addressee_id, constraints)]
+            return [VoiceTarget(addressee_id=self.addressee_id, constraints=constraints)]
 
         edges = self._active_edges(ctx)
         if ctx.step_context is not None:
@@ -539,7 +543,7 @@ class VoiceTargetAlignmentRule:
         targets = self._resolve_targets(ctx, speaker_id)
         if not targets:
             return None
-        addressee_id, _constraints = targets[0]
+        addressee_id = targets[0].addressee_id
         if not addressee_id:
             return None
 

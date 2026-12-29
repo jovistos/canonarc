@@ -3,16 +3,17 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
-from ...epistemics.resolver import (
+from ...epistemics import (
     ObserverArg,
     PrefixSupportTrace,
+    build_episode_awareness_updates,
     epistemic_diff,
     query_awareness,
     resolve_pov,
     resolve_pov_batch,
+    trace_gap_trajectory,
 )
-from ...epistemics.resolver import trace_prefixes as trace_prefixes_impl
-from ...epistemics.trajectory import trace_gap_trajectory
+from ...epistemics import trace_prefixes as trace_prefixes_impl
 from ...models import (
     EpistemicDiffReport,
     EpistemicRepresentation,
@@ -188,120 +189,19 @@ class EpistemicService:
         is_deceptive: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> list[int]:
-        clean_episodes = list(
-            dict.fromkeys(e.strip() for e in episode_ids if isinstance(e, str) and e.strip())
+        updates = build_episode_awareness_updates(
+            episode_ids=episode_ids,
+            listeners=listeners,
+            source=source,
+            common_knowledge=common_knowledge,
+            co_present=co_present,
+            status=status,
+            representation=representation,
+            as_of_step=as_of_step,
+            believed_payload=believed_payload,
+            is_deceptive=is_deceptive,
+            metadata=metadata,
         )
-        clean_listeners = list(
-            dict.fromkeys(
-                listener.strip()
-                for listener in listeners
-                if isinstance(listener, str) and listener.strip()
-            )
-        )
-        if not clean_episodes or not clean_listeners:
-            return []
-
-        clean_co_present = list(
-            dict.fromkeys(c.strip() for c in co_present if isinstance(c, str) and c.strip())
-        )
-        listener_set = set(clean_listeners)
-        peer_observers = [
-            peer for peer in clean_co_present if peer not in listener_set
-        ]
-        meta_copy = dict(metadata) if metadata else {}
-        informer = ""
-        if source == "testimony":
-            raw_informer = meta_copy.get("informed_by") or meta_copy.get(
-                "speaker_id"
-            )
-            if isinstance(raw_informer, str):
-                informer = raw_informer.strip()
-            elif raw_informer is not None:
-                informer = str(raw_informer).strip()
-        updates: list[EpistemicUpdate] = []
-        seen_chains: set[tuple[str, tuple[str, ...]]] = set()
-
-        def add_chain(ep_id: str, chain: list[str]) -> None:
-            cleaned = [member for member in chain if member]
-            if not cleaned:
-                return
-            key = (ep_id, tuple(cleaned))
-            if key in seen_chains:
-                return
-            seen_chains.add(key)
-            updates.append(
-                EpistemicUpdate(
-                    scope="chain",
-                    observer_chain=cleaned,
-                    target_type="episode",
-                    target_key=ep_id,
-                    status=status,
-                    source=source,
-                    representation=representation,
-                    as_of_step=as_of_step,
-                    believed_payload=believed_payload,
-                    is_deceptive=is_deceptive,
-                    metadata=dict(meta_copy),
-                )
-            )
-
-        if common_knowledge:
-            if is_deceptive and peer_observers:
-                # A public lie told in front of direct witnesses must not
-                # overwrite the witnesses' truth with the liar's cover story.
-                # Listeners receive the lie at Order-1; both directions of the
-                # Order-2 chain record who told whom in front of whom.
-                for ep_id in clean_episodes:
-                    for listener in clean_listeners:
-                        add_chain(ep_id, [listener])
-                    for listener in clean_listeners:
-                        for peer in peer_observers:
-                            add_chain(ep_id, [peer, listener])
-                            add_chain(ep_id, [listener, peer])
-            else:
-                group = list(dict.fromkeys([*clean_listeners, *clean_co_present]))
-                if len(group) >= 2:
-                    for ep_id in clean_episodes:
-                        updates.append(
-                            EpistemicUpdate(
-                                scope="group",
-                                group_members=group,
-                                target_type="episode",
-                                target_key=ep_id,
-                                status=status,
-                                source=source,
-                                representation=representation,
-                                as_of_step=as_of_step,
-                                believed_payload=believed_payload,
-                                is_deceptive=is_deceptive,
-                                metadata=dict(meta_copy),
-                            )
-                        )
-                else:
-                    for ep_id in clean_episodes:
-                        updates.append(
-                            EpistemicUpdate(
-                                scope="chain",
-                                observer_chain=group,
-                                target_type="episode",
-                                target_key=ep_id,
-                                status=status,
-                                source=source,
-                                representation=representation,
-                                as_of_step=as_of_step,
-                                believed_payload=believed_payload,
-                                is_deceptive=is_deceptive,
-                                metadata=dict(meta_copy),
-                            )
-                        )
-        else:
-            for ep_id in clean_episodes:
-                for listener in clean_listeners:
-                    add_chain(ep_id, [listener])
-                    for peer in peer_observers:
-                        add_chain(ep_id, [listener, peer])
-                    if informer and informer != listener:
-                        add_chain(ep_id, [informer, listener])
         return self.record(step, updates)
 
     def resolve_pov(
@@ -311,11 +211,15 @@ class EpistemicService:
         at_step: int | None = None,
         epistemic_default: Literal["closed", "open"] | None = None,
         include_ground_truth: bool = False,
+        include_episodes: bool | None = None,
     ) -> list[ResolvedBelief]:
         eff_default = (
             epistemic_default
             if epistemic_default is not None
             else self._runtime.policy.epistemic_default
+        )
+        eff_episodes = self._runtime.policy.graph.has_tier(6) and (
+            True if include_episodes is None else bool(include_episodes)
         )
         return resolve_pov(
             self._runtime.store,
@@ -324,7 +228,7 @@ class EpistemicService:
             observer_chain,
             epistemic_default=eff_default,
             include_ground_truth=include_ground_truth,
-            include_episodes=self._runtime.policy.graph.has_tier(6),
+            include_episodes=eff_episodes,
         )
 
     def resolve_pov_batch(
@@ -334,11 +238,15 @@ class EpistemicService:
         at_step: int | None = None,
         epistemic_default: Literal["closed", "open"] | None = None,
         include_ground_truth: bool = False,
+        include_episodes: bool | None = None,
     ) -> dict[tuple[str, ...], list[ResolvedBelief]]:
         eff_default = (
             epistemic_default
             if epistemic_default is not None
             else self._runtime.policy.epistemic_default
+        )
+        eff_episodes = self._runtime.policy.graph.has_tier(6) and (
+            True if include_episodes is None else bool(include_episodes)
         )
         return resolve_pov_batch(
             self._runtime.store,
@@ -347,7 +255,7 @@ class EpistemicService:
             observer_chains,
             epistemic_default=eff_default,
             include_ground_truth=include_ground_truth,
-            include_episodes=self._runtime.policy.graph.has_tier(6),
+            include_episodes=eff_episodes,
         )
 
     def trace_prefixes(

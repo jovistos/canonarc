@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from ..policy import FuzzyEntityGuardConfig
-from ..resolver import (
+from ..lexical import (
     DefaultLexicalResolver,
     MentionResolver,
     find_fuzzy_entity_match,
 )
+from ..policy import FuzzyEntityGuardConfig
 from .config import (
     ConsolidationConfig,
     POVSpec,
@@ -22,8 +22,7 @@ from .services.episodes import EpisodeService
 from .services.epistemics import EpistemicService
 from .services.voice import VoiceHarvestResult, VoiceService
 from .snapshot import SnapshotOverlay, TimelineSnapshot
-from .speculative import SpeculativeTimeline
-from .timeline import Timeline
+from .timeline import SpeculativeTimeline, Timeline
 from .transaction import StepTransaction
 from .world import World, WorldPlugins
 

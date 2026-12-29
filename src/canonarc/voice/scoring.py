@@ -35,7 +35,7 @@ class VoiceQualityScorer(Protocol):
     ) -> float | VoiceScoreResult: ...
 
 
-def _coerce_voice_score_result(raw: float | VoiceScoreResult) -> VoiceScoreResult:
+def coerce_voice_score_result(raw: float | VoiceScoreResult) -> VoiceScoreResult:
     if isinstance(raw, VoiceScoreResult):
         clamped = round(max(0.0, min(10.0, float(raw.score))), 3)
         clean_updates = {
@@ -69,9 +69,9 @@ def score_voice_candidates_batch(
     batch_fn = getattr(scorer, "score_candidates_batch", None)
     if callable(batch_fn):
         raw_results = batch_fn(candidates, metadatas, context=context)
-        return [_coerce_voice_score_result(r) for r in raw_results]
+        return [coerce_voice_score_result(r) for r in raw_results]
     return [
-        _coerce_voice_score_result(
+        coerce_voice_score_result(
             scorer.score_candidate(cand, metadata=meta, context=context)
         )
         for cand, meta in zip(candidates, metadatas)
@@ -206,4 +206,4 @@ class CallableVoiceQualityScorer:
             raw = self.fn(candidate, **kwargs)
         else:
             raw = self.fn(candidate)
-        return _coerce_voice_score_result(raw)
+        return coerce_voice_score_result(raw)

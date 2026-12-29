@@ -22,6 +22,40 @@ class POVSpec:
     include_epistemic_gaps: bool = False
     scope_mode: Literal["chains", "public", "reader"] = "chains"
 
+    def to_label(self) -> str:
+        """Returns a stable human-readable label for this POV specification."""
+        if self.scope_mode == "public":
+            return "public"
+        if self.scope_mode == "reader":
+            return "reader"
+        clean_chain = tuple(
+            c.strip() for c in self.chain if isinstance(c, str) and c.strip()
+        )
+        if clean_chain:
+            return ">".join(clean_chain)
+        clean_ids = tuple(
+            pid.strip() for pid in self.entity_ids if isinstance(pid, str) and pid.strip()
+        )
+        if clean_ids:
+            return clean_ids[0] if len(clean_ids) == 1 else "+".join(clean_ids)
+        return "omniscient"
+
+    @classmethod
+    def from_label(cls, label: str) -> POVSpec | None:
+        """Parses a label produced by :meth:`to_label` back into a :class:`POVSpec`."""
+        clean = label.strip()
+        if not clean or clean == "omniscient":
+            return None
+        if clean == "public":
+            return cls.public()
+        if clean == "reader":
+            return cls.reader()
+        if ">" in clean:
+            return cls.nested(*[part.strip() for part in clean.split(">") if part.strip()])
+        if "+" in clean:
+            return cls.multi([part.strip() for part in clean.split("+") if part.strip()])
+        return cls.single(clean)
+
     @classmethod
     def single(
         cls,

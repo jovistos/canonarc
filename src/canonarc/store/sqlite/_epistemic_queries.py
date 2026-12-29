@@ -6,9 +6,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...keys import canonical_observer_chain, parse_observer_chain
-from ...models import EpistemicSource, TargetType
+from ...models import TargetType
 from ..records import BeliefRow, TargetObserversRow, WatermarkedRevisionRow
-from .codec import decode_revision_state
+from .codec import decode_revision_state, fetch_group_members_map
 from .schema import LINEAGE_CTE_SQL, _bind_in_clause
 
 
@@ -260,121 +260,37 @@ def fetch_target_observer_rows(
         },
     ).fetchall()
 
-    group_ids = [r["id"] for r in rows if r["scope"] == "group"]
-    group_members_map: dict[int, list[str]] = {}
-    if group_ids:
-        placeholders = ",".join("?" for _ in group_ids)
-        gm_rows = conn.execute(
-            f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
-            group_ids,
-        ).fetchall()
-        for gmr in gm_rows:
-            group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
-                str(gmr["entity_id"])
-            )
+    group_ids = [int(r["id"]) for r in rows if r["scope"] == "group"]
+    group_members_map = fetch_group_members_map(conn, group_ids)
     return rows, group_members_map
-
-
-def _merge_observer_state(
-    prev: tuple[str, bool, EpistemicSource] | None,
-    st: str,
-    deceptive: bool,
-    src: EpistemicSource,
-) -> tuple[str, bool, EpistemicSource]:
-    if (
-        prev is not None
-        and prev[0] == "active"
-        and not prev[1]
-        and prev[2] == "perception"
-        and st == "active"
-        and not deceptive
-    ):
-        return (st, deceptive, "perception")
-    return (st, deceptive, src)
-
-
-def _target_observers_row(
-    is_public: bool,
-    public_source: EpistemicSource | None,
-    public_divergent: bool,
-    entity_state: Mapping[str, tuple[str, bool, EpistemicSource]],
-    chain_state: Mapping[str, tuple[str, bool]],
-) -> TargetObserversRow:
-    observers = {eid for eid, (st, _, _) in entity_state.items() if st == "active"}
-    deceived_observers = {
-        eid for eid, (st, has_p, _) in entity_state.items() if st == "active" and has_p
-    }
-    observer_sources: dict[str, EpistemicSource] = {
-        eid: src
-        for eid, (st, has_p, src) in entity_state.items()
-        if st == "active" and not has_p
-    }
-    forgotten_observers = {
-        eid for eid, (st, _, _) in entity_state.items() if st == "forgotten"
-    }
-    suppressed_observers = {
-        eid for eid, (st, _, _) in entity_state.items() if st == "suppressed"
-    }
-    has_divergent = public_divergent or any(
-        st == "active" and has_p for st, has_p in chain_state.values()
-    )
-    return TargetObserversRow(
-        is_public=is_public,
-        public_source=public_source,
-        observers=observers,
-        observer_sources=observer_sources,
-        deceived_observers=deceived_observers,
-        forgotten_observers=forgotten_observers,
-        suppressed_observers=suppressed_observers,
-        has_divergent_belief=has_divergent,
-    )
 
 
 def reduce_target_observer_state(
     rows: Sequence[sqlite3.Row],
     group_members_map: Mapping[int, list[str]],
 ) -> TargetObserversRow:
-    is_public = False
-    public_divergent = False
-    public_source: EpistemicSource | None = None
-    entity_state: dict[str, tuple[str, bool, EpistemicSource]] = {}
-    chain_state: dict[str, tuple[str, bool]] = {}
+    from .._kernel import KernelBelief, reduce_target_observers
 
-    for r in rows:
-        status = str(r["status"])
-        has_deceptive_payload = bool(r["is_deceptive"])
-        source: EpistemicSource = r["source"] or "perception"
-        scope = str(r["scope"])
-        if scope == "public":
-            if (
-                is_public
-                and not public_divergent
-                and public_source == "perception"
-                and status == "active"
-                and not has_deceptive_payload
-            ):
-                public_source = "perception"
-            else:
-                public_source = source if status == "active" else None
-            is_public = status == "active"
-            public_divergent = status == "active" and has_deceptive_payload
-        elif scope == "group":
-            members = group_members_map.get(int(r["id"]), [])
-            for eid in members:
-                entity_state[eid] = _merge_observer_state(
-                    entity_state.get(eid), status, has_deceptive_payload, source
-                )
-            if members:
-                group_key = "group:" + ",".join(sorted(members))
-                chain_state[group_key] = (status, has_deceptive_payload)
-        elif scope == "chain":
-            chain_str = str(r["observer_chain"])
-            chain_state[chain_str] = (status, has_deceptive_payload)
-            if int(r["belief_order"]) == 1 and chain_str:
-                entity_state[chain_str] = _merge_observer_state(
-                    entity_state.get(chain_str), status, has_deceptive_payload, source
-                )
-
-    return _target_observers_row(
-        is_public, public_source, public_divergent, entity_state, chain_state
-    )
+    beliefs = [
+        KernelBelief(
+            id=int(r["id"]),
+            timeline_id="",
+            step=int(r["step"]),
+            scope=str(r["scope"]),
+            observer_chain=str(r["observer_chain"]),
+            belief_order=int(r["belief_order"]),
+            target_type="entity",
+            target_key="",
+            status=str(r["status"]),
+            source=r["source"] or "perception",
+            representation="explicit",
+            as_of_step=None,
+            believed_payload=None,
+            is_deceptive=bool(r["is_deceptive"]),
+            believed_embedding=b"",
+            metadata={},
+            group_members=frozenset(group_members_map.get(int(r["id"]), ())),
+        )
+        for r in rows
+    ]
+    return reduce_target_observers(beliefs)

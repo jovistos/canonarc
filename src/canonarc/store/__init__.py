@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 from ..models import GraphPatch
+from ._kernel import (
+    materialize_alias_patch,
+    materialize_edge_patch,
+    materialize_entity_patch,
+    unpack_edge_payload,
+)
 from .memory import InMemoryBackend
 from .overlay import SpeculativeStoreOverlay
 from .protocols import (
@@ -10,16 +16,13 @@ from .protocols import (
     EpistemicRepo,
     GraphRepo,
     MetadataRepo,
-    MutationStepIndex,
     ReindexableRepo,
-    RevisionStampedStore,
     SnapshotExportableRepo,
+    SQLiteExportableBackend,
     StorageBackend,
     TimelineBranchConflictError,
     TimelineRepo,
     VoiceRepo,
-    WatermarkedGraphRepo,
-    assert_can_rollback,
 )
 from .records import (
     BeliefRow,
@@ -45,10 +48,9 @@ __all__ = [
     "HistoryEntry",
     "InMemoryBackend",
     "MetadataRepo",
-    "MutationStepIndex",
     "ObserverFilter",
     "ReindexableRepo",
-    "RevisionStampedStore",
+    "SQLiteExportableBackend",
     "SQLiteStore",
     "SnapshotExportableRepo",
     "SpeculativeStoreOverlay",
@@ -59,7 +61,9 @@ __all__ = [
     "TimelineDiffChange",
     "TimelineRepo",
     "VoiceRepo",
-    "WatermarkedGraphRepo",
     "WatermarkedRevisionRow",
-    "assert_can_rollback",
+    "materialize_alias_patch",
+    "materialize_edge_patch",
+    "materialize_entity_patch",
+    "unpack_edge_payload",
 ]

@@ -6,13 +6,14 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
-    _coerce_usage,
+    call_and_parse_json,
     resolve_client_model,
     validate_json_completion_client,
 )
@@ -28,7 +29,6 @@ from .draft import (
     BibleSection,
     _coerce_section,
     _format_locked_ledger,
-    _merge_notes,  # noqa: F401  (re-exported for compatibility)
     _parse_builder_response,
 )
 from .models import (
@@ -229,35 +229,19 @@ class BibleBuilder:
             except Exception:  # noqa: BLE001, S110
                 pass
 
-        last_exc: Exception | None = None
-        section_usage = TokenUsage()
-        parsed_result: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
-
-        for attempt in range(self.max_retries + 1):
-            content, raw_usage = self.client.call_json_api(
-                prompt,
-                system_prompt=self.system_prompt,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-            )
-            self.api_calls += 1
-            call_usage = _coerce_usage(raw_usage, latency_ms=0.0)
-            if attempt > 0:
-                call_usage.retry_count += 1
-            section_usage.add(call_usage)
-            self.last_usage = call_usage
-            self.total_usage.add(call_usage)
-            try:
-                parsed_result = _parse_builder_response(content)
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-                section_usage.validation_errors += 1
-                self.total_usage.validation_errors += 1
-
-        if parsed_result is None:
-            assert last_exc is not None
-            raise last_exc
+        parsed_result, section_usage, calls_made = call_and_parse_json(
+            self.client,
+            prompt,
+            _parse_builder_response,
+            system_prompt=self.system_prompt,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            max_retries=self.max_retries,
+            append_error_feedback=False,
+        )
+        self.api_calls += calls_made
+        self.last_usage = section_usage
+        self.total_usage.add(section_usage)
 
         entities, updates = parsed_result
         if cache_path is not None:
@@ -353,61 +337,122 @@ class BibleBuilder:
 
 
 
+@dataclass(frozen=True, slots=True)
+class BibleBuildConfig:
+    """Typed configuration bundle for ``BibleBuilder`` and ``bootstrap_bible``."""
+
+    source_lang: str | None = None
+    target_lang: str | None = None
+    allowed_kinds: tuple[str, ...] = DEFAULT_ALLOWED_KINDS
+    instructions: str = ""
+    system_prompt: str | None = None
+    prompt_builder: Callable[[BibleSection, str, Sequence[EntityRecord]], str] | None = None
+    ignore_patterns: tuple[str | re.Pattern[str], ...] = ()
+    max_notes_chars: int = 300
+    cache_dir: str | Path | None = None
+    bypass_cache: bool = False
+    max_tokens: int | None = None
+    temperature: float = 0.0
+    max_retries: int = 1
+    step: int = 0
+    mode: BibleSyncMode = "upsert"
+    inherit_existing: bool = True
+    auto_inflect: bool = True
+    batch_size: int = 25
+    commit: bool = True
+    dry_run: bool = False
+    export_path: str | Path | None = None
+    export_format: Literal["auto", "csv", "json"] = "auto"
+    check_duplicates: bool = True
+    fuzzy_threshold: float = 88.0
+    same_kind_only: bool = True
+
+
 def bootstrap_bible(
     timeline: Timeline,
     sections: Sequence[BibleSection | Mapping[str, Any] | str],
     *,
     client: JsonCompletionClient | None = None,
     builder: BibleBuilder | None = None,
+    config: BibleBuildConfig | None = None,
     source_lang: str | None = None,
     target_lang: str | None = None,
-    allowed_kinds: Sequence[str] = DEFAULT_ALLOWED_KINDS,
-    instructions: str = "",
+    allowed_kinds: Sequence[str] | None = None,
+    instructions: str | None = None,
     system_prompt: str | None = None,
     prompt_builder: Callable[[BibleSection, str, Sequence[EntityRecord]], str] | None = None,
-    ignore_patterns: Sequence[str | re.Pattern[str]] = (),
-    max_notes_chars: int = 300,
+    ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
+    max_notes_chars: int | None = None,
     cache_dir: str | Path | None = None,
-    bypass_cache: bool = False,
+    bypass_cache: bool | None = None,
     max_tokens: int | None = None,
-    temperature: float = 0.0,
-    max_retries: int = 1,
-    step: int = 0,
-    mode: BibleSyncMode = "upsert",
-    inherit_existing: bool = True,
-    auto_inflect: bool = True,
-    batch_size: int = 25,
-    commit: bool = True,
-    dry_run: bool = False,
+    temperature: float | None = None,
+    max_retries: int | None = None,
+    step: int | None = None,
+    mode: BibleSyncMode | None = None,
+    inherit_existing: bool | None = None,
+    auto_inflect: bool | None = None,
+    batch_size: int | None = None,
+    commit: bool | None = None,
+    dry_run: bool | None = None,
     export_path: str | Path | None = None,
-    export_format: Literal["auto", "csv", "json"] = "auto",
-    check_duplicates: bool = True,
-    fuzzy_threshold: float = 88.0,
-    same_kind_only: bool = True,
+    export_format: Literal["auto", "csv", "json"] | None = None,
+    check_duplicates: bool | None = None,
+    fuzzy_threshold: float | None = None,
+    same_kind_only: bool | None = None,
 ) -> BibleBootstrapReport:
     """Runs BibleBuilder across ordered sections, optionally exports a checkpoint draft,
     commits into the timeline at `step` (with batched inflections), and checks for near-duplicates.
     """
+    cfg = config or BibleBuildConfig()
+    eff_source_lang = cfg.source_lang if source_lang is None else source_lang
+    eff_target_lang = cfg.target_lang if target_lang is None else target_lang
+    eff_allowed_kinds: Sequence[str] = cfg.allowed_kinds if allowed_kinds is None else allowed_kinds
+    eff_instructions = cfg.instructions if instructions is None else instructions
+    eff_system_prompt = cfg.system_prompt if system_prompt is None else system_prompt
+    eff_prompt_builder = cfg.prompt_builder if prompt_builder is None else prompt_builder
+    eff_ignore_patterns: Sequence[str | re.Pattern[str]] = (
+        cfg.ignore_patterns if ignore_patterns is None else ignore_patterns
+    )
+    eff_max_notes_chars = cfg.max_notes_chars if max_notes_chars is None else max_notes_chars
+    eff_cache_dir = cfg.cache_dir if cache_dir is None else cache_dir
+    eff_bypass_cache = cfg.bypass_cache if bypass_cache is None else bypass_cache
+    eff_max_tokens = cfg.max_tokens if max_tokens is None else max_tokens
+    eff_temperature = cfg.temperature if temperature is None else temperature
+    eff_max_retries = cfg.max_retries if max_retries is None else max_retries
+    eff_step = cfg.step if step is None else step
+    eff_mode = cfg.mode if mode is None else mode
+    eff_inherit_existing = cfg.inherit_existing if inherit_existing is None else inherit_existing
+    eff_auto_inflect = cfg.auto_inflect if auto_inflect is None else auto_inflect
+    eff_batch_size = cfg.batch_size if batch_size is None else batch_size
+    eff_commit = cfg.commit if commit is None else commit
+    eff_dry_run = cfg.dry_run if dry_run is None else dry_run
+    eff_export_path = cfg.export_path if export_path is None else export_path
+    eff_export_format = cfg.export_format if export_format is None else export_format
+    eff_check_duplicates = cfg.check_duplicates if check_duplicates is None else check_duplicates
+    eff_fuzzy_threshold = cfg.fuzzy_threshold if fuzzy_threshold is None else fuzzy_threshold
+    eff_same_kind_only = cfg.same_kind_only if same_kind_only is None else same_kind_only
+
     eff_builder = _resolve_builder(
         builder=builder,
         client=client,
-        source_lang=source_lang,
-        target_lang=target_lang,
-        allowed_kinds=allowed_kinds,
-        instructions=instructions,
-        system_prompt=system_prompt,
-        prompt_builder=prompt_builder,
-        ignore_patterns=ignore_patterns,
-        max_notes_chars=max_notes_chars,
-        cache_dir=cache_dir,
-        bypass_cache=bypass_cache,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        max_retries=max_retries,
+        source_lang=eff_source_lang,
+        target_lang=eff_target_lang,
+        allowed_kinds=eff_allowed_kinds,
+        instructions=eff_instructions,
+        system_prompt=eff_system_prompt,
+        prompt_builder=eff_prompt_builder,
+        ignore_patterns=eff_ignore_patterns,
+        max_notes_chars=eff_max_notes_chars,
+        cache_dir=eff_cache_dir,
+        bypass_cache=eff_bypass_cache,
+        max_tokens=eff_max_tokens,
+        temperature=eff_temperature,
+        max_retries=eff_max_retries,
     )
 
     initial_entities, initial_aliases = _initial_bible_state(
-        timeline, step, inherit_existing=inherit_existing
+        timeline, eff_step, inherit_existing=eff_inherit_existing
     )
     draft = eff_builder.build(
         sections,
@@ -417,33 +462,33 @@ def bootstrap_bible(
 
     exported_str = _export_draft(
         draft,
-        export_path=export_path,
-        export_format=export_format,
+        export_path=eff_export_path,
+        export_format=eff_export_format,
         timeline_id=timeline.timeline_id,
-        step=step,
+        step=eff_step,
     )
 
     sync_report: BibleSyncReport | None = None
-    if commit:
+    if eff_commit:
         sync_report = _commit_bible_draft(
             timeline,
             draft,
-            step=step,
-            mode=mode,
-            target_lang=target_lang or eff_builder.target_lang,
-            auto_inflect=auto_inflect,
-            batch_size=batch_size,
-            dry_run=dry_run,
+            step=eff_step,
+            mode=eff_mode,
+            target_lang=eff_target_lang or eff_builder.target_lang,
+            auto_inflect=eff_auto_inflect,
+            batch_size=eff_batch_size,
+            dry_run=eff_dry_run,
             source=exported_str or "bible_builder",
         )
 
     duplicate_candidates: list[DuplicateCandidate] = []
-    if commit and not dry_run and check_duplicates:
+    if eff_commit and not eff_dry_run and eff_check_duplicates:
         duplicate_candidates = find_duplicate_candidates(
             timeline,
-            at_step=step,
-            fuzzy_threshold=fuzzy_threshold,
-            same_kind_only=same_kind_only,
+            at_step=eff_step,
+            fuzzy_threshold=eff_fuzzy_threshold,
+            same_kind_only=eff_same_kind_only,
         )
 
     return BibleBootstrapReport(

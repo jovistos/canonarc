@@ -2,17 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ..models import DirectedEdgeRecord, POVView, StepContext
-from .adapters import BasePromptAdapter
+from ..models import DirectedEdgeRecord, StepContext
+from .adapters import BasePromptAdapter, format_directed_edge_line
 from .configs import DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS
-from .formatting import (
-    EpisodeOrdering,
-    _direct_common_knowledge_episode_ids,
-    _format_epistemic_beliefs,
-    _format_epistemic_episode_timeline,
-    _format_nested_pov_banner,
-    _validate_episode_ordering,
-)
+from .formatting import EpisodeOrdering
 
 
 class NarrativeToMAdapter(BasePromptAdapter):
@@ -41,10 +34,12 @@ class NarrativeToMAdapter(BasePromptAdapter):
         show_awareness: bool = False,
         show_ignorant: bool = False,
     ) -> None:
-        self.include_background_edges: bool = include_background_edges
-        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_awareness: bool = show_awareness
-        self.show_ignorant: bool = show_ignorant
+        super().__init__(
+            include_background_edges=include_background_edges,
+            order_episodes_by=order_episodes_by,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+        )
 
     @staticmethod
     def _format_edge_line(
@@ -52,79 +47,29 @@ class NarrativeToMAdapter(BasePromptAdapter):
         *,
         id_labels: Mapping[str, str] | None = None,
     ) -> str:
-        pairs = ", ".join(f"{k}={v}" for k, v in edge.state.items())
-        detail = f": {pairs}" if pairs else ""
-        src = id_labels.get(edge.source_id, edge.source_id) if id_labels else edge.source_id
-        dst = id_labels.get(edge.target_id, edge.target_id) if id_labels else edge.target_id
-        line = f"- {src} → {dst} [{edge.relation_type}]{detail}"
-        if edge.reason:
-            line += f" (because: {edge.reason})"
-        elif edge.caused_by_episode_id:
-            line += f" (caused by: {edge.caused_by_episode_id})"
-        return line
+        return format_directed_edge_line(
+            edge, id_labels=id_labels, include_provenance=True
+        )
 
     def render(self, ctx: StepContext) -> str:
-        lines: list[str] = [f"### Narrative Context (Step {ctx.step})"]
-
-        direct_ck_ids = _direct_common_knowledge_episode_ids(ctx)
-        lines.extend(
-            _format_nested_pov_banner(
-                ctx,
-                direct_ck_ids=direct_ck_ids,
-                item_plural="events",
-                witness_verb="witnessed",
-            )
+        lines = self._render_epistemic_context(
+            ctx,
+            header=f"### Narrative Context (Step {ctx.step})",
+            entities_heading="Entities & Mental States",
+            active_edges_heading="Interpersonal Relations & Facades",
+            background_edges_heading="Off-Scene Relations",
+            episodes_heading="Narrative Events",
+            step_label="Step",
+            step_label_plural="Steps",
+            item_plural="events",
+            witness_verb="witnessed",
+            gap_unit_singular="event",
+            gap_unit_plural="events",
+            private_label="inferred private",
+            include_entity_reason=True,
+            include_edge_provenance=True,
+            use_entity_names_in_edges=True,
         )
-
-        if ctx.entities:
-            lines.append("\n#### Entities & Mental States:")
-            for e in ctx.entities:
-                state_parts = [f"{k}={v}" for k, v in e.state.items() if v is not None]
-                detail = f" ({', '.join(state_parts)})" if state_parts else ""
-                if e.private_state:
-                    priv_parts = [f"{k}={v}" for k, v in e.private_state.items() if v is not None]
-                    if priv_parts:
-                        detail += f" [inferred private: {', '.join(priv_parts)}]"
-                if e.reason:
-                    detail += f" [reason: {e.reason}]"
-                lines.append(f"- **{e.canonical_name}** ({e.entity_id}){detail}")
-
-        if ctx.active_edges:
-            lines.append("\n#### Interpersonal Relations & Facades:")
-            for edge in ctx.active_edges:
-                lines.append(self._format_edge_line(edge, id_labels=ctx.entity_names))
-
-        if self.include_background_edges and ctx.background_edges:
-            lines.append("\n#### Off-Scene Relations:")
-            for edge in ctx.background_edges:
-                lines.append(self._format_edge_line(edge, id_labels=ctx.entity_names))
-
-        belief_lines = _format_epistemic_beliefs(ctx, step_label="Step")
-        if belief_lines:
-            lines.append("\n#### Character Beliefs & Misconceptions:")
-            lines.extend(belief_lines)
-
-        show_gaps = (
-            self.order_episodes_by == "step"
-            and isinstance(ctx.view, POVView)
-            and bool(ctx.view.episode_gaps)
-        )
-        if ctx.episodes or show_gaps:
-            lines.append("\n#### Narrative Events:")
-            lines.extend(
-                _format_epistemic_episode_timeline(
-                    ctx,
-                    order_by=self.order_episodes_by,
-                    show_awareness=self.show_awareness,
-                    show_ignorant=self.show_ignorant,
-                    direct_ck_ids=direct_ck_ids,
-                    step_label="Step",
-                    step_label_plural="Steps",
-                    gap_unit_singular="event",
-                    gap_unit_plural="events",
-                )
-            )
-
         return "\n".join(lines)
 
     def extraction_instructions(self) -> str:
@@ -149,7 +94,7 @@ class NarrativeToMAdapter(BasePromptAdapter):
             "politeness, praise, or friendliness contradicting their true attitude, also emit "
             "`relation_type='facade'`.\n"
             "3. **Episodes (`episodes`) — Multiple Events & Strict Co-Presence Witnessing**:\n"
-            "   - Emit one `EpisodeRecord` for EACH distinct speech act, observation, object "
+            "   - Emit one `EpisodeInput` for EACH distinct speech act, observation, object "
             "transfer/move, or social event in the passage (emit multiple episodes when a "
             "paragraph contains multiple distinct events).\n"
             "   - Set `location_id` to the scene/room where the event occurs and record active "

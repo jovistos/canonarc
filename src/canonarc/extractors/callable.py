@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -8,10 +9,10 @@ from typing import Any
 from ..models import StepDelta
 from .protocols import (
     CallableReturn,
-    _coerce_json_content,
-    _coerce_step_delta,
-    _invoke_with_optional_kwargs,
-    _unpack_callable_result,
+    coerce_json_content,
+    coerce_step_delta,
+    invoke_with_optional_kwargs,
+    unpack_callable_result,
 )
 from .usage import TokenUsage, _coerce_usage, record_usage, suppress_usage_recording
 
@@ -19,7 +20,6 @@ from .usage import TokenUsage, _coerce_usage, record_usage, suppress_usage_recor
 class CallableExtractor:
     """Adapter turning any (prompt, schema) or (system_prompt, user_prompt, schema) callable into a DeltaExtractor and JsonCompletionClient."""
 
-    # Marks this adapter as emitting authoritative ``record_usage`` events.
     emits_usage: bool = True
 
     def __init__(
@@ -37,10 +37,15 @@ class CallableExtractor:
         schema_builder: Callable[[Any, Any], dict[str, Any]] | None = None,
     ) -> None:
         if fn is None and messages_fn is None:
-            raise ValueError("CallableExtractor requires at least one of 'fn' or 'messages_fn'.")
+            raise ValueError(
+                "CallableExtractor requires at least one of 'fn' or 'messages_fn'."
+            )
+        self._lock = threading.RLock()
         self.fn = fn
         self.messages_fn = messages_fn
-        self.model: str | None = model.strip() if isinstance(model, str) and model.strip() else None
+        self.model: str | None = (
+            model.strip() if isinstance(model, str) and model.strip() else None
+        )
         self.system_prompt: str = system_prompt or ""
         self.max_retries = max(0, max_retries)
         self.repair_fn = repair_fn
@@ -76,10 +81,9 @@ class CallableExtractor:
         for attempt in range(self.max_retries + 1):
             if attempt > 0:
                 retries_used += 1
-                self.total_retries += 1
+                with self._lock:
+                    self.total_retries += 1
             t0 = time.perf_counter()
-            # Any nested client emission is suppressed: this adapter emits one event
-            # for the aggregate call (including retries) below.
             with suppress_usage_recording():
                 if attempt > 0 and self.repair_fn is not None and last_exc is not None:
                     raw_result = self.repair_fn(last_raw_str, last_exc)
@@ -90,21 +94,24 @@ class CallableExtractor:
                     raw_result = self.fn(current_prompt, schema)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-            raw_payload, raw_usage = _unpack_callable_result(raw_result)
+            raw_payload, raw_usage = unpack_callable_result(raw_result)
             attempt_usage = _coerce_usage(raw_usage, latency_ms=elapsed_ms)
             if attempt > 0:
                 attempt_usage.retry_count += 1
             call_usage.add(attempt_usage)
 
             last_raw_str = (
-                raw_payload if isinstance(raw_payload, str) else json.dumps(raw_payload, default=str)
+                raw_payload
+                if isinstance(raw_payload, str)
+                else json.dumps(raw_payload, default=str)
             )
             try:
-                parsed = _coerce_step_delta(raw_payload)
-                self.last_retries = retries_used
-                self.last_validation_errors = val_errors
-                self.last_usage = call_usage
-                self.total_usage.add(call_usage)
+                parsed = coerce_step_delta(raw_payload)
+                with self._lock:
+                    self.last_retries = retries_used
+                    self.last_validation_errors = val_errors
+                    self.last_usage = call_usage
+                    self.total_usage.add(call_usage)
                 if self.on_usage is not None:
                     self.on_usage(TokenUsage.from_dict(call_usage.to_dict()))
                 record_usage(call_usage, model=self.model)
@@ -112,9 +119,10 @@ class CallableExtractor:
             except Exception as exc:  # noqa: BLE001
                 val_errors += 1
                 call_usage.validation_errors += 1
-                self.total_validation_errors += 1
-                self.last_retries = retries_used
-                self.last_validation_errors = val_errors
+                with self._lock:
+                    self.total_validation_errors += 1
+                    self.last_retries = retries_used
+                    self.last_validation_errors = val_errors
                 last_exc = exc
                 current_prompt = (
                     f"{base_user_prompt}\n\n"
@@ -122,8 +130,9 @@ class CallableExtractor:
                     "Return ONLY valid JSON matching the StepDelta schema."
                 )
 
-        self.last_usage = call_usage
-        self.total_usage.add(call_usage)
+        with self._lock:
+            self.last_usage = call_usage
+            self.total_usage.add(call_usage)
         if self.on_usage is not None:
             self.on_usage(TokenUsage.from_dict(call_usage.to_dict()))
         record_usage(call_usage, model=self.model)
@@ -136,7 +145,6 @@ class CallableExtractor:
         user_prompt: str,
         scene_text: str,
     ) -> StepDelta:
-        """Extracts a StepDelta from static system + dynamic user prompts."""
         eff_system = system_prompt if system_prompt else self.system_prompt
         if self.messages_fn is not None:
             return self._extract_with_retries(
@@ -144,7 +152,9 @@ class CallableExtractor:
                 system_prompt=eff_system,
             )
         combined = f"{eff_system}\n\n{user_prompt}" if eff_system else user_prompt
-        return self._extract_with_retries(base_user_prompt=combined, system_prompt=None)
+        return self._extract_with_retries(
+            base_user_prompt=combined, system_prompt=None
+        )
 
     def call_json_api(
         self,
@@ -155,14 +165,13 @@ class CallableExtractor:
         temperature: float | None = None,
         schema: dict[str, Any] | None = None,
     ) -> tuple[str, TokenUsage]:
-        """Executes a single JSON completion through fn/messages_fn and returns (content_str, usage)."""
         eff_schema: dict[str, Any] = {} if schema is None else schema
         eff_system = self.system_prompt if system_prompt is None else system_prompt
 
         t0 = time.perf_counter()
         with suppress_usage_recording():
             if self.messages_fn is not None:
-                raw_result = _invoke_with_optional_kwargs(
+                raw_result = invoke_with_optional_kwargs(
                     self.messages_fn,
                     eff_system,
                     prompt,
@@ -172,8 +181,10 @@ class CallableExtractor:
                 )
             else:
                 assert self.fn is not None
-                combined_prompt = f"{eff_system}\n\n{prompt}" if eff_system else prompt
-                raw_result = _invoke_with_optional_kwargs(
+                combined_prompt = (
+                    f"{eff_system}\n\n{prompt}" if eff_system else prompt
+                )
+                raw_result = invoke_with_optional_kwargs(
                     self.fn,
                     combined_prompt,
                     eff_schema,
@@ -182,12 +193,13 @@ class CallableExtractor:
                 )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-        raw_payload, raw_usage = _unpack_callable_result(raw_result)
+        raw_payload, raw_usage = unpack_callable_result(raw_result)
         usage = _coerce_usage(raw_usage, latency_ms=elapsed_ms)
-        self.last_usage = usage
-        self.total_usage.add(usage)
+        with self._lock:
+            self.last_usage = usage
+            self.total_usage.add(usage)
         if self.on_usage is not None:
             self.on_usage(TokenUsage.from_dict(usage.to_dict()))
         record_usage(usage, model=self.model)
-        content = _coerce_json_content(raw_payload)
+        content = coerce_json_content(raw_payload)
         return content, usage

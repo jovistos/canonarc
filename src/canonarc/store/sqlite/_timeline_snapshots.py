@@ -6,7 +6,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...models import CommitmentRecord, EpisodeRecord, StepCheckpoint, VoiceExemplar
-from .schema import LINEAGE_CTE_SQL, _pack_episode_metadata
+from .codec import (
+    fetch_group_members_map,
+    insert_epistemic_state_row,
+    insert_graph_revision_row,
+)
+from .codec import pack_episode_metadata as _pack_episode_metadata
+from .schema import LINEAGE_CTE_SQL
 
 
 def _snapshot_epistemic_entries(
@@ -46,18 +52,7 @@ def _snapshot_epistemic_entries(
     ).fetchall()
 
     group_ids = [int(r["id"]) for r in epistemic_rows if r["scope"] == "group"]
-    group_members_map: dict[int, list[str]] = {}
-    if group_ids:
-        placeholders = ",".join("?" for _ in group_ids)
-        gm_rows = conn.execute(
-            f"SELECT epistemic_id, entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
-            group_ids,
-        ).fetchall()
-        for gmr in gm_rows:
-            group_members_map.setdefault(int(gmr["epistemic_id"]), []).append(
-                str(gmr["entity_id"])
-            )
-
+    group_members_map = fetch_group_members_map(conn, group_ids)
     return [(row, group_members_map.get(int(row["id"]), [])) for row in epistemic_rows]
 
 
@@ -69,44 +64,47 @@ def _snapshot_voice_exemplars(
     voice_query = (
         LINEAGE_CTE_SQL
         + """
-        SELECT v.exemplar_id, v.step, v.speaker_id, v.addressee_id,
-               v.text, v.source_text, v.metadata, v.quality_score, v.distinctiveness_score, v.embedding
-        FROM voice_exemplars v
-        JOIN lineage l
-          ON v.timeline_id = l.timeline_id
-         AND (l.max_step IS NULL OR v.step <= l.max_step)
-        ORDER BY l.depth ASC, v.step ASC;
+        , ranked AS (
+            SELECT v.exemplar_id, v.step, v.speaker_id, v.addressee_id,
+                   v.text, v.source_text, v.metadata, v.quality_score, v.distinctiveness_score, v.embedding,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY v.exemplar_id
+                       ORDER BY l.depth ASC, v.step DESC
+                   ) AS rn
+            FROM voice_exemplars v
+            JOIN lineage l
+              ON v.timeline_id = l.timeline_id
+             AND (l.max_step IS NULL OR v.step <= l.max_step)
+        )
+        SELECT exemplar_id, step, speaker_id, addressee_id,
+               text, source_text, metadata, quality_score, distinctiveness_score, embedding
+        FROM ranked
+        WHERE rn = 1
+        ORDER BY step DESC;
         """
     )
     voice_rows = conn.execute(
         voice_query, {"timeline_id": timeline_id, "cutoff_step": at_step}
     ).fetchall()
 
-    lineage_exemplars: list[tuple[VoiceExemplar, bytes]] = []
-    seen_exemplar_ids: set[str] = set()
-    for row in voice_rows:
-        ex_id = row["exemplar_id"]
-        if ex_id in seen_exemplar_ids:
-            continue
-        seen_exemplar_ids.add(ex_id)
-        lineage_exemplars.append(
-            (
-                VoiceExemplar(
-                    exemplar_id=ex_id,
-                    timeline_id="main",
-                    step=row["step"],
-                    speaker_id=row["speaker_id"],
-                    addressee_id=row["addressee_id"],
-                    text=row["text"],
-                    source_text=row["source_text"],
-                    metadata=json.loads(row["metadata"]),
-                    quality_score=row["quality_score"],
-                    distinctiveness_score=row["distinctiveness_score"],
-                ),
-                bytes(row["embedding"]),
-            )
+    return [
+        (
+            VoiceExemplar(
+                exemplar_id=row["exemplar_id"],
+                timeline_id="main",
+                step=row["step"],
+                speaker_id=row["speaker_id"],
+                addressee_id=row["addressee_id"],
+                text=row["text"],
+                source_text=row["source_text"],
+                metadata=json.loads(row["metadata"]),
+                quality_score=row["quality_score"],
+                distinctiveness_score=row["distinctiveness_score"],
+            ),
+            bytes(row["embedding"]),
         )
-    return lineage_exemplars
+        for row in voice_rows
+    ]
 
 
 def collect_snapshot_epistemics_and_voice(
@@ -261,19 +259,34 @@ def _active_revision_write_rows(
     exported_rows = len(extras) + (2 if has_prior else 1)
     rev_offset = max(0, int(r.get("revision_count", 1)) - exported_rows)
     payload_to_export = dict(r["payload"])
-    if rev_offset > 0:
-        payload_to_export["_revision_count_offset"] = rev_offset
     orig_first_seen = r.get("first_seen_step")
     candidate_steps = [int(r["valid_from_step"])]
     if has_prior:
         candidate_steps.append(int(r["prior_step"]))
     candidate_steps.extend(int(ex["step"]) for ex in extras)
     min_exported_step = min(candidate_steps)
+    markers: dict[str, int] = {}
+    if rev_offset > 0:
+        markers["_revision_count_offset"] = rev_offset
     if orig_first_seen is not None and int(orig_first_seen) < int(min_exported_step):
-        payload_to_export["_first_seen_step"] = int(orig_first_seen)
+        markers["_first_seen_step"] = int(orig_first_seen)
+
+    # Place continuity markers on the earliest exported row so a same-step overwrite
+    # at valid_from_step / at_step cannot drop _revision_count_offset or _first_seen_step.
+    prior_payload_to_export = dict(r["prior_payload"]) if has_prior else None
+    extras_to_export = [dict(ex) for ex in extras]
+    if markers:
+        if has_prior and prior_payload_to_export is not None:
+            prior_payload_to_export.update(markers)
+        elif extras_to_export:
+            ex_payload = dict(extras_to_export[0]["payload"])
+            ex_payload.update(markers)
+            extras_to_export[0]["payload"] = ex_payload
+        else:
+            payload_to_export.update(markers)
 
     rows_to_write: list[tuple[int, int, tuple[Any, ...]]] = []
-    for ex in extras:
+    for ex in extras_to_export:
         rows_to_write.append(
             (
                 int(ex["step"]),
@@ -305,7 +318,7 @@ def _active_revision_write_rows(
                     r["target_id"],
                     0,
                     None,
-                    json.dumps(r["prior_payload"]),
+                    json.dumps(prior_payload_to_export),
                 ),
             )
         )
@@ -349,10 +362,6 @@ def write_snapshot_graph_revisions(
     active_revs: Sequence[dict[str, Any]],
     extra_revs_by_subject: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
 ) -> None:
-    insert_sql = """
-            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, valid_until_step, payload)
-            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
     extra_map = extra_revs_by_subject or {}
     active_subjects: set[tuple[str, str]] = set()
     for r in active_revs:
@@ -360,14 +369,39 @@ def write_snapshot_graph_revisions(
         active_subjects.add(subj_key)
         extras = list(extra_map.get(subj_key, ()))
         for _, _, params in _active_revision_write_rows(r, extras):
-            conn.execute(insert_sql, params)
+            insert_graph_revision_row(
+                conn,
+                timeline_id="main",
+                step=params[0],
+                record_type=params[1],
+                subject_key=params[2],
+                relation_type=params[3],
+                source_id=params[4],
+                target_id=params[5],
+                is_tombstone=params[6],
+                valid_until_step=params[7],
+                payload=params[8],
+            )
 
     # Write watermarked revisions (and their tombstones) for subjects not active at at_step
     for subj_key, orphan_extras in extra_map.items():
         if subj_key in active_subjects:
             continue
         for ex in sorted(orphan_extras, key=lambda item: int(item["step"])):
-            conn.execute(insert_sql, _orphan_revision_params(ex))
+            params = _orphan_revision_params(ex)
+            insert_graph_revision_row(
+                conn,
+                timeline_id="main",
+                step=params[0],
+                record_type=params[1],
+                subject_key=params[2],
+                relation_type=params[3],
+                source_id=params[4],
+                target_id=params[5],
+                is_tombstone=params[6],
+                valid_until_step=params[7],
+                payload=params[8],
+            )
 
 
 def write_snapshot_episodes(
@@ -414,38 +448,25 @@ def write_snapshot_epistemics(
     epistemic_rows: Sequence[tuple[sqlite3.Row | Mapping[str, Any], list[str]]],
 ) -> None:
     for row, members in epistemic_rows:
-        cur = conn.execute(
-            """
-            INSERT INTO epistemic_states (
-                timeline_id, step, scope, observer_chain, belief_order,
-                target_type, target_key, status, source, representation,
-                as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
-            )
-            VALUES ('main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                row["step"],
-                row["scope"],
-                row["observer_chain"],
-                row["belief_order"],
-                row["target_type"],
-                row["target_key"],
-                row["status"],
-                row["source"],
-                row["representation"],
-                row["as_of_step"],
-                row["believed_payload"],
-                row["is_deceptive"],
-                row["believed_embedding"],
-                row["metadata"],
-            ),
+        insert_epistemic_state_row(
+            conn,
+            timeline_id="main",
+            step=row["step"],
+            scope=row["scope"],
+            observer_chain=row["observer_chain"],
+            belief_order=row["belief_order"],
+            target_type=row["target_type"],
+            target_key=row["target_key"],
+            status=row["status"],
+            source=row["source"],
+            representation=row["representation"],
+            as_of_step=row["as_of_step"],
+            believed_payload=row["believed_payload"],
+            is_deceptive=row["is_deceptive"],
+            believed_embedding=row["believed_embedding"],
+            metadata=row["metadata"],
+            group_members=members,
         )
-        new_id = int(cur.lastrowid or 0)
-        if members:
-            conn.executemany(
-                "INSERT OR IGNORE INTO epistemic_group_members (epistemic_id, entity_id) VALUES (?, ?)",
-                [(new_id, m) for m in members],
-            )
 
 
 def write_snapshot_checkpoints(

@@ -6,19 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from ...keys import (  # noqa: F401  (edge helpers re-exported for compatibility)
-    canonical_observer_chain,
-    edge_subject_key,
-    parse_edge_subject_key,
-    parse_observer_chain,
-)
-from ...models import EpistemicSource, EpistemicUpdate, TargetType  # noqa: F401
+from ...keys import canonical_observer_chain, parse_observer_chain
+from ...models import EpistemicUpdate, TargetType
 from ..records import BeliefRow, ObserverFilter, TargetObserversRow, WatermarkedRevisionRow
-from ._epistemic_migration import (
-    _remap_target_key as _remap_target_key_impl,
-)
-from ._epistemic_migration import (
-    load_epistemic_rows,
+from ._epistemic_entity_merge import (
+    load_epistemic_beliefs_for_merge,
     plan_entity_migration,
 )
 from ._epistemic_queries import (
@@ -29,8 +21,8 @@ from ._epistemic_queries import (
     watermarked_revisions_query,
     watermarked_row_to_result,
 )
-from .codec import decode_revision_state  # noqa: F401  (re-exported for compatibility)
-from .schema import LINEAGE_CTE_SQL, _bind_in_clause  # noqa: F401
+from .codec import fetch_group_members_map
+from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 
 
@@ -176,7 +168,17 @@ class SQLiteEpistemicRepo:
         )
         with self._session.lock:
             rows = self._session.conn.execute(query, params).fetchall()
-        return [self._row_to_belief(r) for r in rows]
+            group_ids = [int(r["id"]) for r in rows if r["scope"] == "group"]
+            group_members_map = fetch_group_members_map(self._session.conn, group_ids)
+        result: list[BeliefRow] = []
+        for r in rows:
+            b = self._row_to_belief(r)
+            if b.scope == "group":
+                members = frozenset(group_members_map.get(b.id, ()))
+                if members:
+                    b = replace(b, group_members=members)
+            result.append(b)
+        return result
 
     def resolve_watermarked_graph(
         self,
@@ -305,15 +307,13 @@ class SQLiteEpistemicRepo:
                     group_ids.append(int(r["id"]))
 
             if group_ids:
-                placeholders = ",".join("?" for _ in group_ids)
-                gm_rows = self._session.conn.execute(
-                    f"SELECT DISTINCT entity_id FROM epistemic_group_members WHERE epistemic_id IN ({placeholders})",
-                    group_ids,
-                ).fetchall()
-                for gmr in gm_rows:
-                    eid = str(gmr["entity_id"]).strip()
-                    if eid:
-                        chains.add((eid,))
+                for members in fetch_group_members_map(
+                    self._session.conn, group_ids
+                ).values():
+                    for raw_eid in members:
+                        eid = raw_eid.strip()
+                        if eid:
+                            chains.add((eid,))
 
         return [list(c) for c in sorted(chains, key=lambda c: (len(c), c))]
 
@@ -333,11 +333,11 @@ class SQLiteEpistemicRepo:
         episode repository and orchestrated by the engine inside one transaction.
         """
         with self._session.lock:
-            epistemic_rows, group_members_map = load_epistemic_rows(
+            ordered_beliefs = load_epistemic_beliefs_for_merge(
                 self._session.conn, timeline_id, step
             )
         epistemic_rewrites, suppress_updates = plan_entity_migration(
-            epistemic_rows, group_members_map, duplicate_id, canonical_id
+            ordered_beliefs, duplicate_id, canonical_id
         )
 
         migrated_epistemics = len(epistemic_rewrites)
@@ -357,13 +357,3 @@ class SQLiteEpistemicRepo:
                         suppress_updates, step=step, timeline_id=timeline_id
                     )
         return migrated_epistemics
-
-
-def _remap_target_key(
-    target_type: str,
-    target_key: str,
-    dup_id: str,
-    canon_id: str,
-) -> str | None:
-    """Remaps duplicate_id inside an epistemic target_key."""
-    return _remap_target_key_impl(target_type, target_key, dup_id, canon_id)

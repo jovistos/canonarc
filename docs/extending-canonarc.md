@@ -207,12 +207,12 @@ Implement `resolve(text, explicit_mentions, entities, aliases, *, lang=None) -> 
 To back `canonarc` with PostgreSQL, DuckDB, or a remote store instead of SQLite:
 
 1. Implement the `StorageBackend` protocol from `canonarc.store.protocols`:
-   - 7 typed repositories: `timelines` (`TimelineRepo`), `graph` (`GraphRepo`), `epistemics` (`EpistemicRepo`), `episodes` (`EpisodeRepo`), `voice` (`VoiceRepo`), `checkpoints` (`CheckpointRepo`), `metadata` (`MetadataRepo`).
+   - 8 typed repositories: `timelines` (`TimelineRepo`), `graph` (`GraphRepo`), `epistemics` (`EpistemicRepo`, including `resolve_watermarked_graph`), `episodes` (`EpisodeRepo`), `voice` (`VoiceRepo`), `commitments` (`CommitmentRepo`), `checkpoints` (`CheckpointRepo`), `metadata` (`MetadataRepo`).
+   - `revision_stamp()` and `list_mutation_steps(...)` directly on `StorageBackend`.
    - `transaction()` — atomic, **non-nested** context manager.
    - `close()` — releases connections.
 2. Optionally implement capability protocols:
    - `SnapshotExportableRepo` (enables `timeline.export_snapshot()`).
-   - `WatermarkedGraphRepo` (fast single-query watermark join; otherwise `resolve_pov` falls back to per-watermark graph lookups automatically).
    - `ReindexableRepo` (enables `world.reindex_embeddings()`).
 3. Pass your instance directly to `World(my_backend)`. The storage layer never imports `StepDelta`, `World`, or `Timeline` — all writes arrive as normalized `GraphPatch`, `EpisodeRecord`, `VoiceExemplar`, and `EpistemicUpdate` values.
 

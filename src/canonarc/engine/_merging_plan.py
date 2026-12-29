@@ -18,7 +18,6 @@ from ..models import (
 class _AliasMigrationPlan:
     aliases_to_add: list[AliasRecord]
     dup_aliases_to_tombstone: list[str]
-    other_alias_updates: dict[str, list[AliasRecord]]
 
 
 @dataclass
@@ -131,12 +130,9 @@ def _plan_alias_migration(
     for dup_alias in dup_aliases:
         _queue_alias(dup_alias, allow_canonical=dup_alias.lang is not None)
 
-    other_alias_updates: dict[str, list[AliasRecord]] = {}
-
     return _AliasMigrationPlan(
         aliases_to_add=aliases_to_add,
         dup_aliases_to_tombstone=[a.alias for a in dup_aliases],
-        other_alias_updates=other_alias_updates,
     )
 
 

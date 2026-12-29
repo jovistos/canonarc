@@ -3,16 +3,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from ..embedders import _CJK_CHAR_RE
-from ..models import ENTITY_KIND_PREFIXES
 from ..text_masking import mask_ignored_spans
-
-_ENTITY_ID_PREFIXES: tuple[str, ...] = (
-    *dict.fromkeys(f"{prefix}_" for prefix in ENTITY_KIND_PREFIXES.values()),
-    "ent_",
-)
-
-_LEADING_ARTICLES_RE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
+from ..text_units import CJK_CHAR_RE, phrase_boundary_regex
 
 _SCRIPT_ALIASES: dict[str, str] = {
     "latin": "latin",
@@ -87,9 +79,7 @@ _LETTER_TOKEN_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 
 def _phrase_pattern(phrase: str) -> str:
-    prefix = "" if _CJK_CHAR_RE.match(phrase[0]) else r"(?<!\w)"
-    suffix = "" if _CJK_CHAR_RE.match(phrase[-1]) else r"(?!\w)"
-    return rf"{prefix}{re.escape(phrase)}{suffix}"
+    return phrase_boundary_regex(phrase)
 
 
 def _extract_snippet(text: str, start: int, end: int, radius: int = 30) -> str:
@@ -98,20 +88,6 @@ def _extract_snippet(text: str, start: int, end: int, radius: int = 30) -> str:
     prefix = "..." if lo > 0 else ""
     suffix = "..." if hi < len(text) else ""
     return f"{prefix}{text[lo:hi]}{suffix}"
-
-
-def _normalize_label(text: str) -> str:
-    cleaned = re.sub(r"[\s_\-]+", " ", text.strip().lower()).strip()
-    return _LEADING_ARTICLES_RE.sub("", cleaned).strip()
-
-
-def _entity_id_slug(entity_id: str) -> str:
-    low = entity_id.strip().lower()
-    for prefix in _ENTITY_ID_PREFIXES:
-        if low.startswith(prefix):
-            low = low[len(prefix) :]
-            break
-    return _normalize_label(low)
 
 
 def _normalize_script_name(script: str) -> str:
@@ -166,7 +142,7 @@ def _char_script(ch: str) -> str | None:
         return "hangul"
     if 0x0E00 <= cp <= 0x0E7F:
         return "thai"
-    if _CJK_CHAR_RE.match(ch):
+    if CJK_CHAR_RE.match(ch):
         return "han"
 
     name = unicodedata.name(ch, "")

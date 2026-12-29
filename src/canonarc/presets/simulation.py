@@ -7,7 +7,6 @@ from .formatting import (
     _format_episode_awareness_tags,
     _order_episodes,
     _scene_agent_ids,
-    _validate_episode_ordering,
 )
 
 
@@ -22,10 +21,12 @@ class SimulationAdapter(BasePromptAdapter):
         show_awareness: bool = True,
         show_ignorant: bool = False,
     ) -> None:
-        self.include_background_edges: bool = include_background_edges
-        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_awareness: bool = show_awareness
-        self.show_ignorant: bool = show_ignorant
+        super().__init__(
+            include_background_edges=include_background_edges,
+            order_episodes_by=order_episodes_by,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+        )
 
     def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"=== Agent Simulation State (Tick {ctx.step}) ==="]
@@ -79,7 +80,7 @@ class SimulationAdapter(BasePromptAdapter):
             "caused_by_episode_id='<ep_id>')`.\n"
             "   - Use `relation_type='facade'` ONLY when an agent deliberately displays a deceptive public posture that differs from their true `stance`.\n"
             "3. **Episodes (`episodes`) — Single Primary Event & Strict Witness Scoping**:\n"
-            "   - Emit at most **1 primary `EpisodeRecord`** for the main event in the tick.\n"
+            "   - Emit at most **1 primary `EpisodeInput`** for the main event in the tick.\n"
             "   - **CRITICAL Witness Rule**: Every agent in `participants` or `witnesses` is granted direct knowledge of the event. "
             "NEVER include sleeping, absent, or unaware agents in `participants` or `witnesses`, "
             "and NEVER emit a `testimony`-sourced `EpistemicUpdate` for an absent/sleeping agent claiming they observed the event. "

@@ -5,9 +5,9 @@ from collections.abc import Sequence
 
 from rapidfuzz import fuzz
 
-from ..embedders import _CJK_CHAR_RE
+from ..lexical import VOWELS, build_name_stems
 from ..models import AliasRecord, EntityRecord, ResolvedMention
-from ..resolver import _VOWELS, DefaultLexicalResolver
+from ..text_units import CJK_CHAR_RE
 from .models import VerificationDimension, VerificationIssue, VerificationSeverity, VerifyContext, make_issue
 from .text_utils import (
     _extract_snippet,
@@ -165,11 +165,11 @@ class TargetTermComplianceRule:
             if lower_tok == ref_word_lower:
                 return True
 
-        if _CJK_CHAR_RE.match(ref_word_lower[0]):
+        if CJK_CHAR_RE.match(ref_word_lower[0]):
             return False
 
         if 3 <= len(ref_word_lower) <= 6:
-            stems = DefaultLexicalResolver._short_name_stems(ref_word_lower)
+            stems = build_name_stems(ref_word_lower, max_length=6)
             for raw_tok, lower_tok, _, _ in raw_token_spans:
                 if not raw_tok or not raw_tok[0].isupper():
                     continue
@@ -184,7 +184,7 @@ class TargetTermComplianceRule:
         if fuzzy_stem_threshold is not None and len(ref_word_lower) >= 5:
             stem = (
                 ref_word_lower[:-1]
-                if ref_word_lower[-1] in _VOWELS
+                if ref_word_lower[-1] in VOWELS
                 else ref_word_lower
             )
             if len(stem) >= 4:

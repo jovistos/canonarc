@@ -96,16 +96,34 @@ def detect_recently_joined_participants(
         return []
 
     start_s = max(1, step - window_steps + 1)
+    # Cache each step's location map once across the window instead of fetching
+    # step-1 and step twice per iteration.
+    locations_by_step: dict[int, dict[str, Any]] = {
+        step: {
+            e.entity_id: e.state.get("location_id")
+            for e in curr_entities
+            if e.kind in kind_set
+        }
+    }
+    for s in range(start_s - 1, step):
+        locations_by_step[s] = {
+            e.entity_id: e.state.get("location_id")
+            for e in timeline.snapshot(s).entities
+            if e.kind in kind_set
+        }
+
+    clean_speakers = dedup_ids(speakers)
     recently_joined: set[str] = set()
     for s in range(start_s, step + 1):
-        step_joined = detect_joining_participants(
-            timeline,
-            s,
-            location_id=location_id,
-            speakers=speakers if s == step else (),
-            agent_kinds=agent_kinds,
-        )
-        recently_joined.update(step_joined)
+        prev_locs = locations_by_step[s - 1]
+        curr_locs = locations_by_step[s]
+        for eid, loc in curr_locs.items():
+            if loc == location_id and prev_locs.get(eid) != location_id:
+                recently_joined.add(eid)
+        if s == step:
+            for spk in clean_speakers:
+                if prev_locs.get(spk) != location_id:
+                    recently_joined.add(spk)
 
     return sorted(recently_joined & curr_present)
 
@@ -198,16 +216,40 @@ def _resolve_step_presence(
     max_step = ordered_steps[-1]
 
     if source in ("location", "combined"):
-        for s in ordered_steps:
-            entities = timeline.snapshot(s).entities
-            for e in entities:
+        min_step = ordered_steps[0]
+        mutation_steps = sorted(
+            {
+                min_step,
+                *(
+                    s
+                    for s in timeline.list_mutation_steps(min_step, max_step)
+                    if min_step <= s <= max_step
+                ),
+            }
+        )
+        present_at_mutation: dict[int, set[str]] = {}
+        for m_step in mutation_steps:
+            present_now: set[str] = set()
+            for e in timeline.snapshot(m_step, include_edges=False).entities:
                 entity_kinds[e.entity_id] = e.kind
                 if e.kind in kind_set:
                     universe.add(e.entity_id)
                     if e.state.get("location_id") == location_id:
-                        per_step_present[s].add(e.entity_id)
+                        present_now.add(e.entity_id)
+            present_at_mutation[m_step] = present_now
+
+        mut_idx = 0
+        current_present: set[str] = present_at_mutation[mutation_steps[0]]
+        for s in ordered_steps:
+            while (
+                mut_idx + 1 < len(mutation_steps)
+                and mutation_steps[mut_idx + 1] <= s
+            ):
+                mut_idx += 1
+                current_present = present_at_mutation[mutation_steps[mut_idx]]
+            per_step_present[s].update(current_present)
     else:
-        for e in timeline.snapshot(max_step).entities:
+        for e in timeline.snapshot(max_step, include_edges=False).entities:
             entity_kinds[e.entity_id] = e.kind
             if e.kind in kind_set:
                 universe.add(e.entity_id)

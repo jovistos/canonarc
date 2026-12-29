@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import http.client
 import json
 import os
-import time
-import urllib.error
+import threading
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .._http_json import HTTPStatusError, request_json
 from ..models import StepDelta
 from .callable import CallableExtractor
 from .usage import TokenUsage, load_dotenv, record_usage, suppress_usage_recording
@@ -48,7 +47,11 @@ def resolve_lmstudio_model(
         pass
 
     try:
-        v1_url = f"{clean_base}/models" if clean_base.endswith("/v1") else f"{clean_base}/v1/models"
+        v1_url = (
+            f"{clean_base}/models"
+            if clean_base.endswith("/v1")
+            else f"{clean_base}/v1/models"
+        )
         req_v1 = urllib.request.Request(v1_url, method="GET")
         with urllib.request.urlopen(req_v1, timeout=timeout) as resp:
             data_v1 = json.loads(resp.read().decode("utf-8")).get("data") or []
@@ -68,7 +71,6 @@ def resolve_lmstudio_model(
 class OpenAICompatibleExtractor:
     """Zero-dependency HTTP extractor for DeepSeek, OpenAI, LM Studio, LiteLLM, vLLM, or Ollama."""
 
-    # Marks this adapter as emitting authoritative ``record_usage`` events.
     emits_usage: bool = True
 
     def __init__(
@@ -91,6 +93,7 @@ class OpenAICompatibleExtractor:
         headers: dict[str, str] | None = None,
         on_usage: Callable[[TokenUsage], None] | None = None,
     ) -> None:
+        self._lock = threading.RLock()
         self.base_url = base_url.rstrip("/")
         if model is None or str(model).strip().lower() in ("", "auto", "default"):
             if "1234" in self.base_url or "lmstudio" in self.base_url.lower():
@@ -131,7 +134,6 @@ class OpenAICompatibleExtractor:
         max_retries: int = 2,
         dotenv_path: str | Path = ".env",
     ) -> OpenAICompatibleExtractor:
-        """Creates an OpenAICompatibleExtractor for LM Studio."""
         load_dotenv(dotenv_path)
         resolved_url: str = (
             base_url or os.environ.get("LMSTUDIO_BASE_URL") or "http://localhost:1234/v1"
@@ -167,7 +169,6 @@ class OpenAICompatibleExtractor:
         max_retries: int = 2,
         dotenv_path: str | Path = ".env",
     ) -> OpenAICompatibleExtractor:
-        """Creates an OpenAICompatibleExtractor pre-configured for Google Gemini (default: gemini-4-hydrogen)."""
         load_dotenv(dotenv_path)
         resolved_key = (
             api_key
@@ -210,9 +211,12 @@ class OpenAICompatibleExtractor:
         max_retries: int = 2,
         dotenv_path: str | Path = ".env",
     ) -> OpenAICompatibleExtractor:
-        """Creates an OpenAICompatibleExtractor pre-configured for DeepSeek Flash / DeepSeek API."""
         load_dotenv(dotenv_path)
-        resolved_key = api_key or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        resolved_key = (
+            api_key
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
         resolved_url: str = (
             base_url or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
         )
@@ -242,7 +246,9 @@ class OpenAICompatibleExtractor:
         temperature: float | None = None,
         reasoning_effort: str | None = None,
     ) -> tuple[str, TokenUsage]:
-        """Executes a JSON-mode chat completion and returns (content_str, token_usage)."""
+        with self._lock:
+            cur_model = self.model
+            cur_format = self.response_format
         body_dict: dict[str, Any] = {
             "temperature": self.temperature if temperature is None else temperature,
             "messages": [
@@ -250,98 +256,70 @@ class OpenAICompatibleExtractor:
                 {"role": "user", "content": prompt},
             ],
         }
-        if self.model and self.model not in ("auto", "default"):
-            body_dict["model"] = self.model
-        if self.response_format is not None:
-            body_dict["response_format"] = self.response_format
+        if cur_model and cur_model not in ("auto", "default"):
+            body_dict["model"] = cur_model
+        if cur_format is not None:
+            body_dict["response_format"] = cur_format
         effective_max_tokens = self.max_tokens if max_tokens is None else max_tokens
         if effective_max_tokens is not None:
             body_dict["max_tokens"] = effective_max_tokens
-        effective_effort = self.reasoning_effort if reasoning_effort is None else reasoning_effort
+        effective_effort = (
+            self.reasoning_effort if reasoning_effort is None else reasoning_effort
+        )
         if effective_effort is not None:
             body_dict["reasoning_effort"] = effective_effort
 
-        req_headers = {"Content-Type": "application/json", **self.headers}
+        req_headers = dict(self.headers)
         if self.api_key:
             req_headers.setdefault("Authorization", f"Bearer {self.api_key}")
 
-        def _send(payload_dict: dict[str, Any]) -> tuple[dict[str, Any], float]:
-            payload = json.dumps(payload_dict).encode("utf-8")
-            req = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
-                data=payload,
-                headers=req_headers,
-                method="POST",
-            )
-            t0 = time.perf_counter()
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                parsed_body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-            return parsed_body, (time.perf_counter() - t0) * 1000.0
-
-        transient_codes = {429, 500, 502, 503, 504}
-        max_http_attempts = 4
-        for http_attempt in range(max_http_attempts):
-            try:
-                body, elapsed_ms = _send(body_dict)
-                break
-            except urllib.error.HTTPError as exc:
-                err_text = ""
-                try:
-                    err_text = exc.read().decode("utf-8", errors="replace")
-                except Exception:  # noqa: BLE001, S110
-                    pass
-                if exc.code == 400 and "response_format" in body_dict and "response_format" in err_text:
-                    self.response_format = None
-                    body_dict.pop("response_format", None)
-                    body, elapsed_ms = _send(body_dict)
-                    break
-                if (
-                    exc.code in transient_codes
-                    and http_attempt + 1 < max_http_attempts
-                    and "limit: 0" not in err_text
-                ):
-                    time.sleep(2.0 * (2 ** http_attempt))
-                    continue
-                raise RuntimeError(
-                    f"HTTP {exc.code} from {self.base_url}/chat/completions: {err_text}"
-                ) from exc
-            except (
-                urllib.error.URLError,
-                OSError,
-                TimeoutError,
-                http.client.HTTPException,
+        def _on_http_error(code: int, err_text: str) -> dict[str, Any] | None:
+            if (
+                code == 400
+                and "response_format" in body_dict
+                and "response_format" in err_text
             ):
-                # DeepSeek and other gateways occasionally drop a keep-alive
-                # connection mid-response (RemoteDisconnected).  Treat that like
-                # the retryable HTTP codes above instead of aborting the run.
-                if http_attempt + 1 < max_http_attempts:
-                    time.sleep(2.0 * (2 ** http_attempt))
-                    continue
-                raise
+                with self._lock:
+                    self.response_format = None
+                fallback = dict(body_dict)
+                fallback.pop("response_format", None)
+                return fallback
+            return None
 
-        if body.get("model") and self.model in ("", "auto", "default", "local-model"):
-            self.model = str(body["model"])
+        try:
+            body, elapsed_ms = request_json(
+                f"{self.base_url}/chat/completions",
+                method="POST",
+                payload=body_dict,
+                headers=req_headers,
+                timeout=self.timeout,
+                on_http_error=_on_http_error,
+            )
+        except HTTPStatusError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+        with self._lock:
+            if body.get("model") and self.model in (
+                "",
+                "auto",
+                "default",
+                "local-model",
+            ):
+                self.model = str(body["model"])
+            active_model = self.model
+
         choices = body.get("choices") or []
         if not choices:
             raise RuntimeError("OpenAI-compatible endpoint returned no choices.")
         usage = TokenUsage.from_api_usage(body.get("usage"), latency_ms=elapsed_ms)
-        self.last_usage = usage
-        self.total_usage.add(usage)
+        with self._lock:
+            self.last_usage = usage
+            self.total_usage.add(usage)
         if self.on_usage is not None:
             self.on_usage(TokenUsage.from_dict(usage.to_dict()))
-        record_usage(usage, model=self.model)
+        record_usage(usage, model=active_model)
         content = str(choices[0].get("message", {}).get("content", ""))
         return content, usage
-
-    def _call_api(
-        self,
-        prompt: str,
-        schema: dict[str, Any],
-        *,
-        system_prompt: str | None = None,
-    ) -> str:
-        content, _ = self.call_json_api(prompt, system_prompt=system_prompt)
-        return content
 
     def extract_delta(
         self,
@@ -349,21 +327,24 @@ class OpenAICompatibleExtractor:
         user_prompt: str,
         scene_text: str,
     ) -> StepDelta:
-        def _messages_fn(sys_prompt: str, usr_prompt: str, schema: dict[str, Any]) -> str:
-            return self._call_api(usr_prompt, schema, system_prompt=sys_prompt)
+        def _messages_fn(
+            sys_prompt: str, usr_prompt: str, _schema: dict[str, Any]
+        ) -> str:
+            content, _ = self.call_json_api(usr_prompt, system_prompt=sys_prompt)
+            return content
 
-        helper = CallableExtractor(messages_fn=_messages_fn, max_retries=self.max_retries)
+        helper = CallableExtractor(
+            messages_fn=_messages_fn, max_retries=self.max_retries
+        )
         try:
-            # The helper's inner call_json_api invocations are suppressed:
-            # this extractor emits one authoritative event below.
             with suppress_usage_recording():
                 delta = helper.extract_delta(system_prompt, user_prompt, scene_text)
         finally:
-            self.last_usage.retry_count += helper.last_retries
-            self.last_usage.validation_errors += helper.last_validation_errors
-            self.total_usage.retry_count += helper.last_retries
-            self.total_usage.validation_errors += helper.last_validation_errors
-            # Emit the aggregate usage for the whole extraction (all retry attempts),
-            # while keeping the legacy cumulative counters above unchanged.
-            record_usage(helper.last_usage, model=self.model)
+            with self._lock:
+                self.last_usage.retry_count += helper.last_retries
+                self.last_usage.validation_errors += helper.last_validation_errors
+                self.total_usage.retry_count += helper.last_retries
+                self.total_usage.validation_errors += helper.last_validation_errors
+                active_model = self.model
+            record_usage(helper.last_usage, model=active_model)
         return delta
