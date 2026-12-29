@@ -286,6 +286,12 @@ class Timeline:
             record_type=record_type,
         )
 
+    def list_mutation_steps(self, start_step: int, end_step: int) -> list[int]:
+        """Returns sorted steps in ``[start_step, end_step]`` that contain committed mutations."""
+        return self._runtime.store.list_mutation_steps(
+            self.timeline_id, start_step=int(start_step), end_step=int(end_step)
+        )
+
     def export_snapshot(self, target_path: str | Path, *, at_step: int) -> Path:
         repo = self._runtime.store.timelines
         if not isinstance(repo, SnapshotExportableRepo):
@@ -314,13 +320,11 @@ class SpeculativeTimeline(Timeline):
         *,
         overlay: SpeculativeStoreOverlay,
         root_runtime: EngineContext,
-        base_runtime: EngineContext,
         label: str | None = None,
     ) -> None:
         super().__init__(runtime, timeline_id)
         self._overlay = overlay
         self._root_runtime = root_runtime
-        self._base_runtime = base_runtime
         self._label = label
 
     @classmethod
@@ -364,7 +368,6 @@ class SpeculativeTimeline(Timeline):
             spec_id,
             overlay=overlay,
             root_runtime=root_runtime,
-            base_runtime=timeline._runtime,
             label=label,
         )
 
@@ -395,7 +398,7 @@ class SpeculativeTimeline(Timeline):
         exc_val: object,
         exc_tb: object,
     ) -> None:
-        if not self._overlay._promoted and not self._overlay._persisted:
+        if not self._overlay.is_finalized:
             self._overlay.discard()
 
 

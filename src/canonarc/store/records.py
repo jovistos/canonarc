@@ -34,6 +34,7 @@ class BeliefRow:
     believed_embedding: bytes
     metadata: dict[str, Any] = field(default_factory=dict)
     queried_chain: list[str] = field(default_factory=list)
+    group_members: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -189,15 +190,3 @@ def commitment_visible_to(
     if observer_filter.mode == "all":
         return all(bool(chain_agents) and chain_agents.issubset(allowed) for chain_agents in agents_per_chain)
     return any(bool(chain_agents) and chain_agents.issubset(allowed) for chain_agents in agents_per_chain)
-
-
-def commitment_is_active_at(
-    record: CommitmentRecord,
-    cutoff_step: int | None,
-) -> bool:
-    """Returns True when a commitment is open and not expired at ``cutoff_step``."""
-    if record.status != "open":
-        return False
-    if cutoff_step is not None and record.valid_until_step is not None:
-        return int(cutoff_step) < int(record.valid_until_step)
-    return True

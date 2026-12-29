@@ -1,27 +1,28 @@
+"""Argparse subcommand registration for the ``canonarc`` CLI."""
+
 from __future__ import annotations
 
 import argparse
 
-from ._cli_commands import (
-    _cmd_diff,
-    _cmd_duplicates,
-    _cmd_epistemic_diff,
-    _cmd_export,
-    _cmd_history,
-    _cmd_import,
-    _cmd_inspect,
-    _cmd_merge,
-    _cmd_trace_gaps,
-    _cmd_tree,
-    _cmd_verify,
+from .bible_cmds import cmd_export, cmd_import
+from .inspect_cmds import (
+    cmd_diff,
+    cmd_epistemic_diff,
+    cmd_history,
+    cmd_inspect,
+    cmd_trace_gaps,
+    cmd_tree,
 )
+from .verify_cmds import cmd_duplicates, cmd_merge, cmd_verify
 
 
-def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def register_inspection_parsers(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_tree = sub.add_parser("tree", help="Render the branching timeline tree.")
     p_tree.add_argument("db_path", help="Path to SQLite database file.")
     p_tree.add_argument("--json", action="store_true", help="Output JSON.")
-    p_tree.set_defaults(func=_cmd_tree)
+    p_tree.set_defaults(func=cmd_tree)
 
     p_inspect = sub.add_parser("inspect", help="Inspect world state at a timeline step.")
     p_inspect.add_argument("db_path", help="Path to SQLite database file.")
@@ -42,7 +43,7 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
     )
     p_inspect.add_argument("--text", default="", help="Optional scene cue text.")
     p_inspect.add_argument("--json", action="store_true", help="Output JSON.")
-    p_inspect.set_defaults(func=_cmd_inspect)
+    p_inspect.set_defaults(func=cmd_inspect)
 
     p_ediff = sub.add_parser(
         "epistemic-diff",
@@ -71,7 +72,7 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
         help="Epistemic default policy (default: open).",
     )
     p_ediff.add_argument("--json", action="store_true", help="Output JSON.")
-    p_ediff.set_defaults(func=_cmd_epistemic_diff)
+    p_ediff.set_defaults(func=cmd_epistemic_diff)
 
     p_trace = sub.add_parser(
         "trace-gaps",
@@ -96,7 +97,7 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
         help="Comparison perspective (default: subjective).",
     )
     p_trace.add_argument("--json", action="store_true", help="Output JSON.")
-    p_trace.set_defaults(func=_cmd_trace_gaps)
+    p_trace.set_defaults(func=cmd_trace_gaps)
 
     p_diff = sub.add_parser("diff", help="Diff active world state between two timelines.")
     p_diff.add_argument("db_path", help="Path to SQLite database file.")
@@ -104,7 +105,7 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
     p_diff.add_argument("timeline_b", help="Second timeline ID.")
     p_diff.add_argument("--step", type=int, required=True, help="Step at which to compare.")
     p_diff.add_argument("--json", action="store_true", help="Output JSON.")
-    p_diff.set_defaults(func=_cmd_diff)
+    p_diff.set_defaults(func=cmd_diff)
 
     p_hist = sub.add_parser("history", help="Print revision trajectory for a subject_key.")
     p_hist.add_argument("db_path", help="Path to SQLite database file.")
@@ -112,10 +113,12 @@ def _register_inspection_parsers(sub: argparse._SubParsersAction[argparse.Argume
     p_hist.add_argument("--timeline", default="main", help="Timeline ID (default: main).")
     p_hist.add_argument("--type", default=None, help="Record type filter (entity|edge|alias).")
     p_hist.add_argument("--json", action="store_true", help="Output JSON.")
-    p_hist.set_defaults(func=_cmd_history)
+    p_hist.set_defaults(func=cmd_history)
 
 
-def _register_export_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _register_export_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_export = sub.add_parser("export", help="Export Series Bible to CSV, JSON, or Markdown.")
     p_export.add_argument("db_path", help="Path to SQLite database file.")
     p_export.add_argument("output_path", help="Output file path (or '-' for stdout).")
@@ -153,10 +156,12 @@ def _register_export_parser(sub: argparse._SubParsersAction[argparse.ArgumentPar
     )
     p_export.add_argument("--excel-bom", action="store_true", help="Write UTF-8 BOM for Excel CSV compatibility.")
     p_export.add_argument("--json", action="store_true", help="Output export metadata as JSON.")
-    p_export.set_defaults(func=_cmd_export)
+    p_export.set_defaults(func=cmd_export)
 
 
-def _register_import_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _register_import_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_import = sub.add_parser("import", help="Sync a CSV or JSON Series Bible into the database.")
     p_import.add_argument("db_path", help="Path to SQLite database file.")
     p_import.add_argument("input_path", help="Path to CSV or JSON Bible file.")
@@ -199,15 +204,19 @@ def _register_import_parser(sub: argparse._SubParsersAction[argparse.ArgumentPar
     )
     p_import.add_argument("--dry-run", action="store_true", help="Preview diff without modifying the database.")
     p_import.add_argument("--json", action="store_true", help="Output sync report as JSON.")
-    p_import.set_defaults(func=_cmd_import)
+    p_import.set_defaults(func=cmd_import)
 
 
-def _register_bible_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def register_bible_parsers(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     _register_export_parser(sub)
     _register_import_parser(sub)
 
 
-def _register_verify_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _register_verify_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_audit = sub.add_parser("verify", help="Run unified dimension-weighted verification rules.")
     p_audit.add_argument("db_path", help="Path to SQLite database file.")
     p_audit.add_argument("--timeline", default="main", help="Timeline ID (default: main).")
@@ -253,11 +262,17 @@ def _register_verify_parser(sub: argparse._SubParsersAction[argparse.ArgumentPar
         action="store_true",
         help="Write UTF-8 BOM for Excel CSV compatibility when exporting CSV.",
     )
-    p_audit.add_argument("--json", action="store_true", help="Output verification report as JSON (alias for --format json).")
-    p_audit.set_defaults(func=_cmd_verify)
+    p_audit.add_argument(
+        "--json",
+        action="store_true",
+        help="Output verification report as JSON (alias for --format json).",
+    )
+    p_audit.set_defaults(func=cmd_verify)
 
 
-def _register_duplicates_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _register_duplicates_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_dups = sub.add_parser(
         "duplicates",
         help="Scan all active entities for near-duplicate merge candidates (read-only).",
@@ -277,10 +292,12 @@ def _register_duplicates_parser(sub: argparse._SubParsersAction[argparse.Argumen
         help="Also compare entity names across different kinds (e.g. character vs location).",
     )
     p_dups.add_argument("--json", action="store_true", help="Output candidates as JSON.")
-    p_dups.set_defaults(func=_cmd_duplicates)
+    p_dups.set_defaults(func=cmd_duplicates)
 
 
-def _register_merge_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _register_merge_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_merge = sub.add_parser(
         "merge",
         help="Atomically merge a duplicate entity into a canonical entity.",
@@ -308,10 +325,19 @@ def _register_merge_parser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_merge.add_argument("--reason", default=None, help="Optional provenance reason recorded on revisions.")
     p_merge.add_argument("--dry-run", action="store_true", help="Preview merge without modifying the database.")
     p_merge.add_argument("--json", action="store_true", help="Output merge report as JSON.")
-    p_merge.set_defaults(func=_cmd_merge)
+    p_merge.set_defaults(func=cmd_merge)
 
 
-def _register_verify_and_merge_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def register_verify_and_merge_parsers(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     _register_verify_parser(sub)
     _register_duplicates_parser(sub)
     _register_merge_parser(sub)
+
+
+__all__ = [
+    "register_bible_parsers",
+    "register_inspection_parsers",
+    "register_verify_and_merge_parsers",
+]

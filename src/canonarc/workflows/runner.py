@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..engine.config import RetrievalQuery, StepCoordinates
-from ..engine.timeline import SpeculativeTimeline, Timeline
+from ..engine.timeline import Timeline
 from ..engine.transaction import StepTransaction
 from ..extractors import DeltaExtractor, UsageCollector
 from ..models import (
@@ -19,8 +19,13 @@ from ..models import (
     StepDelta,
     VerificationScorecard,
 )
-from ..presets.intent_adapter import SituatedPromptAdapter, format_situated_block
 from ..verify import VerificationService
+from ._best_of_n import (
+    BestOfNRunResult,
+    CandidateEvaluation,
+    VerificationBlockedError,
+    run_best_of_n_impl,
+)
 from .extraction import (
     ExtractionConfig,
     PromptAdapter,
@@ -32,15 +37,16 @@ from .extraction import (
 from .intent import (
     IntentSynthesisMode,
     IntentSynthesizer,
+    SituatedPromptAdapter,
     apply_intent_to_context,
     build_situated_digest,
+    format_situated_block,
 )
 from .traces import (
     DraftVerificationTrace,
     KnownEntityScope,
     StepTrace,
     VoiceHarvestTrace,
-    _build_transaction_usage_summary,
 )
 
 DraftSanitizer = Callable[[StepContext, str, VerificationScorecard], str]
@@ -77,48 +83,6 @@ class PreparedTurn:
     usage: UsageCollector
 
 
-@dataclass(frozen=True)
-class CandidateEvaluation:
-    """Verification outcome for one speculative best-of-N candidate."""
-
-    index: int
-    draft_text: str
-    scorecard: VerificationScorecard
-    speculative_trace: StepTrace | None
-
-
-@dataclass(frozen=True)
-class BestOfNRunResult:
-    """Result of evaluating several candidates in isolated speculative branches."""
-
-    winner_index: int | None
-    winner_text: str | None
-    commit: CommitResult | None
-    trace: StepTrace | None
-    candidates: tuple[CandidateEvaluation, ...]
-
-
-class VerificationBlockedError(RuntimeError):
-    """Raised when draft verification rejects a commit.
-
-    ``scorecard`` contains the failing verification result and ``trace`` records
-    the rolled-back workflow attempt (including every verification attempt).
-    """
-
-    def __init__(
-        self,
-        scorecard: VerificationScorecard,
-        trace: StepTrace | None = None,
-    ) -> None:
-        self.scorecard = scorecard
-        self.trace = trace
-        super().__init__(
-            "Verification blocked commit: "
-            f"{scorecard.error_count} error(s), {scorecard.warning_count} warning(s), "
-            f"overall={scorecard.overall_score:.3f}"
-        )
-
-
 @dataclass(slots=True)
 class _VoiceStats:
     candidates_extracted: int = 0
@@ -126,16 +90,6 @@ class _VoiceStats:
     gate2_rejected: int = 0
     harvested_count: int = 0
     harvested_ids: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class _CandidateBranch:
-    index: int
-    draft_text: str
-    timeline: SpeculativeTimeline
-    scorecard: VerificationScorecard
-    trace: StepTrace | None = None
-    commit: CommitResult | None = None
 
 
 class StepRunner:
@@ -192,16 +146,16 @@ class StepRunner:
             )
         if self.extractor is None:
             raise ValueError("No DeltaExtractor configured on StepRunner.")
+        inc_edges = _needs_snapshot_edges(self.timeline.policy, self.extraction)
+        inc_episodes = _needs_snapshot_episodes(self.timeline.policy, self.extraction)
+        pre_step = max(0, ctx.step - 1)
+        pre_snapshot = self.timeline.snapshot(
+            pre_step,
+            include_edges=inc_edges,
+            include_episodes=inc_episodes,
+        )
         system_prompt, user_prompt = build_extraction_messages_impl(
-            self.timeline.snapshot(
-                max(0, ctx.step - 1),
-                include_edges=_needs_snapshot_edges(
-                    self.timeline.policy, self.extraction
-                ),
-                include_episodes=_needs_snapshot_episodes(
-                    self.timeline.policy, self.extraction
-                ),
-            ),
+            pre_snapshot,
             self.timeline.policy,
             ctx,
             scene_text,
@@ -219,16 +173,20 @@ class StepRunner:
         with collector.stage("extraction"):
             raw = self.extractor.extract_delta(system_prompt, user_prompt, scene_text)
         fuzzy: list[FuzzyEntityMatch] = []
-        normalized = normalize_delta_impl(
-            self.timeline.snapshot(
+        norm_snapshot = (
+            pre_snapshot
+            if (
+                pre_step == ctx.step
+                or not self.timeline.list_mutation_steps(ctx.step, ctx.step)
+            )
+            else self.timeline.snapshot(
                 ctx.step,
-                include_edges=_needs_snapshot_edges(
-                    self.timeline.policy, self.extraction
-                ),
-                include_episodes=_needs_snapshot_episodes(
-                    self.timeline.policy, self.extraction
-                ),
-            ),
+                include_edges=inc_edges,
+                include_episodes=inc_episodes,
+            )
+        )
+        normalized = normalize_delta_impl(
+            norm_snapshot,
             raw,
             step=ctx.step,
             matches_out=fuzzy,
@@ -433,10 +391,11 @@ class StepRunner:
                     if not scorecard.passed:
                         raise VerificationBlockedError(scorecard)
 
+                eff_prev_text = prev_text or tx.prev_text
                 outcome = self.extract_delta(
                     ctx,
                     scene_text,
-                    prev_text=prev_text,
+                    prev_text=eff_prev_text,
                     next_text=next_text,
                     known_entity_scope=known_entity_scope,
                     max_roster_entities=max_roster_entities,
@@ -451,7 +410,7 @@ class StepRunner:
                         scene_text=scene_text,
                         ctx=ctx,
                         query=query,
-                        prev_text=prev_text,
+                        prev_text=eff_prev_text,
                         next_text=next_text,
                         outcome=outcome,
                         usage=usage,
@@ -504,165 +463,18 @@ class StepRunner:
         promote_winner: bool = True,
         prepared_turn: PreparedTurn | None = None,
     ) -> BestOfNRunResult:
-        """Evaluates candidates in isolated speculative branches and promotes the best.
-
-        Every branch performs read-only verification of its candidate.  With
-        ``extract_on_candidates=True`` each candidate is also extracted and staged in
-        its own branch; otherwise extraction and optional voice harvesting happen only
-        for the winning candidate after selection.  Losing branches are discarded
-        without touching base storage.
-        """
-        texts = list(candidate_texts)
-        if not texts:
-            raise ValueError("candidate_texts must not be empty.")
-
-        branches: list[_CandidateBranch] = []
-        evaluations: list[CandidateEvaluation] = []
-        opened_speculations: list[SpeculativeTimeline] = []
-
-        try:
-            for index, candidate in enumerate(texts):
-                # Open the branch without a context manager: the winner is
-                # promoted during evaluation, and the ``finally`` below discards
-                # every branch once the full candidate set has been processed.
-                spec_tl = self.timeline.speculate()
-                opened_speculations.append(spec_tl)
-                trace: StepTrace | None
-                if extract_on_candidates:
-                    branch_runner = self._runner_for(
-                        spec_tl,
-                        on_verify_failure="raise",
-                        sanitizer=None,
-                    )
-                    try:
-                        result = branch_runner.run_step(
-                            step,
-                            candidate,
-                            query=query,
-                            coordinates=coordinates,
-                            draft_text=candidate,
-                            verify_draft=True,
-                            harvest_voice=harvest_voice,
-                            prepared_turn=prepared_turn,
-                        )
-                        trace = result.trace
-                        scorecard = self._scorecard_from_trace(trace)
-                        commit = result.commit
-                    except VerificationBlockedError as exc:
-                        trace = exc.trace
-                        scorecard = exc.scorecard
-                        commit = None
-                else:
-                    branch_runner = self._runner_for(
-                        spec_tl,
-                        on_verify_failure="raise",
-                        sanitizer=None,
-                    )
-                    trace = branch_runner._run_verification_only(
-                        step,
-                        candidate,
-                        query=query,
-                        coordinates=coordinates,
-                        prepared_turn=prepared_turn,
-                    )
-                    scorecard = self._scorecard_from_trace(trace)
-                    commit = None
-
-                if trace is None:
-                    raise RuntimeError(
-                        "Verification failure did not produce a speculative trace."
-                    )
-
-                branch = _CandidateBranch(
-                    index=index,
-                    draft_text=candidate,
-                    timeline=spec_tl,
-                    scorecard=scorecard,
-                    trace=trace,
-                    commit=commit,
-                )
-                branches.append(branch)
-                evaluations.append(
-                    CandidateEvaluation(
-                        index=index,
-                        draft_text=candidate,
-                        scorecard=scorecard,
-                        speculative_trace=trace,
-                    )
-                )
-
-            passing = [branch for branch in branches if branch.scorecard.passed]
-            if passing:
-                winner = max(
-                    passing,
-                    key=lambda branch: (branch.scorecard.overall_score, -branch.index),
-                )
-            else:
-                winner = self._apply_zero_error_policy(
-                    step,
-                    branches,
-                    query=query,
-                    coordinates=coordinates,
-                    harvest_voice=harvest_voice,
-                    prepared_turn=prepared_turn,
-                )
-
-            result_trace = winner.trace
-            result_commit = winner.commit
-
-            if not extract_on_candidates and winner.commit is None:
-                # The winner was selected by a read-only verification pass; now run
-                # the single extraction (and optional voice harvest) on its branch.
-                final_runner = self._runner_for(
-                    winner.timeline,
-                    on_verify_failure="raise",
-                    sanitizer=None,
-                )
-                final_result = final_runner.run_step(
-                    step,
-                    winner.draft_text,
-                    query=query,
-                    coordinates=coordinates,
-                    draft_text=winner.draft_text,
-                    verify_draft=False,
-                    harvest_voice=harvest_voice,
-                    prepared_turn=prepared_turn,
-                )
-                result_commit = final_result.commit
-                if winner.trace is not None:
-                    result_trace = final_result.trace.model_copy(
-                        update={
-                            "verification_traces": list(
-                                winner.trace.verification_traces
-                            )
-                        }
-                    )
-                else:
-                    result_trace = final_result.trace
-
-            promoted = False
-            if promote_winner and result_commit is not None:
-                winner.timeline.promote()
-                promoted = True
-                parent_timeline_id = self.timeline.timeline_id
-                result_commit = result_commit.model_copy(
-                    update={"timeline_id": parent_timeline_id}
-                )
-                if result_trace is not None:
-                    result_trace = self._retarget_trace_timeline(
-                        result_trace, parent_timeline_id
-                    )
-
-            return BestOfNRunResult(
-                winner_index=winner.index,
-                winner_text=winner.draft_text,
-                commit=result_commit if promoted else None,
-                trace=result_trace,
-                candidates=tuple(evaluations),
-            )
-        finally:
-            for spec_tl in opened_speculations:
-                spec_tl.discard()
+        """Evaluates candidates in isolated speculative branches and promotes the best."""
+        return run_best_of_n_impl(
+            self,
+            step,
+            candidate_texts,
+            query=query,
+            coordinates=coordinates,
+            extract_on_candidates=extract_on_candidates,
+            harvest_voice=harvest_voice,
+            promote_winner=promote_winner,
+            prepared_turn=prepared_turn,
+        )
 
     # --- Step internals ---
 
@@ -763,81 +575,6 @@ class StepRunner:
             situated_intent=prepared_turn.intent if prepared_turn is not None else None,
         )
 
-    def _apply_zero_error_policy(
-        self,
-        step: int,
-        branches: Sequence[_CandidateBranch],
-        *,
-        query: RetrievalQuery | None,
-        coordinates: StepCoordinates | None,
-        harvest_voice: bool,
-        prepared_turn: PreparedTurn | None,
-    ) -> _CandidateBranch:
-        """Handles the all-failed case: sanitize the best branch or raise."""
-        best = max(
-            branches,
-            key=lambda branch: (branch.scorecard.overall_score, -branch.index),
-        )
-        if self.on_verify_failure != "sanitize" or self.sanitizer is None:
-            raise VerificationBlockedError(best.scorecard, best.trace)
-
-        branch_runner = self._runner_for(
-            best.timeline,
-            on_verify_failure="sanitize",
-            sanitizer=self.sanitizer,
-        )
-        result = branch_runner.run_step(
-            step,
-            best.draft_text,
-            query=query,
-            coordinates=coordinates,
-            draft_text=best.draft_text,
-            verify_draft=True,
-            harvest_voice=harvest_voice,
-            prepared_turn=prepared_turn,
-        )
-        best.trace = result.trace
-        best.commit = result.commit
-        best.scorecard = self._scorecard_from_trace(result.trace)
-        return best
-
-    @staticmethod
-    def _scorecard_from_trace(trace: StepTrace) -> VerificationScorecard:
-        if not trace.verification_traces:
-            raise RuntimeError(
-                "Expected a verification trace, but none was recorded for the candidate."
-            )
-        return trace.verification_traces[-1].scorecard
-
-    @staticmethod
-    def _retarget_trace_timeline(trace: StepTrace, timeline_id: str) -> StepTrace:
-        """Rewrites a promoted speculative trace's timeline references to the parent."""
-        retargeted_traces: list[DraftVerificationTrace] = []
-        for verification_trace in trace.verification_traces:
-            scorecard = verification_trace.scorecard
-            issues = tuple(
-                issue.model_copy(update={"timeline_id": timeline_id})
-                for issue in scorecard.issues
-            )
-            retargeted_traces.append(
-                verification_trace.model_copy(
-                    update={
-                        "scorecard": scorecard.model_copy(
-                            update={
-                                "timeline_id": timeline_id,
-                                "issues": issues,
-                            }
-                        )
-                    }
-                )
-            )
-        return trace.model_copy(
-            update={
-                "timeline_id": timeline_id,
-                "verification_traces": retargeted_traces,
-            }
-        )
-
     def _stage_voice_harvest(
         self,
         tx: StepTransaction,
@@ -894,50 +631,35 @@ class StepRunner:
         situated_intent: SituatedIntent | None = None,
     ) -> StepTrace:
         """Assembles the post-commit workflow trace."""
-        commit = tx.result
         duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
-
-        normalized = outcome.normalized_delta if outcome is not None else StepDelta()
-        delta_counts = {
-            "entities": len(normalized.entities),
-            "edges": len(normalized.edges),
-            "episodes": len(normalized.episodes),
-            "epistemic_updates": len(normalized.epistemic_updates),
-        }
-        return StepTrace(
+        staged_ids = list(voice.harvested_ids)
+        if not staged_ids and voice.harvested_count > 0 and tx.result is not None:
+            staged_ids = [
+                ex.exemplar_id for ex in tx.result.exemplars if ex.exemplar_id
+            ]
+        return StepTrace.from_transaction(
+            tx,
             timeline_id=self.timeline.timeline_id,
             step=step,
-            lang=tx.lang,
-            rerun_clean=rerun_clean,
-            status=tx.status,
-            content_hash=content_hash,
-            checkpoint_metadata=dict(checkpoint_metadata) if checkpoint_metadata else {},
             duration_ms=duration_ms,
-            context=tx.context.to_summary(),
+            rerun_clean=rerun_clean,
+            content_hash=content_hash,
+            checkpoint_metadata=checkpoint_metadata,
+            usage_events=usage.events,
             verification_traces=verification_traces,
+            raw_delta=outcome.raw_delta if outcome is not None else None,
+            staged_delta=outcome.normalized_delta if outcome is not None else None,
+            fuzzy_entity_matches=outcome.fuzzy_matches if outcome is not None else (),
             extraction_skipped_by_policy=bool(
                 outcome.skipped_by_policy if outcome is not None else False
             ),
-            raw_delta=outcome.raw_delta if outcome is not None else None,
-            staged_delta=normalized,
-            fuzzy_entity_matches=list(outcome.fuzzy_matches) if outcome is not None else [],
-            delta_counts=delta_counts,
             voice_harvest=VoiceHarvestTrace(
                 candidates_extracted=voice.candidates_extracted,
                 gate1_rejected=voice.gate1_rejected,
                 gate2_rejected=voice.gate2_rejected,
                 staged_count=voice.harvested_count,
-                staged_exemplar_ids=list(voice.harvested_ids),
+                staged_exemplar_ids=staged_ids,
             ),
-            harvested_voice_count=voice.harvested_count,
-            committed_episode_ids=(
-                [ep.episode_id for ep in commit.episodes] if commit is not None else []
-            ),
-            indexed_exemplar_ids=(
-                [ex.exemplar_id for ex in commit.exemplars] if commit is not None else []
-            ),
-            error=tx.error,
-            usage=_build_transaction_usage_summary(usage.events),
             situated_digest=situated_digest,
             situated_intent=situated_intent,
         )

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..engine.seeding import build_target_aliases_impl, make_inflection_request_impl
-from ..inflections import InflectionRequest
+from ..lexical import InflectionRequest
 from ..models import AliasInput, AliasRecord, EntityDelta, EntityRecord
 from .models import (
     _INFLECTION_SENSITIVE_ATTRS,

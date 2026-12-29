@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..inflections import generate_inflections_batch
+from ..lexical import generate_inflections_batch
 from ..models import (
     AliasRecord,
     EdgeDelta,
@@ -32,7 +32,6 @@ from .sync_diff import _diff_edges, _warn_shadowed_updates
 from .sync_plan import (
     _emit_entity_sync_deltas,
     _plan_entity_syncs,
-    _PlannedEntitySync,  # noqa: F401  (re-exported for compatibility)
 )
 
 if TYPE_CHECKING:
@@ -128,6 +127,7 @@ def _sync_parsed_bible(
     dry_run: bool = False,
     content_hash: str | None = None,
     active_entities: dict[str, EntityRecord] | None = None,
+    snapshot: Any | None = None,
 ) -> BibleSyncReport:
     """Commits an already-parsed Bible into the causal store with diff/upsert and batched inflections."""
     tl = timeline.timeline_id
@@ -137,7 +137,7 @@ def _sync_parsed_bible(
         eff_active_entities,
         active_aliases_by_ent,
         active_edges,
-    ) = _load_active_sync_state(timeline, step, active_entities)
+    ) = _load_active_sync_state(timeline, step, active_entities, snapshot=snapshot)
 
     report = BibleSyncReport(
         source=source,
@@ -227,18 +227,21 @@ def _load_active_sync_state(
     timeline: Timeline,
     step: int,
     active_entities: dict[str, EntityRecord] | None,
+    *,
+    snapshot: Any | None = None,
 ) -> tuple[dict[str, EntityRecord], dict[str, dict[str, AliasRecord]], dict[str, Any]]:
+    snap = snapshot if snapshot is not None else timeline.snapshot(step)
     eff_active_entities = (
         active_entities
         if active_entities is not None
-        else {e.entity_id: e for e in timeline.snapshot(step).entities}
+        else {e.entity_id: e for e in snap.entities}
     )
     active_aliases_by_ent: dict[str, dict[str, AliasRecord]] = {}
-    for a in timeline.snapshot(step).aliases:
+    for a in snap.aliases:
         active_aliases_by_ent.setdefault(a.entity_id, {})[a.alias.strip().lower()] = a
     active_edges = {
         _edge_key(ed.source_id, ed.target_id, ed.relation_type): ed
-        for ed in timeline.snapshot(step).edges
+        for ed in snap.edges
     }
     return eff_active_entities, active_aliases_by_ent, active_edges
 
@@ -349,7 +352,8 @@ def sync_bible(
     content_hash = hashlib.sha256(raw_bytes).hexdigest()
     raw_text = raw_bytes.decode(encoding)
 
-    active_entities = {e.entity_id: e for e in timeline.snapshot(step).entities}
+    snap = timeline.snapshot(step)
+    active_entities = {e.entity_id: e for e in snap.entities}
     parsed = _parse_bible_source(
         raw_text,
         eff_format=eff_format,
@@ -372,6 +376,7 @@ def sync_bible(
         dry_run=dry_run,
         content_hash=content_hash,
         active_entities=active_entities,
+        snapshot=snap,
     )
 
     if not dry_run:

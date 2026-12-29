@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..keys import edge_subject_key
 from .episodes import EpisodeEpistemicMeta, EpisodeGap, EpisodeRecord
 from .epistemics import ResolvedBelief, TargetAwarenessReport
 from .graph import DirectedEdgeRecord, EntityRecord, ProjectedEntity
@@ -138,10 +139,12 @@ class StepContext(BaseModel):
         entity_ids = [e.entity_id for e in self.entities]
         related_entity_ids = [e.entity_id for e in self.related_entities]
         active_edge_keys = [
-            f"{e.source_id}->{e.target_id}:{e.relation_type}" for e in self.active_edges
+            edge_subject_key(e.source_id, e.target_id, e.relation_type)
+            for e in self.active_edges
         ]
         background_edge_keys = [
-            f"{e.source_id}->{e.target_id}:{e.relation_type}" for e in self.background_edges
+            edge_subject_key(e.source_id, e.target_id, e.relation_type)
+            for e in self.background_edges
         ]
         episode_ids = [ep.episode_id for ep in self.episodes]
         voice_exemplar_ids = [ex.exemplar_id for ex in self.voice_exemplars]

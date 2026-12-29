@@ -5,6 +5,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Self
 
+from ._export import backup_sqlite_connection
 from .checkpoints import SQLiteCheckpointRepo
 from .commitments import SQLiteCommitmentRepo
 from .episodes import SQLiteEpisodeRepo
@@ -96,7 +97,12 @@ class SQLiteStore:
     def revision_stamp(self, timeline_id: str) -> int:
         """Returns a monotonic mutation stamp covering writes and rollbacks."""
         with self._session.lock:
-            return int(self._session.conn.total_changes) + int(self._session._version)
+            return int(self._session.conn.total_changes) + int(self._session.version)
+
+    def export_sqlite(self, target_path: str | Path) -> Path:
+        """Backs up the entire SQLite database to ``target_path``."""
+        with self._session.lock:
+            return backup_sqlite_connection(self._session.conn, target_path)
 
     def transaction(self) -> AbstractContextManager[None]:
         return self._session.transaction()

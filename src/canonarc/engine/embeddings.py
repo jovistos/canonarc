@@ -33,6 +33,7 @@ class EmbeddingManager:
         self.embedder = embedder
         self.on_mismatch = on_mismatch
         self._verified = False
+        self._metadata_writes = 0
 
     # --- Compatibility & Metadata ---
 
@@ -93,6 +94,7 @@ class EmbeddingManager:
         current_id, _ = get_embedder_info(self.embedder)
         if stored_id is None and stored_dim is None:
             reindex_repo.set_embedding_metadata(current_id, dim)
+            self._metadata_writes += 1
             self._verified = True
             return
         if (stored_id is not None and stored_id != current_id) or (

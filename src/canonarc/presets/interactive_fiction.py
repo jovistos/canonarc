@@ -7,7 +7,6 @@ from .formatting import (
     _format_episode_awareness_tags,
     _order_episodes,
     _scene_agent_ids,
-    _validate_episode_ordering,
 )
 
 
@@ -22,10 +21,12 @@ class InteractiveFictionAdapter(BasePromptAdapter):
         show_awareness: bool = True,
         show_ignorant: bool = False,
     ) -> None:
-        self.include_background_edges: bool = include_background_edges
-        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_awareness: bool = show_awareness
-        self.show_ignorant: bool = show_ignorant
+        super().__init__(
+            include_background_edges=include_background_edges,
+            order_episodes_by=order_episodes_by,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+        )
 
     @staticmethod
     def _format_edge_line(edge: DirectedEdgeRecord) -> str:
@@ -130,7 +131,7 @@ class InteractiveFictionAdapter(BasePromptAdapter):
             "   - **Item Handoff (`relation_type='possesses'`)**: When an artifact/item is handed to another character, emit `EdgeDelta(source_id='<recipient_char_id>', target_id='<artifact_id>', relation_type='possesses', state={'status': 'concealed'}, caused_by_episode_id='<ep_id>')`.\n"
             "   - **Stance & Register Shift (`relation_type='stance'`)**: When a character's interpersonal attitude or grammatical register shifts (e.g., dropping formal `'Vi'` to informal `'ti'` during an accusation, unmasking, or reprimand), emit `EdgeDelta(source_id='<speaker_id>', target_id='<target_id>', relation_type='stance', state={'register': 'ti', 'tone': '<furious|commanding|stern>', 'trust': <negative_float>}, caused_by_episode_id='<ep_id>')`.\n"
             "3. **Episodes (`episodes`) — Single Primary Event & Strict Witness Scoping**:\n"
-            "   - Emit at most **1 primary `EpisodeRecord`** for the main plot event in the chunk (using `predicate` such as `'briefing'`, `'confrontation'`, `'item_transfer'`, `'flashback'`, or `'revelation'`). If a chunk only contains a truth reveal / memory wipe referencing earlier events, emit 0 new episodes and use `epistemic_updates` (`EpistemicUpdate`) instead.\n"
+            "   - Emit at most **1 primary `EpisodeInput`** for the main plot event in the chunk (using `predicate` such as `'briefing'`, `'confrontation'`, `'item_transfer'`, `'flashback'`, or `'revelation'`). If a chunk only contains a truth reveal / memory wipe referencing earlier events, emit 0 new episodes and use `epistemic_updates` (`EpistemicUpdate`) instead.\n"
             "   - **CRITICAL Witness Rule**: Every character in `participants` or `witnesses` is granted direct epistemic knowledge of the event. NEVER include a character in `participants` or `witnesses` if they already stepped out of the room (e.g., onto a balcony) before the event started, or if the event occurs in another room (e.g., inside a vault). Conversely, ALWAYS include all characters who are physically inside that room during the event in `witnesses`—even if they remain silent in the shadows or in disguise.\n"
             "4. **Flashbacks (`is_flashback=True`)**:\n"
             "   - If the chunk depicts a memory/flashback to the past (e.g., ten years ago), set `is_flashback=True` and `story_time='10_years_ago'` on the `StepDelta` and record a single `'flashback'` episode (`witnesses` = only the characters involved in that past memory).\n"

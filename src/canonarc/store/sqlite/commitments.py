@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ...models import CommitmentRecord
-from ..records import ObserverFilter, commitment_is_active_at, commitment_visible_to
+from ..records import ObserverFilter, commitment_visible_to
 from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 
@@ -150,7 +150,7 @@ class SQLiteCommitmentRepo:
         results: list[CommitmentRecord] = []
         for row in rows:
             rec = _row_to_commitment(row)
-            if not include_inactive and not commitment_is_active_at(rec, cutoff_step):
+            if not include_inactive and not rec.is_active_at(cutoff_step):
                 continue
             if not commitment_visible_to(rec, observer_filter):
                 continue

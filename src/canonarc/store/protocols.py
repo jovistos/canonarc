@@ -34,7 +34,7 @@ class TimelineBranchConflictError(RuntimeError):
 
 
 class TimelineRepo(Protocol):
-    """Repository for copy-on-write timeline tree lifecycle, rollback, diff, and snapshot export."""
+    """Repository for copy-on-write timeline tree lifecycle, rollback, and diff."""
 
     def create(
         self,
@@ -51,19 +51,6 @@ class TimelineRepo(Protocol):
     def rollback_to(self, timeline_id: str, step: int, *, force: bool = False) -> int: ...
     def delete_steps(self, timeline_id: str, steps: Sequence[int], *, force: bool = False) -> int: ...
     def diff(self, timeline_a: str, timeline_b: str, *, at_step: int) -> TimelineDiff: ...
-
-
-def assert_can_rollback(
-    repo: TimelineRepo,
-    timeline_id: str,
-    target_step: int,
-) -> None:
-    """Raises ``TimelineBranchConflictError`` if rolling back would invalidate a child branch.
-
-    ``check_rollback_conflicts`` is a required protocol method; there is no reflective
-    compatibility fallback.
-    """
-    repo.check_rollback_conflicts(timeline_id, target_step)
 
 
 class GraphRepo(Protocol):
@@ -141,6 +128,14 @@ class EpistemicRepo(Protocol):
         target_keys: Sequence[str] | None = None,
         include_inactive: bool = False,
     ) -> list[BeliefRow]: ...
+    def resolve_watermarked_graph(
+        self,
+        timeline_id: str,
+        cutoff_step: int | None,
+        observer_chain: Sequence[str],
+        *,
+        target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
+    ) -> list[WatermarkedRevisionRow]: ...
     def get_known_episode_beliefs(
         self,
         timeline_id: str,
@@ -294,32 +289,8 @@ class MetadataRepo(Protocol):
 
 
 @runtime_checkable
-class MutationStepIndex(Protocol):
-    """Optional capability advertising the distinct mutation steps in a step range.
-
-    Backends that implement this let trajectory-wide epistemic tooling avoid
-    scanning a dense range of no-op steps.
-    """
-
-    def list_mutation_steps(
-        self,
-        timeline_id: str,
-        *,
-        start_step: int,
-        end_step: int,
-    ) -> list[int]: ...
-
-
-@runtime_checkable
-class RevisionStampedStore(Protocol):
-    """Optional capability returning a monotonic mutation stamp for a timeline lineage."""
-
-    def revision_stamp(self, timeline_id: str) -> int: ...
-
-
-@runtime_checkable
 class SnapshotExportableRepo(Protocol):
-    """Optional capability for backends that can export a point-in-time snapshot."""
+    """Optional capability for timeline repositories that can export a point-in-time snapshot."""
 
     def export_snapshot(
         self,
@@ -331,24 +302,12 @@ class SnapshotExportableRepo(Protocol):
 
 
 @runtime_checkable
-class WatermarkedGraphRepo(Protocol):
-    """Optional optimization for cross-table watermarked-belief joins.
+class SQLiteExportableBackend(Protocol):
+    """Optional capability for backends that can serialize their full world history to SQLite."""
 
-    Backends without this capability still work; :mod:`canonarc.epistemics.resolver`
-    falls back to per-watermark graph lookups.
-    """
-
-    def resolve_watermarked_graph(
-        self,
-        timeline_id: str,
-        cutoff_step: int | None,
-        observer_chain: Sequence[str],
-        *,
-        target_types: Sequence[TargetType] = ("entity", "edge", "alias"),
-    ) -> list[WatermarkedRevisionRow]: ...
+    def export_sqlite(self, target_path: str | Path) -> Path: ...
 
 
-@runtime_checkable
 class ReindexableRepo(Protocol):
     """Optional capability for backends supporting bulk embedding re-indexing."""
 
@@ -363,16 +322,7 @@ class ReindexableRepo(Protocol):
 
 
 class StorageBackend(Protocol):
-    """Root storage facade exposing atomic transactions and typed domain repositories.
-
-    Transaction contract
-    --------------------
-    :meth:`transaction` is **atomic** and must be treated as **non-nested** by
-    callers: a backend may either reject or transparently join a nested
-    transaction, but engine code must never rely on savepoint-like nesting.
-    A single engine write opens at most one storage transaction, and all
-    repository calls made inside it are part of that one atomic unit.
-    """
+    """Root storage facade exposing atomic transactions and typed domain repositories."""
 
     @property
     def timelines(self) -> TimelineRepo: ...
@@ -393,5 +343,13 @@ class StorageBackend(Protocol):
     @property
     def reindex(self) -> ReindexableRepo | None: ...
 
+    def revision_stamp(self, timeline_id: str) -> int: ...
+    def list_mutation_steps(
+        self,
+        timeline_id: str,
+        *,
+        start_step: int,
+        end_step: int,
+    ) -> list[int]: ...
     def transaction(self) -> AbstractContextManager[None]: ...
     def close(self) -> None: ...

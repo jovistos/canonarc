@@ -12,8 +12,13 @@ from ...models import (
     EntityRecord,
     GraphPatch,
 )
+from .._kernel import (
+    materialize_alias_patch,
+    materialize_edge_patch,
+    materialize_entity_patch,
+)
 from ..records import HistoryEntry
-from .codec import pack_edge_payload, unpack_edge_payload
+from .codec import unpack_edge_payload
 from .schema import (
     LINEAGE_ACTIVE_REVISIONS_CTE,
     LINEAGE_CTE_SQL,
@@ -72,15 +77,14 @@ class SQLiteGraphRepo:
         results = []
         for row in rows:
             payload_dict = json.loads(row["payload"])
-            rev_offset = 0
-            stored_first_seen: int | None = None
             if isinstance(payload_dict, dict):
-                raw_offset = payload_dict.pop("_revision_count_offset", 0)
-                if isinstance(raw_offset, (int, float)):
-                    rev_offset = int(raw_offset)
-                raw_first_seen = payload_dict.pop("_first_seen_step", None)
-                if isinstance(raw_first_seen, (int, float)):
-                    stored_first_seen = int(raw_first_seen)
+                payload_dict.pop("_revision_count_offset", None)
+                payload_dict.pop("_first_seen_step", None)
+            rev_offset = int(row["total_rev_offset"] or 0)
+            raw_min_first = row["min_stored_first_seen"]
+            stored_first_seen: int | None = (
+                int(raw_min_first) if raw_min_first is not None else None
+            )
             prior_payload = None
             prior_step = None
             if row["prior_payload"] is not None and not row["prior_is_tombstone"]:
@@ -310,33 +314,26 @@ class SQLiteGraphRepo:
         default_kind: str = "epithet",
     ) -> None:
         """Inserts an alias revision preserving kind, lang, and persona_name."""
-        if isinstance(alias, AliasInput):
-            alias_str = alias.alias.strip()
-            target_entity_id = alias.entity_id or entity_id
-            alias_payload: dict[str, Any] = {"alias": alias_str, "kind": alias.kind}
-            if alias.lang is not None and alias.lang.strip():
-                alias_payload["lang"] = alias.lang.strip().lower()
-            if alias.persona_name is not None:
-                alias_payload["persona_name"] = alias.persona_name
-        else:
-            alias_str = alias.strip()
-            target_entity_id = entity_id
-            alias_payload = {"alias": alias_str, "kind": default_kind}
-
-        subject_key = alias_subject_key(target_entity_id, alias_str)
+        raw_text = alias.alias.strip() if isinstance(alias, AliasInput) else str(alias).strip()
+        if not raw_text:
+            return
+        target_entity_id = (
+            (alias.entity_id or entity_id) if isinstance(alias, AliasInput) else entity_id
+        )
+        subject_key = alias_subject_key(target_entity_id, raw_text)
         existing_revs = self.get_active_revisions(
             timeline_id, step, record_type="alias", subject_key=subject_key
         )
-        if existing_revs:
-            existing_payload = existing_revs[0]["payload"]
-            # Protect active disguise aliases from accidental downgrade to 'epithet' when an LLM re-emits the alias
-            if (
-                existing_payload.get("kind") == "disguise"
-                and alias_payload.get("kind") == "epithet"
-            ):
-                return
-            if existing_payload == alias_payload:
-                return
+        existing_payload = existing_revs[0]["payload"] if existing_revs else None
+        materialized = materialize_alias_patch(
+            alias,
+            entity_id,
+            existing_payload,
+            default_kind=default_kind,
+        )
+        if materialized is None:
+            return
+        subject_key, target_entity_id, alias_payload = materialized
 
         self._session.conn.execute(
             """
@@ -353,8 +350,11 @@ class SQLiteGraphRepo:
         step: int,
         timeline_id: str,
     ) -> None:
+        active = None if ed.remove else self.get_entity(timeline_id, ed.entity_id, cutoff_step=step)
+        materialized = materialize_entity_patch(ed, active)
         if ed.remove:
-            tombstone_payload = dict(ed.tombstone_payload) if ed.tombstone_payload else {}
+            assert materialized is not None
+            _, _, tombstone_payload = materialized
             self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
@@ -364,81 +364,8 @@ class SQLiteGraphRepo:
             )
             return
 
-        active = self.get_entity(timeline_id, ed.entity_id, cutoff_step=step)
-        base_attrs = (
-            {} if ed.replace_base_attributes else (dict(active.base_attributes) if active else {})
-        )
-        base_attrs.update(ed.base_attributes)
-
-        current_state = (
-            {}
-            if (ed.replace_state or not ed.merge_state)
-            else (dict(active.state) if active else {})
-        )
-        current_state.update(ed.state)
-        current_state = {k: v for k, v in current_state.items() if v is not None}
-
-        current_private = (
-            {}
-            if (ed.replace_state or not ed.merge_state)
-            else (dict(active.private_state) if active else {})
-        )
-        current_private.update(ed.private_state)
-        current_private = {k: v for k, v in current_private.items() if v is not None}
-
-        canonical_name = ed.canonical_name or (active.canonical_name if active else ed.entity_id)
-        kind = ed.kind or (active.kind if active else "character")
-
-        has_state_mutation = bool(
-            ed.state or ed.private_state or not ed.merge_state or ed.replace_state
-        )
-        caused_by = ed.caused_by_episode_id
-        if caused_by is None and active and ed.merge_state and not has_state_mutation:
-            caused_by = active.caused_by_episode_id
-        reason = ed.reason
-        if reason is None and active and ed.merge_state and not has_state_mutation:
-            reason = active.reason
-
-        inv_preds = tuple(str(x) for x in getattr(ed, "invalidated_by_predicates", ()))
-        half_life = getattr(ed, "salience_half_life", None)
-        valid_until = getattr(ed, "valid_until_step", None)
-        if active is not None:
-            if not inv_preds and ed.merge_state and not ed.replace_state:
-                inv_preds = active.invalidated_by_predicates
-            if half_life is None and ed.merge_state and not ed.replace_state:
-                half_life = active.salience_half_life
-            if valid_until is None and ed.merge_state and not ed.replace_state:
-                valid_until = active.valid_until_step
-
-        is_noop_entity_state = (
-            active is not None
-            and kind == active.kind
-            and canonical_name == active.canonical_name
-            and base_attrs == active.base_attributes
-            and current_state == active.state
-            and current_private == active.private_state
-            and valid_until == active.valid_until_step
-            and inv_preds == active.invalidated_by_predicates
-            and half_life == active.salience_half_life
-        )
-        if not is_noop_entity_state:
-            payload: dict[str, Any] = {
-                "kind": kind,
-                "canonical_name": canonical_name,
-                "base_attributes": base_attrs,
-                "state": current_state,
-            }
-            if current_private:
-                payload["private_state"] = current_private
-            if caused_by is not None:
-                payload["caused_by_episode_id"] = caused_by
-            if reason is not None:
-                payload["reason"] = reason
-            if inv_preds:
-                payload["_invalidated_by_predicates"] = list(inv_preds)
-            if half_life is not None:
-                payload["_salience_half_life"] = float(half_life)
-
+        if materialized is not None:
+            _, valid_until, payload = materialized
             self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, valid_until_step, payload)
@@ -473,8 +400,22 @@ class SQLiteGraphRepo:
         step: int,
         timeline_id: str,
     ) -> None:
-        subject_key = edge_subject_key(rd.source_id, rd.target_id, rd.relation_type)
-        if rd.remove:
+        active_edge = (
+            None
+            if rd.remove
+            else self.get_edge(
+                timeline_id,
+                rd.source_id,
+                rd.target_id,
+                relation_type=rd.relation_type,
+                cutoff_step=step,
+            )
+        )
+        materialized = materialize_edge_patch(rd, active_edge)
+        if materialized is None:
+            return
+        subject_key, is_tombstone, valid_until, edge_payload = materialized
+        if is_tombstone:
             self._session.conn.execute(
                 """
                 INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
@@ -483,55 +424,6 @@ class SQLiteGraphRepo:
                 (timeline_id, step, subject_key, rd.relation_type, rd.source_id, rd.target_id),
             )
             return
-
-        active_edge = self.get_edge(
-            timeline_id,
-            rd.source_id,
-            rd.target_id,
-            relation_type=rd.relation_type,
-            cutoff_step=step,
-        )
-        edge_state = dict(active_edge.state) if (active_edge and rd.merge) else {}
-        edge_state.update(rd.state)
-        edge_state = {k: v for k, v in edge_state.items() if v is not None}
-
-        has_edge_mutation = bool(rd.state or not rd.merge)
-        caused_by = rd.caused_by_episode_id
-        if caused_by is None and active_edge and rd.merge and not has_edge_mutation:
-            caused_by = active_edge.caused_by_episode_id
-        reason = rd.reason
-        if reason is None and active_edge and rd.merge and not has_edge_mutation:
-            reason = active_edge.reason
-
-        inv_preds = tuple(str(x) for x in getattr(rd, "invalidated_by_predicates", ()))
-        half_life = getattr(rd, "salience_half_life", None)
-        valid_until = getattr(rd, "valid_until_step", None)
-        if active_edge is not None and rd.merge:
-            if not inv_preds:
-                inv_preds = active_edge.invalidated_by_predicates
-            if half_life is None:
-                half_life = active_edge.salience_half_life
-            if valid_until is None:
-                valid_until = active_edge.valid_until_step
-
-        if (
-            active_edge is not None
-            and edge_state == active_edge.state
-            and valid_until == active_edge.valid_until_step
-            and inv_preds == active_edge.invalidated_by_predicates
-            and half_life == active_edge.salience_half_life
-        ):
-            return
-
-        edge_payload = pack_edge_payload(
-            edge_state,
-            caused_by_episode_id=caused_by,
-            reason=reason,
-        )
-        if inv_preds:
-            edge_payload["_invalidated_by_predicates"] = list(inv_preds)
-        if half_life is not None:
-            edge_payload["_salience_half_life"] = float(half_life)
 
         self._session.conn.execute(
             """

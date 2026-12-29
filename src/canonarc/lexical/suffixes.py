@@ -1,9 +1,10 @@
+"""Morphological vowel and suffix inventories for Slavic, Romance, Germanic, and Uralic proper nouns."""
+
 from __future__ import annotations
 
-_VOWELS: frozenset[str] = frozenset("aeiouáéíóúàèìòùäëïöüâêîôûāēīōū")
+VOWELS: frozenset[str] = frozenset("aeiouáéíóúàèìòùäëïöüâêîôûāēīōū")
 
-# Conservative inflectional & possessive suffix inventory for 2-char stems (e.g. Ana -> an + i/e/om/in/ina)
-_TWO_CHAR_STEM_SUFFIXES: frozenset[str] = frozenset(
+TWO_CHAR_STEM_SUFFIXES: frozenset[str] = frozenset(
     {
         "a",
         "e",
@@ -32,8 +33,7 @@ _TWO_CHAR_STEM_SUFFIXES: frozenset[str] = frozenset(
     }
 )
 
-# Inflectional & possessive suffix inventory for 3-6 char stems (Slavic, Germanic, Romance, Uralic)
-_SHORT_INFLECTION_SUFFIXES: frozenset[str] = _TWO_CHAR_STEM_SUFFIXES | frozenset(
+SHORT_INFLECTION_SUFFIXES: frozenset[str] = TWO_CHAR_STEM_SUFFIXES | frozenset(
     {
         "y",
         "s",
@@ -65,3 +65,9 @@ _SHORT_INFLECTION_SUFFIXES: frozenset[str] = _TWO_CHAR_STEM_SUFFIXES | frozenset
         "ymi",
     }
 )
+
+__all__ = [
+    "SHORT_INFLECTION_SUFFIXES",
+    "TWO_CHAR_STEM_SUFFIXES",
+    "VOWELS",
+]

@@ -80,7 +80,6 @@ from .verification import (
     VerificationIssue,
     VerificationScorecard,
     VerificationSeverity,
-    infer_verification_export_format,
 )
 from .voice import DialogueCandidate, VoiceExemplar
 
@@ -155,5 +154,4 @@ __all__ = [
     "VerificationSeverity",
     "VoiceExemplar",
     "extract_episode_override_summary",
-    "infer_verification_export_format",
 ]

@@ -1,36 +1,34 @@
+"""Word-boundary lexical & alias mention resolver (Layer 2)."""
+
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from typing import Any, Literal, Protocol
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
 
 from rapidfuzz import fuzz, process
 
-from ._fuzzy_entity import (  # noqa: F401 - re-exported for compatibility
-    _FUZZY_ENTITY_ID_PREFIXES,
-    _FUZZY_LEADING_ARTICLES_RE,
-    _PREFIX_TO_KIND,
-    _ignored_duplicate_targets,
-    _normalize_entity_label,
-    _strip_entity_id_slug,
-    emit_continuity_warning,
-    find_fuzzy_entity_match,
-    infer_entity_kind_from_id,
-)
-from ._inflection_suffixes import (
-    _SHORT_INFLECTION_SUFFIXES,
-    _TWO_CHAR_STEM_SUFFIXES,
-    _VOWELS,
-)
-from .embedders import _CJK_CHAR_RE
-from .models import (  # noqa: F401  (re-exported for compatibility)
-    AliasRecord,
-    EntityRecord,
-    FuzzyEntityMatch,
-    ResolvedMention,
-)
-from .policy import FuzzyEntityGuardConfig  # noqa: F401  (re-exported for compatibility)
-from .text_masking import TextNormalizer, apply_text_masking, compile_ignore_patterns
+from ..models import AliasRecord, EntityRecord, ResolvedMention
+from ..text_masking import TextNormalizer, apply_text_masking, compile_ignore_patterns
+from ..text_units import phrase_boundary_regex
+from .stems import build_name_stems
+
+AliasKind = Literal["permanent", "epithet", "disguise", "title", "inflection"]
+CandidateSource = Literal["canonical", "alias"]
+MatchVia = Literal["canonical", "alias", "fuzzy"]
+
+
+@dataclass(frozen=True, slots=True)
+class _PhraseCandidate:
+    phrase: str
+    entity_id: str
+    source: CandidateSource
+    alias_kind: AliasKind | None = None
+    alias_lang: str | None = None
+
+
+_MentionSink = Callable[..., None]
 
 
 def _build_fuzzy_window_index(
@@ -38,7 +36,6 @@ def _build_fuzzy_window_index(
     token_spans: Sequence[tuple[str, int, int]],
     matched_spans: dict[tuple[int, int], str],
 ) -> tuple[list[str], dict[str, set[int]]]:
-    """Builds the distinct n-word windows and their trigram index for fuzzy matching."""
     wins: list[str] = []
     seen_wins: set[str] = set()
     tri_index: dict[str, set[int]] = {}
@@ -86,41 +83,18 @@ class DefaultLexicalResolver:
     ) -> None:
         self.fuzzy_threshold = fuzzy_threshold
         self.short_name_inflection = short_name_inflection
-        self.ignore_patterns: tuple[re.Pattern[str], ...] = compile_ignore_patterns(ignore_patterns)
+        self.ignore_patterns: tuple[re.Pattern[str], ...] = compile_ignore_patterns(
+            ignore_patterns
+        )
         self.text_normalizer: TextNormalizer | None = text_normalizer
 
     @staticmethod
     def _phrase_pattern(phrase_lower: str) -> str:
-        prefix = "" if _CJK_CHAR_RE.match(phrase_lower[0]) else r"(?<!\w)"
-        suffix = "" if _CJK_CHAR_RE.match(phrase_lower[-1]) else r"(?!\w)"
-        return rf"{prefix}{re.escape(phrase_lower)}{suffix}"
-
-    @classmethod
-    def _find_whole_phrase(cls, text_lower: str, phrase_lower: str) -> int:
-        if not phrase_lower:
-            return -1
-        match = re.search(cls._phrase_pattern(phrase_lower), text_lower)
-        return match.start() if match else -1
+        return phrase_boundary_regex(phrase_lower)
 
     @staticmethod
     def _short_name_stems(phrase_lower: str) -> list[tuple[str, frozenset[str]]]:
-        """Builds candidate (stem, allowed_suffixes) pairs for a 3-6 char single-word name."""
-        n = len(phrase_lower)
-        if n < 3 or n > 6 or " " in phrase_lower or _CJK_CHAR_RE.match(phrase_lower[0]):
-            return []
-        stems: list[tuple[str, frozenset[str]]] = []
-        if phrase_lower[-1] in _VOWELS:
-            stem = phrase_lower[:-1]
-            suffix_set = _TWO_CHAR_STEM_SUFFIXES if len(stem) <= 2 else _SHORT_INFLECTION_SUFFIXES
-            stems.append((stem, suffix_set))
-        else:
-            stems.append((phrase_lower, _SHORT_INFLECTION_SUFFIXES))
-            # Slavic fleeting vowel in penultimate position (e.g. Petar -> petr-, Mitar -> mitr-)
-            if n >= 5 and phrase_lower[-2] in _VOWELS and phrase_lower[-3] not in _VOWELS:
-                fleeting_stem = phrase_lower[:-2] + phrase_lower[-1]
-                if len(fleeting_stem) >= 4:
-                    stems.append((fleeting_stem, _SHORT_INFLECTION_SUFFIXES))
-        return stems
+        return build_name_stems(phrase_lower, max_length=6)
 
     @classmethod
     def _match_short_inflection(
@@ -129,7 +103,6 @@ class DefaultLexicalResolver:
         raw_token_spans: Sequence[tuple[str, str, int, int]],
         matched_spans: dict[tuple[int, int], str],
     ) -> tuple[str, int, int] | None:
-        """Matches a capitalized short inflected proper noun token against a 3-6 char name stem."""
         stems = cls._short_name_stems(phrase_lower)
         if not stems:
             return None
@@ -159,7 +132,9 @@ class DefaultLexicalResolver:
                 name_to_id[e.canonical_name.lower()] = e.entity_id
             target_name = e.base_attributes.get("target_name")
             if isinstance(target_name, str) and target_name.strip():
-                ent_target_lang = e.base_attributes.get("target_lang") or e.base_attributes.get("lang")
+                ent_target_lang = e.base_attributes.get(
+                    "target_lang"
+                ) or e.base_attributes.get("lang")
                 ent_target_lang_norm = (
                     ent_target_lang.strip().lower()
                     if isinstance(ent_target_lang, str) and ent_target_lang.strip()
@@ -176,7 +151,11 @@ class DefaultLexicalResolver:
         for a in aliases:
             if not a.alias:
                 continue
-            if lang_norm is not None and a.lang is not None and a.lang.strip().lower() != lang_norm:
+            if (
+                lang_norm is not None
+                and a.lang is not None
+                and a.lang.strip().lower() != lang_norm
+            ):
                 continue
             alias_map.setdefault(a.alias.lower(), []).append(a)
         return name_to_id, alias_map
@@ -185,49 +164,32 @@ class DefaultLexicalResolver:
     def _build_phrase_candidates(
         name_to_id: dict[str, str],
         alias_map: dict[str, list[AliasRecord]],
-    ) -> list[
-        tuple[
-            str,
-            str,
-            Literal["canonical", "alias"],
-            Literal["permanent", "epithet", "disguise", "title", "inflection"] | None,
-            str | None,
+    ) -> list[_PhraseCandidate]:
+        candidates: list[_PhraseCandidate] = [
+            _PhraseCandidate(phrase=name, entity_id=ent_id, source="canonical")
+            for name, ent_id in name_to_id.items()
         ]
-    ]:
-        candidates: list[
-            tuple[
-                str,
-                str,
-                Literal["canonical", "alias"],
-                Literal["permanent", "epithet", "disguise", "title", "inflection"] | None,
-                str | None,
-            ]
-        ] = []
-        for name, ent_id in name_to_id.items():
-            candidates.append((name, ent_id, "canonical", None, None))
         for alias_str, alias_recs in alias_map.items():
             for alias_rec in alias_recs:
                 candidates.append(
-                    (alias_str, alias_rec.entity_id, "alias", alias_rec.kind, alias_rec.lang)
+                    _PhraseCandidate(
+                        phrase=alias_str,
+                        entity_id=alias_rec.entity_id,
+                        source="alias",
+                        alias_kind=alias_rec.kind,
+                        alias_lang=alias_rec.lang,
+                    )
                 )
-        candidates.sort(key=lambda item: len(item[0]), reverse=True)
+        candidates.sort(key=lambda item: len(item.phrase), reverse=True)
         return candidates
 
     def _fuzzy_match_candidates(
         self,
-        candidates: Sequence[
-            tuple[
-                str,
-                str,
-                Literal["canonical", "alias"],
-                Literal["permanent", "epithet", "disguise", "title", "inflection"] | None,
-                str | None,
-            ]
-        ],
+        candidates: Sequence[_PhraseCandidate],
         raw_token_spans: Sequence[tuple[str, str, int, int]],
         matched_spans: dict[tuple[int, int], str],
         matched_entity_ids: set[str],
-        add_fn: Any,
+        add_fn: _MentionSink,
     ) -> None:
         assert self.fuzzy_threshold is not None
         token_spans = [(lower_tok, s, e) for _, lower_tok, s, e in raw_token_spans]
@@ -242,8 +204,9 @@ class DefaultLexicalResolver:
             windows_cache[n_words] = cached
             return cached
 
-        for phrase, ent_id, candidate_via, a_kind, a_lang in candidates:
-            if ent_id in matched_entity_ids or len(phrase) < 4:
+        for cand in candidates:
+            phrase = cand.phrase
+            if cand.entity_id in matched_entity_ids or len(phrase) < 4:
                 continue
             n_words = len(phrase.split())
             if n_words <= 0 or n_tokens < n_words:
@@ -280,25 +243,23 @@ class DefaultLexicalResolver:
                 best_window, score, _ = fuzzy_match
                 add_fn(
                     best_window,
-                    ent_id,
+                    cand.entity_id,
                     "fuzzy",
                     conf=round(score / 100.0, 3),
-                    matched_source=candidate_via,
+                    matched_source=cand.source,
                     matched_phrase=phrase,
-                    alias_kind=a_kind,
-                    alias_lang=a_lang,
+                    alias_kind=cand.alias_kind,
+                    alias_lang=cand.alias_lang,
                 )
-                matched_entity_ids.add(ent_id)
+                matched_entity_ids.add(cand.entity_id)
 
     @staticmethod
     def _add_explicit_mentions(
         explicit_mentions: Sequence[str],
         name_to_id: dict[str, str],
         alias_map: dict[str, list[AliasRecord]],
-        add_fn: Any,
+        add_fn: _MentionSink,
     ) -> None:
-        """Resolves caller-supplied explicit mentions against canonical names and aliases."""
-        # 1. Explicit mentions
         for m in explicit_mentions:
             m_clean = m.strip().lower()
             if not m_clean:
@@ -326,21 +287,14 @@ class DefaultLexicalResolver:
     def _match_phrase_candidates(
         self,
         text_lower: str,
-        candidates: Sequence[
-            tuple[
-                str,
-                str,
-                Literal["canonical", "alias"],
-                Literal["permanent", "epithet", "disguise", "title", "inflection"] | None,
-                str | None,
-            ]
-        ],
-        add_fn: Any,
+        candidates: Sequence[_PhraseCandidate],
+        add_fn: _MentionSink,
     ) -> dict[tuple[int, int], str]:
-        """Scans text for whole-phrase matches, longest phrases first to avoid shadowing."""
         matched_spans: dict[tuple[int, int], str] = {}
-        for phrase, ent_id, via, a_kind, a_lang in candidates:
-            pattern = self._phrase_pattern(phrase)
+        for cand in candidates:
+            pattern = self._phrase_pattern(cand.phrase)
+            if not pattern:
+                continue
             for match in re.finditer(pattern, text_lower):
                 start, end = match.start(), match.end()
                 if any(
@@ -348,55 +302,47 @@ class DefaultLexicalResolver:
                     for s, e in matched_spans
                 ):
                     continue
-                matched_spans[(start, end)] = phrase
+                matched_spans[(start, end)] = cand.phrase
                 add_fn(
-                    phrase,
-                    ent_id,
-                    via,
-                    matched_source=via,
-                    matched_phrase=phrase,
-                    alias_kind=a_kind,
-                    alias_lang=a_lang,
+                    cand.phrase,
+                    cand.entity_id,
+                    cand.source,
+                    matched_source=cand.source,
+                    matched_phrase=cand.phrase,
+                    alias_kind=cand.alias_kind,
+                    alias_lang=cand.alias_lang,
                 )
                 break
         return matched_spans
 
     def _apply_short_name_inflections(
         self,
-        candidates: Sequence[
-            tuple[
-                str,
-                str,
-                Literal["canonical", "alias"],
-                Literal["permanent", "epithet", "disguise", "title", "inflection"] | None,
-                str | None,
-            ]
-        ],
+        candidates: Sequence[_PhraseCandidate],
         raw_token_spans: Sequence[tuple[str, str, int, int]],
         matched_spans: dict[tuple[int, int], str],
         matched_entity_ids: set[str],
-        add_fn: Any,
+        add_fn: _MentionSink,
     ) -> None:
-        """Prefix/stem-aware short-name inflection fallback (3-6 char proper names)."""
-        # 3. Prefix/stem-aware short-name inflection fallback (3-6 char proper names)
-        for phrase, ent_id, candidate_via, a_kind, a_lang in candidates:
-            if ent_id in matched_entity_ids or not (3 <= len(phrase) <= 6):
+        for cand in candidates:
+            if cand.entity_id in matched_entity_ids or not (3 <= len(cand.phrase) <= 6):
                 continue
-            hit = self._match_short_inflection(phrase, raw_token_spans, matched_spans)
+            hit = self._match_short_inflection(
+                cand.phrase, raw_token_spans, matched_spans
+            )
             if hit is not None:
                 matched_tok, start, end = hit
-                matched_spans[(start, end)] = phrase
+                matched_spans[(start, end)] = cand.phrase
                 add_fn(
                     matched_tok,
-                    ent_id,
+                    cand.entity_id,
                     "fuzzy",
                     conf=0.9,
-                    matched_source=candidate_via,
-                    matched_phrase=phrase,
-                    alias_kind=a_kind,
-                    alias_lang=a_lang,
+                    matched_source=cand.source,
+                    matched_phrase=cand.phrase,
+                    alias_kind=cand.alias_kind,
+                    alias_lang=cand.alias_lang,
                 )
-                matched_entity_ids.add(ent_id)
+                matched_entity_ids.add(cand.entity_id)
 
     def resolve(
         self,
@@ -408,19 +354,19 @@ class DefaultLexicalResolver:
         lang: str | None = None,
     ) -> list[ResolvedMention]:
         resolved: list[ResolvedMention] = []
-        seen_pairs: set[tuple[str, str]] = set()  # (entity_id, surface_lower)
+        seen_pairs: set[tuple[str, str]] = set()
         lang_norm = lang.strip().lower() if lang and lang.strip() else None
         name_to_id, alias_map = self._build_lookup_tables(entities, aliases, lang_norm)
 
         def _add(
             surface: str,
             entity_id: str,
-            via: Literal["canonical", "alias", "fuzzy"],
+            via: MatchVia,
             conf: float = 1.0,
             *,
-            matched_source: Literal["canonical", "alias"] | None = None,
+            matched_source: CandidateSource | None = None,
             matched_phrase: str | None = None,
-            alias_kind: Literal["permanent", "epithet", "disguise", "title", "inflection"] | None = None,
+            alias_kind: AliasKind | None = None,
             alias_lang: str | None = None,
         ) -> None:
             key = (entity_id, surface.strip().lower())
@@ -451,7 +397,6 @@ class DefaultLexicalResolver:
         if not text:
             return resolved
 
-        # 2. Word-boundary text scan (longest phrases first to avoid partial shadowing)
         text_lower = text.lower()
         candidates = self._build_phrase_candidates(name_to_id, alias_map)
         matched_spans = self._match_phrase_candidates(text_lower, candidates, _add)
@@ -465,14 +410,15 @@ class DefaultLexicalResolver:
         ]
         matched_entity_ids = {r.entity_id for r in resolved}
 
-        # 3. Prefix/stem-aware short-name inflection fallback (3-6 char proper names)
         if self.short_name_inflection:
             self._apply_short_name_inflections(
                 candidates, raw_token_spans, matched_spans, matched_entity_ids, _add
             )
 
-        # 4. Optional rapidfuzz WRatio fallback for longer inflected names / typos
         self._fuzzy_match_candidates(
             candidates, raw_token_spans, matched_spans, matched_entity_ids, _add
         )
         return resolved
+
+
+__all__ = ["DefaultLexicalResolver", "MentionResolver"]

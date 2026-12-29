@@ -14,7 +14,8 @@ from ..models import (
     ObservedBehavior,
 )
 from .commitments import ContradictionDetector
-from .constraints import ConstraintSpace, revise_edge_credence
+from .constraints import ConstraintSpace
+from .credence import revise_edge_credence
 from .goals import GoalInferenceClient, GoalInferenceResult, infer_actor_goals
 from .presence import (
     detect_joining_participants,
@@ -69,7 +70,7 @@ class ToMService:
         self,
         step: int,
         *,
-        window_steps: int = 3,
+        window_steps: int = 2,
         location_id: str = "room",
         speakers: Sequence[str] = (),
         agent_kinds: Collection[str] = ("character", "agent"),
@@ -244,7 +245,7 @@ class ToMService:
             metadata=metadata,
         )
 
-    def record_constraint_edges(
+    def apply_constraint_space(
         self,
         space: ConstraintSpace,
         observer_id: str,
@@ -268,65 +269,6 @@ class ToMService:
             )
             self.timeline.epistemics.record(commit_step, updates)
         return updates
-
-    def record_constraint_space(
-        self,
-        space: ConstraintSpace,
-        observer_id: str,
-        *,
-        at_step: int | None = None,
-        relation_type: str = "inferred_role",
-        group_labels: Mapping[str, Collection[str]] | None = None,
-        apply: bool = True,
-    ) -> list[EpistemicUpdate]:
-        """Alias for :meth:`record_constraint_edges`."""
-        return self.record_constraint_edges(
-            space,
-            observer_id,
-            at_step=at_step,
-            relation_type=relation_type,
-            group_labels=group_labels,
-            apply=apply,
-        )
-
-    def write_constraint_edges(
-        self,
-        space: ConstraintSpace,
-        observer_id: str,
-        *,
-        at_step: int | None = None,
-        relation_type: str = "inferred_role",
-        group_labels: Mapping[str, Collection[str]] | None = None,
-        apply: bool = True,
-    ) -> list[EpistemicUpdate]:
-        """Alias for :meth:`record_constraint_edges`."""
-        return self.record_constraint_edges(
-            space,
-            observer_id,
-            at_step=at_step,
-            relation_type=relation_type,
-            group_labels=group_labels,
-            apply=apply,
-        )
-
-    def apply_constraint_space(
-        self,
-        space: ConstraintSpace,
-        observer_id: str,
-        *,
-        at_step: int | None = None,
-        relation_type: str = "inferred_role",
-        group_labels: Mapping[str, Collection[str]] | None = None,
-    ) -> list[EpistemicUpdate]:
-        """Alias for :meth:`record_constraint_edges` with write-back enabled."""
-        return self.record_constraint_edges(
-            space,
-            observer_id,
-            at_step=at_step,
-            relation_type=relation_type,
-            group_labels=group_labels,
-            apply=True,
-        )
 
     # -- Commitment continuity / facade reversals --------------------------
     def detect_contradictions(

@@ -91,6 +91,8 @@ class EpistemicUpdate(BaseModel):
 class ResolvedBelief(BaseModel):
     """Materialized belief resolved for a specific observer_chain at a cutoff step."""
 
+    model_config = ConfigDict(frozen=True)
+
     observer_chain: list[str]
     belief_order: int
     scope: EpistemicScope

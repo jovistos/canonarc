@@ -4,11 +4,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from ..epistemics.projector import (
+from ..epistemics import (
     EpistemicProjector,
     GraphProjection,
-    MentionProjection,  # noqa: F401  (re-exported for backward compatibility)
-    ProjectedEpisode,
     ResolvedPOV,
 )
 from ..keys import (
@@ -25,6 +23,7 @@ from ..models import (
     OmniscientView,
     POVView,
     ProjectedEntity,
+    ProjectedEpisode,
     ResolvedMention,
     StepContext,
     VoiceExemplar,

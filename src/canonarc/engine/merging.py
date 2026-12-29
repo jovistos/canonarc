@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence  # noqa: F401  (re-exported for backward compatibility)
-from dataclasses import dataclass  # noqa: F401  (re-exported for backward compatibility)
-from typing import Any, Literal  # noqa: F401  (Any re-exported for backward compatibility)
+from typing import Literal
 
-from ..keys import edge_subject_key, is_masked_entity_id  # noqa: F401  (re-exported)
 from ..models import (
     AliasRecord,
     DirectedEdgeRecord,
@@ -20,8 +17,6 @@ from ._merging_plan import (
     _AliasMigrationPlan,
     _AttributeMergePlan,
     _EdgeMigrationPlan,
-    _is_empty_val,  # noqa: F401  (re-exported for backward compatibility)
-    _merge_dict_fields,  # noqa: F401  (re-exported for backward compatibility)
     _merge_entity_attributes,
     _plan_alias_migration,
     _plan_edge_migration,
@@ -120,10 +115,6 @@ def _build_merge_entity_deltas(
                 remove_aliases=alias_plan.dup_aliases_to_tombstone,
             )
         )
-    for other_eid, updated_aliases in alias_plan.other_alias_updates.items():
-        entity_deltas.append(
-            EntityDelta(entity_id=other_eid, add_aliases=list(updated_aliases))
-        )
     entity_deltas.extend(location_ref_deltas)
     return entity_deltas
 
@@ -167,7 +158,10 @@ def _commit_merge_plan(
         )
         for old_edge in edge_plan.edges_to_tombstone
     ]
-    entity_deltas.append(
+    entity_patches: list[EntityPatch] = [
+        EntityPatch(**ed.model_dump()) for ed in entity_deltas
+    ]
+    entity_patches.append(
         EntityPatch(
             entity_id=dup_id,
             remove=True,
@@ -176,31 +170,28 @@ def _commit_merge_plan(
         )
     )
 
-    with runtime.store.transaction():
-        runtime.store.graph.apply_patch(
-            timeline_id,
-            step,
-            GraphPatch(
-                entities=[
-                    EntityPatch(**ed.model_dump()) for ed in entity_deltas
-                ],
-                edges=[
-                    EdgePatch(**ed.model_dump())
-                    for ed in [*edge_plan.edges_to_write, *tombstone_edges]
-                ],
-            ),
+    runtime.store.graph.apply_patch(
+        timeline_id,
+        step,
+        GraphPatch(
+            entities=entity_patches,
+            edges=[
+                EdgePatch(**ed.model_dump())
+                for ed in [*edge_plan.edges_to_write, *tombstone_edges]
+            ],
+        ),
+    )
+    if migrate_voice and runtime.policy.graph.has_tier(5):
+        voice_migrated = runtime.store.voice.migrate_entity(
+            timeline_id, dup_id, canon_id, step=step, dry_run=False
         )
-        if migrate_voice and runtime.policy.graph.has_tier(5):
-            voice_migrated = runtime.store.voice.migrate_entity(
-                timeline_id, dup_id, canon_id, step=step, dry_run=False
-            )
-        if migrate_episodes and runtime.policy.graph.has_tier(6):
-            episodes_migrated = runtime.store.episodes.migrate_entity(
-                timeline_id, dup_id, canon_id, step=step, dry_run=False
-            )
-            epistemics_migrated = runtime.store.epistemics.migrate_entity(
-                timeline_id, dup_id, canon_id, step=step, dry_run=False
-            )
+    if migrate_episodes and runtime.policy.graph.has_tier(6):
+        episodes_migrated = runtime.store.episodes.migrate_entity(
+            timeline_id, dup_id, canon_id, step=step, dry_run=False
+        )
+        epistemics_migrated = runtime.store.epistemics.migrate_entity(
+            timeline_id, dup_id, canon_id, step=step, dry_run=False
+        )
 
     return voice_migrated, episodes_migrated, epistemics_migrated
 
@@ -370,52 +361,80 @@ def merge_entities_impl(
 ) -> EntityMergeReport:
     """Atomically merges duplicate_id into canonical_id at (timeline_id, step)."""
     dup_id, canon_id = _validate_merge_args(duplicate_id, canonical_id, conflict_strategy)
-    tl, eff_step = _resolve_merge_step(runtime, timeline_id, step)
 
-    (active_entities, active_aliases, active_edges, dup_ent, canon_ent, warnings_list) = (
-        _load_merge_context(
-            runtime,
-            tl,
-            eff_step,
-            dup_id,
-            canon_id,
-            allow_kind_mismatch=allow_kind_mismatch,
+    def _execute_merge() -> EntityMergeReport:
+        tl, eff_step = _resolve_merge_step(runtime, timeline_id, step)
+        (active_entities, active_aliases, active_edges, dup_ent, canon_ent, warnings_list) = (
+            _load_merge_context(
+                runtime,
+                tl,
+                eff_step,
+                dup_id,
+                canon_id,
+                allow_kind_mismatch=allow_kind_mismatch,
+            )
         )
-    )
 
-    eff_reason = reason if reason is not None else f"Merged entity '{dup_id}' into '{canon_id}'"
-    has_tier3 = runtime.policy.graph.has_tier(3)
+        eff_reason = (
+            reason if reason is not None else f"Merged entity '{dup_id}' into '{canon_id}'"
+        )
+        has_tier3 = runtime.policy.graph.has_tier(3)
 
-    alias_plan, attr_plan, location_ref_deltas, location_refs_updated, edge_plan = (
-        _plan_merge_mutations(
+        alias_plan, attr_plan, location_ref_deltas, location_refs_updated, edge_plan = (
+            _plan_merge_mutations(
+                runtime,
+                dup_id=dup_id,
+                canon_id=canon_id,
+                dup_ent=dup_ent,
+                canon_ent=canon_ent,
+                active_entities=active_entities,
+                active_aliases=active_aliases,
+                active_edges=active_edges,
+                merge_attributes=merge_attributes,
+                migrate_edges=migrate_edges,
+                conflict_strategy=conflict_strategy,
+                has_tier3=has_tier3,
+                reason=eff_reason,
+                warnings_list=warnings_list,
+            )
+        )
+
+        voice_migrated, episodes_migrated, epistemics_migrated = _run_merge_migrations(
             runtime,
+            timeline_id=tl,
+            step=eff_step,
             dup_id=dup_id,
             canon_id=canon_id,
-            dup_ent=dup_ent,
-            canon_ent=canon_ent,
-            active_entities=active_entities,
-            active_aliases=active_aliases,
-            active_edges=active_edges,
-            merge_attributes=merge_attributes,
-            migrate_edges=migrate_edges,
-            conflict_strategy=conflict_strategy,
-            has_tier3=has_tier3,
             reason=eff_reason,
+            alias_plan=alias_plan,
+            attr_plan=attr_plan,
+            location_ref_deltas=location_ref_deltas,
+            edge_plan=edge_plan,
+            migrate_voice=migrate_voice,
+            migrate_episodes=migrate_episodes,
+            dry_run=dry_run,
+        )
+
+        return _build_merge_report(
+            timeline_id=tl,
+            step=eff_step,
+            duplicate_id=dup_id,
+            canonical_id=canon_id,
+            dry_run=dry_run,
+            alias_plan=alias_plan,
+            attr_plan=attr_plan,
+            edge_plan=edge_plan,
+            location_refs_updated=location_refs_updated,
+            voice_migrated=voice_migrated,
+            episodes_migrated=episodes_migrated,
+            epistemics_migrated=epistemics_migrated,
             warnings_list=warnings_list,
         )
-    )
 
-    voice_migrated, episodes_migrated, epistemics_migrated = _run_merge_migrations(
-        runtime, timeline_id=tl, step=eff_step, dup_id=dup_id, canon_id=canon_id,
-        reason=eff_reason, alias_plan=alias_plan, attr_plan=attr_plan,
-        location_ref_deltas=location_ref_deltas, edge_plan=edge_plan,
-        migrate_voice=migrate_voice, migrate_episodes=migrate_episodes, dry_run=dry_run,
-    )
-
-    return _build_merge_report(
-        timeline_id=tl, step=eff_step, duplicate_id=dup_id, canonical_id=canon_id,
-        dry_run=dry_run, alias_plan=alias_plan, attr_plan=attr_plan, edge_plan=edge_plan,
-        location_refs_updated=location_refs_updated, voice_migrated=voice_migrated,
-        episodes_migrated=episodes_migrated, epistemics_migrated=epistemics_migrated,
-        warnings_list=warnings_list,
-    )
+    if dry_run:
+        return _execute_merge()
+    with runtime.store.transaction():
+        report = _execute_merge()
+    for hook in runtime.hooks:
+        hook.on_entities_merged(report)
+    return report

@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Literal
 
 from .models.verification import VerificationDimension, VerificationSeverity
@@ -44,11 +45,13 @@ class FuzzyEntityGuardConfig:
 
 ALL_TIERS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6})
 
-PROFILE_TIERS: dict[TierProfile, frozenset[int]] = {
-    TierProfile.LEXICON_ONLY: frozenset({1, 4}),
-    TierProfile.STATE_ONLY: frozenset({1, 2, 3, 4}),
-    TierProfile.FULL: ALL_TIERS,
-}
+PROFILE_TIERS: Mapping[TierProfile, frozenset[int]] = MappingProxyType(
+    {
+        TierProfile.LEXICON_ONLY: frozenset({1, 4}),
+        TierProfile.STATE_ONLY: frozenset({1, 2, 3, 4}),
+        TierProfile.FULL: ALL_TIERS,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -228,9 +231,9 @@ VERIFICATION_DIMENSIONS: tuple[VerificationDimension, ...] = (
     "ledger_consistency",
 )
 
-DEFAULT_VERIFICATION_DIMENSION_WEIGHTS: dict[VerificationDimension, float] = {
-    dimension: 1.0 for dimension in VERIFICATION_DIMENSIONS
-}
+DEFAULT_VERIFICATION_DIMENSION_WEIGHTS: Mapping[VerificationDimension, float] = (
+    MappingProxyType({dimension: 1.0 for dimension in VERIFICATION_DIMENSIONS})
+)
 
 
 @dataclass(frozen=True)
@@ -278,7 +281,7 @@ class VerificationPolicy:
                     "must be finite and >= 0."
                 )
             normalized[dimension] = weight
-        object.__setattr__(self, "dimension_weights", normalized)
+        object.__setattr__(self, "dimension_weights", MappingProxyType(normalized))
         object.__setattr__(
             self,
             "fact_predicates",

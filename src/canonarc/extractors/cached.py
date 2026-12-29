@@ -3,7 +3,9 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,7 @@ class CachedDeltaExtractor:
         self.system_prompt = system_prompt or getattr(extractor, "system_prompt", "")
         self.bypass_cache = bypass_cache
 
+        self._lock = threading.RLock()
         self.cache_hits: int = 0
         self.cache_misses: int = 0
         self.billable_usage: TokenUsage = TokenUsage()
@@ -140,19 +143,20 @@ class CachedDeltaExtractor:
                 cached_payload = json.loads(cache_path.read_text(encoding="utf-8"))
                 delta = StepDelta.model_validate(cached_payload["delta"])
                 saved_usage = TokenUsage.from_dict(cached_payload.get("usage"))
-                self.cache_hits += 1
-                self.billable_usage.cache_hits += 1
-                self.historical_usage.add(saved_usage)
-                self.historical_usage.cache_hits += 1
-                self.step_usage_log.append(
-                    {
-                        "cache_key": cache_key,
-                        "cached": True,
-                        "model": self.model_id,
-                        "scene_preview": scene_text.strip()[:90],
-                        "usage": saved_usage.to_dict(),
-                    }
-                )
+                with self._lock:
+                    self.cache_hits += 1
+                    self.billable_usage.cache_hits += 1
+                    self.historical_usage.add(saved_usage)
+                    self.historical_usage.cache_hits += 1
+                    self.step_usage_log.append(
+                        {
+                            "cache_key": cache_key,
+                            "cached": True,
+                            "model": self.model_id,
+                            "scene_preview": scene_text.strip()[:90],
+                            "usage": saved_usage.to_dict(),
+                        }
+                    )
                 record_usage(TokenUsage(cache_hits=1), model=self.model_id)
                 return delta
             except Exception:  # noqa: BLE001, S110
@@ -164,11 +168,12 @@ class CachedDeltaExtractor:
             scene_text,
         )
 
-        self.cache_misses += 1
-        self.billable_usage.add(call_usage)
-        self.billable_usage.cache_misses += 1
-        self.historical_usage.add(call_usage)
-        self.historical_usage.cache_misses += 1
+        with self._lock:
+            self.cache_misses += 1
+            self.billable_usage.add(call_usage)
+            self.billable_usage.cache_misses += 1
+            self.historical_usage.add(call_usage)
+            self.historical_usage.cache_misses += 1
 
         billable_event = TokenUsage.from_dict(call_usage.to_dict())
         billable_event.cache_misses += 1
@@ -184,17 +189,23 @@ class CachedDeltaExtractor:
             "usage": call_usage.to_dict(),
             "delta": delta.model_dump(mode="json"),
         }
-        tmp_path = cache_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp_path.replace(cache_path)
+        tmp_path = cache_path.with_name(f".{cache_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            tmp_path.replace(cache_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
-        self.step_usage_log.append(
-            {
-                "cache_key": cache_key,
-                "cached": False,
-                "model": self.model_id,
-                "scene_preview": scene_text.strip()[:90],
-                "usage": call_usage.to_dict(),
-            }
-        )
+        with self._lock:
+            self.step_usage_log.append(
+                {
+                    "cache_key": cache_key,
+                    "cached": False,
+                    "model": self.model_id,
+                    "scene_preview": scene_text.strip()[:90],
+                    "usage": call_usage.to_dict(),
+                }
+            )
         return delta

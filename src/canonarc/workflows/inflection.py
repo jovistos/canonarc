@@ -1,9 +1,9 @@
 """Layer 3 LLM-backed morphological inflection generation.
 
-The pure ``InflectionGenerator`` protocol, request model, prompt builders, and
-parsers live in ``canonarc.inflections`` (Layer 2). This module owns the
-``JsonCompletionClient`` adapter and its usage/cache telemetry so Layer 2 never
-imports ``extractors``.
+The pure ``InflectionGenerator`` protocol, request model, and response parsers
+live in ``canonarc.lexical`` (Layer 2). This module owns the LLM prompt builders,
+the ``JsonCompletionClient`` adapter, and its usage/cache telemetry so Layer 2
+never imports ``extractors``.
 """
 
 from __future__ import annotations
@@ -17,20 +17,66 @@ from typing import Any
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
-    _coerce_usage,
-    record_usage,
+    call_and_parse_json,
     resolve_client_model,
-    suppress_usage_recording,
     validate_json_completion_client,
 )
-from ..inflections import (
+from ..lexical import (
     InflectionRequest,
-    _coerce_inflection_request,
-    _parse_batch_inflection_forms,
-    _parse_inflection_forms,
-    build_batch_inflection_prompt,
-    build_inflection_prompt,
+    coerce_inflection_request,
+    parse_batch_inflection_forms,
+    parse_inflection_forms,
 )
+
+
+def build_inflection_prompt(
+    name: str,
+    lang: str,
+    *,
+    gender: str | None = None,
+    kind: str = "character",
+    declension: str | None = None,
+) -> str:
+    """Builds a compact, deterministic one-shot prompt for inflected & possessive forms."""
+    hints: list[str] = []
+    if gender:
+        hints.append(gender)
+    if declension:
+        hints.append(declension)
+    if kind and kind != "character":
+        hints.append(kind)
+    hint_str = f" ({', '.join(hints)})" if hints else ""
+    return (
+        f"Given {lang} proper name '{name}'{hint_str}, return a JSON object "
+        f'{{"forms": [...]}} containing its common inflected (declined) and possessive forms '
+        f"used in literary prose. Include the base form '{name}'. Return ONLY valid JSON."
+    )
+
+
+def build_batch_inflection_prompt(items: Sequence[InflectionRequest]) -> str:
+    """Builds a compact, indexed JSON batch prompt for multiple morphological inflection requests."""
+    payload_items: list[dict[str, Any]] = []
+    for idx, req in enumerate(items):
+        entry: dict[str, Any] = {
+            "id": idx,
+            "name": req.name.strip(),
+            "lang": req.lang.strip(),
+        }
+        if req.gender:
+            entry["gender"] = req.gender
+        if req.declension:
+            entry["declension"] = req.declension
+        if req.kind and req.kind != "character":
+            entry["kind"] = req.kind
+        payload_items.append(entry)
+    items_json = json.dumps(payload_items, ensure_ascii=False)
+    return (
+        "For each proper name in the JSON array below, return its common inflected (declined) "
+        "and possessive forms used in literary prose (including the base form). "
+        'Return ONLY a valid JSON object of the form {"items": [{"id": 0, "forms": [...]}, ...]} '
+        "preserving every input id exactly.\n"
+        f"Input: {items_json}"
+    )
 
 
 class LLMInflectionGenerator:
@@ -95,7 +141,7 @@ class LLMInflectionGenerator:
         if cache_path is not None and cache_path.is_file():
             try:
                 cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
-                forms = _parse_inflection_forms(cached_data, name)
+                forms = parse_inflection_forms(cached_data, name)
                 self._memory_cache[key] = list(forms)
                 self.cache_hits += 1
                 return forms
@@ -155,29 +201,22 @@ class LLMInflectionGenerator:
             kind=kind,
             declension=declension,
         )
-        last_exc: Exception | None = None
-        forms: list[str] | None = None
-        for _attempt in range(self.max_retries + 1):
-            with suppress_usage_recording():
-                content, raw_usage = self.extractor.call_json_api(
-                    prompt,
-                    system_prompt=self.system_prompt,
-                    max_tokens=self.max_tokens,
-                    temperature=self.temperature,
-                )
+        def _on_attempt(attempt_usage: TokenUsage) -> None:
             self.api_calls += 1
-            call_usage = _coerce_usage(raw_usage, latency_ms=0.0)
-            self.last_usage = call_usage
-            self.total_usage.add(call_usage)
-            record_usage(call_usage, model=self._model_name())
-            try:
-                forms = _parse_inflection_forms(content, name)
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-        if forms is None:
-            assert last_exc is not None
-            raise last_exc
+            self.last_usage = attempt_usage
+            self.total_usage.add(attempt_usage)
+
+        forms, _, _ = call_and_parse_json(
+            self.extractor,
+            prompt,
+            lambda content: parse_inflection_forms(content, name),
+            system_prompt=self.system_prompt,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            max_retries=self.max_retries,
+            append_error_feedback=False,
+            on_attempt=_on_attempt,
+        )
         self._save_cached(
             key,
             name=name,
@@ -201,7 +240,7 @@ class LLMInflectionGenerator:
         if not items:
             return []
 
-        requests = [_coerce_inflection_request(item) for item in items]
+        requests = [coerce_inflection_request(item) for item in items]
         item_keys: list[str] = []
         resolved_by_key: dict[str, list[str]] = {}
         unique_misses: list[tuple[str, InflectionRequest]] = []
@@ -246,26 +285,36 @@ class LLMInflectionGenerator:
                     if self.max_tokens is not None
                     else None
                 )
-                parsed_chunk: dict[int, list[str]] = {}
-                for _attempt in range(self.max_retries + 1):
-                    with suppress_usage_recording():
-                        content, raw_usage = self.extractor.call_json_api(
-                            prompt,
-                            system_prompt=self.system_prompt,
-                            max_tokens=batch_max_tokens,
-                            temperature=self.temperature,
-                        )
+                def _parse_non_empty_batch(
+                    content: str,
+                    *,
+                    reqs: Sequence[InflectionRequest] = chunk_reqs,
+                ) -> dict[int, list[str]]:
+                    parsed = parse_batch_inflection_forms(content, reqs)
+                    if not parsed:
+                        raise ValueError("Batch inflection response returned no items.")
+                    return parsed
+
+                def _on_attempt(attempt_usage: TokenUsage) -> None:
                     self.api_calls += 1
-                    call_usage = _coerce_usage(raw_usage, latency_ms=0.0)
-                    self.last_usage = call_usage
-                    self.total_usage.add(call_usage)
-                    record_usage(call_usage, model=self._model_name())
-                    try:
-                        parsed_chunk = _parse_batch_inflection_forms(content, chunk_reqs)
-                        if parsed_chunk:
-                            break
-                    except Exception:  # noqa: BLE001
-                        parsed_chunk = {}
+                    self.last_usage = attempt_usage
+                    self.total_usage.add(attempt_usage)
+
+                parsed_chunk: dict[int, list[str]] = {}
+                try:
+                    parsed_chunk, _, _ = call_and_parse_json(
+                        self.extractor,
+                        prompt,
+                        _parse_non_empty_batch,
+                        system_prompt=self.system_prompt,
+                        max_tokens=batch_max_tokens,
+                        temperature=self.temperature,
+                        max_retries=self.max_retries,
+                        append_error_feedback=False,
+                        on_attempt=_on_attempt,
+                    )
+                except Exception:  # noqa: BLE001
+                    parsed_chunk = {}
 
                 # Save successfully parsed items and fall back to per-item calls for any dropped IDs
                 for idx, (key, req) in enumerate(chunk_pairs):

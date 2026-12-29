@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ..extractors import TokenUsage, _strip_json_fences
+from ..extractors import TokenUsage, strip_json_fences
 from ..models import AliasRecord, EntityRecord
 from ..verify.models import DuplicateCandidate
 from .export import _render_csv, _render_json
@@ -225,12 +225,7 @@ def _format_locked_ledger(
 
 def _parse_builder_response(raw: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parses a section extraction JSON payload into (entities, alias_updates)."""
-    cleaned = _strip_json_fences(raw).strip()
-    if not cleaned.startswith(("{", "[")):
-        first_brace = cleaned.find("{")
-        last_brace = cleaned.rfind("}")
-        if first_brace != -1 and last_brace > first_brace:
-            cleaned = cleaned[first_brace : last_brace + 1]
+    cleaned = strip_json_fences(raw).strip()
     parsed = json.loads(cleaned)
     if isinstance(parsed, list):
         entities = [item for item in parsed if isinstance(item, dict)]

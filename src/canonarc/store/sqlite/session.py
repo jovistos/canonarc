@@ -26,11 +26,16 @@ class SQLiteSession:
     def lock(self) -> threading.RLock:
         return self._lock
 
+    @property
+    def version(self) -> int:
+        return self._version
+
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:
         """Reentrant atomic SQLite transaction guarded by an RLock."""
         with self._lock:
             is_outermost = self._tx_depth == 0
+            changes_before = self.conn.total_changes if is_outermost else 0
             if is_outermost and not self.conn.in_transaction:
                 self.conn.execute("BEGIN")
             self._tx_depth += 1
@@ -38,14 +43,17 @@ class SQLiteSession:
                 yield
             except BaseException:
                 self._tx_depth -= 1
-                self._version += 1
-                if is_outermost and self.conn.in_transaction:
-                    self.conn.rollback()
+                if is_outermost:
+                    if self.conn.total_changes != changes_before:
+                        self._version += 1
+                    if self.conn.in_transaction:
+                        self.conn.rollback()
                 raise
             else:
                 self._tx_depth -= 1
                 if is_outermost and self.conn.in_transaction:
-                    self._version += 1
+                    if self.conn.total_changes != changes_before:
+                        self._version += 1
                     self.conn.commit()
 
     def _init_db(self) -> None:
@@ -53,18 +61,37 @@ class SQLiteSession:
         if self.db_path != ":memory:" and not self.db_path.startswith("file::memory:"):
             self.conn.execute("PRAGMA journal_mode = WAL;")
             self.conn.execute("PRAGMA busy_timeout = 5000;")
+        has_meta = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_metadata'"
+        ).fetchone()
+        stored_version: int | None = None
+        if has_meta is not None:
+            ver_row = self.conn.execute(
+                "SELECT value FROM store_metadata WHERE key = 'schema_version'"
+            ).fetchone()
+            if ver_row is not None:
+                try:
+                    stored_version = int(ver_row["value"])
+                except (TypeError, ValueError):
+                    stored_version = None
+            if stored_version is not None and stored_version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Database schema version {stored_version} is newer than supported "
+                    f"schema version {SCHEMA_VERSION}."
+                )
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
-            run_schema_migrations(self.conn)
-            self.conn.execute(
-                "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
-            if not self.conn.execute("SELECT 1 FROM episodes_fts LIMIT 1").fetchone():
+            if stored_version != SCHEMA_VERSION:
+                run_schema_migrations(self.conn)
                 self.conn.execute(
-                    "INSERT INTO episodes_fts(rowid, timeline_id, episode_id, summary) "
-                    "SELECT rowid, timeline_id, episode_id, summary FROM episodes"
+                    "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('schema_version', ?)",
+                    (str(SCHEMA_VERSION),),
                 )
+                if not self.conn.execute("SELECT 1 FROM episodes_fts LIMIT 1").fetchone():
+                    self.conn.execute(
+                        "INSERT INTO episodes_fts(rowid, timeline_id, episode_id, summary) "
+                        "SELECT rowid, timeline_id, episode_id, summary FROM episodes"
+                    )
             cursor = self.conn.cursor()
             cursor.execute("SELECT 1 FROM timelines WHERE timeline_id = 'main'")
             if not cursor.fetchone():

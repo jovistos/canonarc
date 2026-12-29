@@ -95,7 +95,7 @@ class EntityService:
         reason: str | None = None,
         dry_run: bool = False,
     ) -> EntityMergeReport:
-        report = merge_entities_impl(
+        return merge_entities_impl(
             self._runtime,
             self._timeline_id,
             duplicate_id,
@@ -110,10 +110,6 @@ class EntityService:
             reason=reason,
             dry_run=dry_run,
         )
-        if not dry_run:
-            for hook in self._runtime.hooks:
-                hook.on_entities_merged(report)
-        return report
 
 
 __all__ = ["EntityService"]

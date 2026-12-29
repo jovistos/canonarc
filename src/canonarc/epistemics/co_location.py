@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
 
-from .keys import edge_subject_key
-from .models import (
+from ..keys import edge_subject_key
+from ..models import (
     DirectedEdgeRecord,
     EdgeDelta,
     EntityDelta,
@@ -15,90 +14,7 @@ from .models import (
     StepDelta,
     TargetType,
 )
-
-
-@runtime_checkable
-class ObservabilityPolicy(Protocol):
-    """Write-side middleware that derives EpistemicUpdate rows from a StepDelta."""
-
-    requires_active_state: bool
-
-    def derive_epistemics(
-        self,
-        *,
-        step: int,
-        delta: StepDelta,
-        active_entities: Sequence[EntityRecord],
-        active_edges: Sequence[DirectedEdgeRecord],
-    ) -> list[EpistemicUpdate]: ...
-
-
-def _compile_witness_update(
-    *,
-    observers: Sequence[str],
-    target_type: TargetType,
-    target_key: str,
-    step: int | None,
-    believed_payload: Mapping[str, object] | None = None,
-) -> EpistemicUpdate | None:
-    unique = sorted({obs.strip() for obs in observers if isinstance(obs, str) and obs.strip()})
-    if not unique:
-        return None
-    payload = dict(believed_payload) if believed_payload is not None else None
-    if len(unique) >= 2:
-        return EpistemicUpdate(
-            scope="group",
-            group_members=unique,
-            target_type=target_type,
-            target_key=target_key,
-            status="active",
-            source="perception",
-            as_of_step=step,
-            believed_payload=payload,
-        )
-    return EpistemicUpdate(
-        scope="chain",
-        observer_chain=unique,
-        target_type=target_type,
-        target_key=target_key,
-        status="active",
-        source="perception",
-        as_of_step=step,
-        believed_payload=payload,
-    )
-
-
-class ExplicitWitnessPolicy:
-    """Default observability policy: compiles episode participants/witnesses and passes through explicit updates."""
-
-    requires_active_state: bool = False
-
-    def derive_epistemics(
-        self,
-        *,
-        step: int,
-        delta: StepDelta,
-        active_entities: Sequence[EntityRecord],
-        active_edges: Sequence[DirectedEdgeRecord],
-    ) -> list[EpistemicUpdate]:
-        derived: list[EpistemicUpdate] = []
-        for ep in delta.episodes:
-            if not ep.episode_id:
-                continue
-            direct_witnesses = sorted(
-                {eid for eid in (*ep.participants.keys(), *ep.witnesses) if eid}
-            )
-            upd = _compile_witness_update(
-                observers=direct_witnesses,
-                target_type="episode",
-                target_key=ep.episode_id,
-                step=step,
-            )
-            if upd is not None:
-                derived.append(upd)
-        # Explicit updates come after derived witness updates so overrides/suppressions win at the same step.
-        derived.extend(delta.epistemic_updates)
-        return derived
+from ..observability import compile_witness_update
 
 
 @dataclass(slots=True)
@@ -115,13 +31,7 @@ class _StepObservation:
 
 
 class CoLocationObservabilityPolicy:
-    """Spatial / embodied observability policy for multi-agent simulations (e.g., EnactToM).
-
-    Whenever an entity, edge, or episode mutates at ``step`` in ``location_id``, emits a single
-    ``scope="group"`` common-knowledge watermark (``as_of_step=step``) for all co-located,
-    unrestricted agents (or ``scope="chain"`` for a single agent). Absent agents receive no update,
-    so their prior ``as_of_step`` automatically resolves as a ``"stale"`` belief on read.
-    """
+    """Spatial / embodied observability policy for multi-agent simulations."""
 
     requires_active_state: bool = True
 
@@ -144,8 +54,6 @@ class CoLocationObservabilityPolicy:
         self.location_relation = location_relation
         self.agent_kinds: set[str] = set(agent_kinds)
 
-    # -- spatial indexing -------------------------------------------------
-
     def _extract_location(self, state: Mapping[str, object]) -> str | None:
         val = state.get(self.location_state_key)
         if val is None and self.location_state_key != "location_id":
@@ -164,7 +72,6 @@ class CoLocationObservabilityPolicy:
         active_entities: Sequence[EntityRecord],
         active_edges: Sequence[DirectedEdgeRecord],
     ) -> tuple[dict[str, str], dict[str, str]]:
-        """Collect pre-delta entity kinds and locations from active state."""
         entity_kinds: dict[str, str] = {e.entity_id: e.kind for e in active_entities}
         entity_locations: dict[str, str] = {}
         for ent in active_entities:
@@ -183,7 +90,6 @@ class CoLocationObservabilityPolicy:
         entity_locations: dict[str, str],
         removed_entities: set[str],
     ) -> None:
-        """Fold the delta's entity/edge mutations into the location index in place."""
         for ed in delta.entities:
             if ed.remove:
                 removed_entities.add(ed.entity_id)
@@ -234,8 +140,6 @@ class CoLocationObservabilityPolicy:
         blocked = restricted | (excluded_agents or set())
         return sorted(a for a in present if a not in blocked)
 
-    # -- hidden-trigger handling -----------------------------------------
-
     def _hidden_triggers(self, *trigger_keys: str) -> set[str]:
         hidden: set[str] = set()
         for key in trigger_keys:
@@ -243,8 +147,9 @@ class CoLocationObservabilityPolicy:
         return hidden
 
     @staticmethod
-    def _hiding_suppresses(hidden: set[str], state: Mapping[str, object] | None) -> bool:
-        """A mutation is invisible when all of its payload keys are hidden, or ``"*"`` hides it."""
+    def _hiding_suppresses(
+        hidden: set[str], state: Mapping[str, object] | None
+    ) -> bool:
         if not hidden:
             return False
         if "*" in hidden:
@@ -252,8 +157,6 @@ class CoLocationObservabilityPolicy:
         if not state:
             return False
         return set(state.keys()).issubset(hidden)
-
-    # -- derived updates --------------------------------------------------
 
     @staticmethod
     def _append_witness_update(
@@ -265,7 +168,7 @@ class CoLocationObservabilityPolicy:
         step: int | None,
         believed_payload: Mapping[str, object] | None = None,
     ) -> None:
-        upd = _compile_witness_update(
+        upd = compile_witness_update(
             observers=observers,
             target_type=target_type,
             target_key=target_key,
@@ -283,12 +186,14 @@ class CoLocationObservabilityPolicy:
         active_entities: Sequence[EntityRecord],
         active_edges: Sequence[DirectedEdgeRecord],
     ) -> list[EpistemicUpdate]:
-        entity_kinds, entity_locations = self._index_active_state(active_entities, active_edges)
-
-        # Snapshot pre-delta locations before folding the delta in; departures need both sides.
+        entity_kinds, entity_locations = self._index_active_state(
+            active_entities, active_edges
+        )
         prior_locations: dict[str, str] = dict(entity_locations)
         removed_entities: set[str] = set()
-        self._apply_delta_locations(delta, entity_kinds, entity_locations, removed_entities)
+        self._apply_delta_locations(
+            delta, entity_kinds, entity_locations, removed_entities
+        )
 
         obs = _StepObservation(
             step=step,
@@ -306,8 +211,6 @@ class CoLocationObservabilityPolicy:
         self._derive_entity_updates(derived, obs)
         self._derive_edge_updates(derived, obs)
         self._derive_episode_updates(derived, obs)
-
-        # Append explicit updates last so manual overrides/deceptions win.
         derived.extend(delta.epistemic_updates)
         return derived
 
@@ -321,10 +224,6 @@ class CoLocationObservabilityPolicy:
 
             new_loc = obs.entity_locations.get(ed.entity_id)
             old_loc = obs.prior_locations.get(ed.entity_id)
-
-            # Emit old_loc departure updates BEFORE new_loc arrival updates so that
-            # a departing agent's own 1st-order belief resolves to its new_loc watermark
-            # while Order-2 departure knowledge (e.g. ["alice", "bob"]) matches old_loc.
             if old_loc is not None and old_loc != new_loc:
                 self._emit_entity_departure(
                     derived, obs, ed, old_loc=old_loc, new_loc=new_loc, hidden=hidden
@@ -383,8 +282,6 @@ class CoLocationObservabilityPolicy:
             )
 
         if restricted_old:
-            # Observers restricted from new_loc witness the departure from old_loc
-            # without receiving a watermark to step (which would leak new_loc).
             observers = list(restricted_old)
             if departing_is_witness:
                 observers.append(ed.entity_id)
@@ -415,9 +312,13 @@ class CoLocationObservabilityPolicy:
                 continue
 
             if rd.relation_type == self.location_relation:
-                self._emit_location_edge_updates(derived, obs, rd, ekey=ekey, hidden=hidden)
+                self._emit_location_edge_updates(
+                    derived, obs, rd, ekey=ekey, hidden=hidden
+                )
             else:
-                self._emit_generic_edge_updates(derived, obs, rd, ekey=ekey, hidden=hidden)
+                self._emit_generic_edge_updates(
+                    derived, obs, rd, ekey=ekey, hidden=hidden
+                )
 
     def _emit_location_edge_updates(
         self,
@@ -437,10 +338,10 @@ class CoLocationObservabilityPolicy:
             )
             if remaining_old:
                 dest_restricted = (
-                    self.restricted_rooms.get(new_loc, set()) if new_loc is not None else set()
+                    self.restricted_rooms.get(new_loc, set())
+                    if new_loc is not None
+                    else set()
                 )
-                # Only propagate the new location edge to old_loc observers not restricted
-                # from new_loc (since target_key itself contains new_loc).
                 unrestricted_old = [o for o in remaining_old if o not in dest_restricted]
                 if unrestricted_old:
                     observers = list(unrestricted_old)
@@ -480,8 +381,12 @@ class CoLocationObservabilityPolicy:
         ekey: str,
         hidden: set[str],
     ) -> None:
-        src_loc = obs.entity_locations.get(rd.source_id) or obs.prior_locations.get(rd.source_id)
-        tgt_loc = obs.entity_locations.get(rd.target_id) or obs.prior_locations.get(rd.target_id)
+        src_loc = obs.entity_locations.get(rd.source_id) or obs.prior_locations.get(
+            rd.source_id
+        )
+        tgt_loc = obs.entity_locations.get(rd.target_id) or obs.prior_locations.get(
+            rd.target_id
+        )
         observer_loc = src_loc if src_loc is not None else tgt_loc
         if observer_loc is None:
             return
@@ -503,8 +408,6 @@ class CoLocationObservabilityPolicy:
             if not ep.episode_id:
                 continue
             hidden = self._hidden_triggers(ep.episode_id, ep.predicate)
-
-            # Direct participants/witnesses always know; co-located unrestricted agents also observe.
             observers_set: set[str] = {
                 eid for eid in (*ep.participants.keys(), *ep.witnesses) if eid
             }
@@ -535,3 +438,6 @@ class CoLocationObservabilityPolicy:
             if ploc and ploc not in locations:
                 locations.append(ploc)
         return locations
+
+
+__all__ = ["CoLocationObservabilityPolicy"]

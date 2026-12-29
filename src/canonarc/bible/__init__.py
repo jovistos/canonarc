@@ -3,12 +3,14 @@ from __future__ import annotations
 from .builder import (
     DEFAULT_ALLOWED_KINDS,
     BibleBootstrapReport,
+    BibleBuildConfig,
     BibleBuilder,
     BibleConflict,
     BibleDraft,
     BibleSection,
     bootstrap_bible,
 )
+from .drift import propose_drift_rules
 from .export import export_bible, render_bible
 from .models import (
     _KIND_HEADINGS as _KIND_HEADINGS,
@@ -29,13 +31,14 @@ from .models import (
     infer_export_format,
     infer_import_format,
 )
-from .service import BibleService, propose_drift_rules
+from .service import BibleService
 from .sync import sync_bible, sync_bible_if_changed
 
 __all__ = [
     "BIBLE_SCHEMA_VERSION",
     "DEFAULT_ALLOWED_KINDS",
     "BibleBootstrapReport",
+    "BibleBuildConfig",
     "BibleBuilder",
     "BibleConflict",
     "BibleDraft",

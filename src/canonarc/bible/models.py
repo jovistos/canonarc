@@ -4,11 +4,13 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ..keys import edge_subject_key
 from ..models import (
     ENTITY_KIND_HEADINGS,
     ENTITY_KIND_PREFIXES,
@@ -23,9 +25,9 @@ BibleSyncMode = Literal["upsert", "merge", "replace"]
 
 BIBLE_SCHEMA_VERSION = 1
 
-_KIND_PREFIXES: dict[str, str] = ENTITY_KIND_PREFIXES
+_KIND_PREFIXES: Mapping[str, str] = ENTITY_KIND_PREFIXES
 
-_KIND_HEADINGS: dict[str, str] = ENTITY_KIND_HEADINGS
+_KIND_HEADINGS: Mapping[str, str] = ENTITY_KIND_HEADINGS
 
 _CSV_STANDARD_ATTR_COLS: tuple[str, ...] = (
     "target_name",
@@ -351,7 +353,7 @@ def _slugify_entity_id(kind: str, canonical_name: str, existing_ids: set[str]) -
 
 
 def _edge_key(source_id: str, target_id: str, relation_type: str) -> str:
-    return f"{source_id}:{relation_type}->{target_id}"
+    return edge_subject_key(source_id, target_id, relation_type)
 
 
 def _alias_signature(a: AliasRecord) -> tuple[str, str, str | None, str | None]:

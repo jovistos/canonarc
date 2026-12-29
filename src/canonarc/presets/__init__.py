@@ -10,6 +10,11 @@ from ..policy import (
     WorldPolicy,
 )
 from ..workflows.extraction import ExtractionSchemaOptions, build_extraction_schema
+from ..workflows.intent import (
+    DEFAULT_SITUATED_SECTION_HEADER,
+    SituatedPromptAdapter,
+    format_situated_block,
+)
 from .adapters import BasePromptAdapter, ContextRenderer, PromptAdapter
 from .configs import (
     DEFAULT_NARRATIVE_TOM_SCHEMA_OPTIONS,
@@ -27,11 +32,6 @@ from .formatting import (
     _render_budgeted_blocks,
     _truncate_attr_value,
     _validate_episode_ordering,
-)
-from .intent_adapter import (
-    DEFAULT_SITUATED_SECTION_HEADER,
-    SituatedPromptAdapter,
-    format_situated_block,
 )
 from .interactive_fiction import InteractiveFictionAdapter
 from .narrative_tom import NarrativeToMAdapter

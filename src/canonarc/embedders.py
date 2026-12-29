@@ -1,32 +1,13 @@
 from __future__ import annotations
 
-import json
-import re
-import urllib.request
 import zlib
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol
+from typing import Protocol
 
 import numpy as np
 
-# CJK Unified Ideographs, Extension A, Hiragana, Katakana, Hangul Syllables
-_CJK_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
-_TOKEN_UNIT_RE = re.compile(
-    r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]"
-    r"|[^\W\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+"
-)
-
-
-def _tokenize_units(text: str) -> tuple[list[str], bool]:
-    """Tokenizes text into linguistic units (CJK characters individually, non-CJK words via \\w+).
-
-    Returns (lowercased_units, is_cjk_dominant).
-    """
-    units = [m.lower() for m in _TOKEN_UNIT_RE.findall(text)]
-    if not units:
-        return [], False
-    cjk_count = sum(1 for u in units if len(u) == 1 and _CJK_CHAR_RE.match(u))
-    return units, (cjk_count / len(units)) >= 0.5
+from ._http_json import request_json
+from .text_units import CJK_CHAR_RE, tokenize_units
 
 
 class EmbedderMismatchError(RuntimeError):
@@ -71,12 +52,7 @@ def embed_texts_batch(embedder: Embedder, texts: Sequence[str]) -> list[np.ndarr
 
 
 class OfflineNgramEmbedder:
-    """Zero-dependency offline character + word n-gram signed feature hashing embedder.
-
-    Uses Weinberger signed feature hashing with deterministic CRC32 across words,
-    individual CJK units, adjacent CJK character bigrams, and character 3-grams
-    so unrelated tokens have zero expected collision bias.
-    """
+    """Zero-dependency offline character + word n-gram signed feature hashing embedder."""
 
     def __init__(self, dim: int = 128) -> None:
         self.dim = dim
@@ -87,23 +63,21 @@ class OfflineNgramEmbedder:
             return np.zeros(self.dim, dtype=np.float32)
 
         vec = np.zeros(self.dim, dtype=np.float32)
-        units, _ = _tokenize_units(clean)
+        units, _ = tokenize_units(clean)
         for token in units:
             h = zlib.crc32(token.encode("utf-8"))
             sign = 1.0 if (h & 1) else -1.0
             idx = (h >> 1) % self.dim
             vec[idx] += sign * 1.0
 
-        # Adjacent CJK character bigrams (captures 2-character CJK compounds)
         for i in range(len(clean) - 1):
             c1, c2 = clean[i], clean[i + 1]
-            if _CJK_CHAR_RE.match(c1) and _CJK_CHAR_RE.match(c2):
+            if CJK_CHAR_RE.match(c1) and CJK_CHAR_RE.match(c2):
                 h = zlib.crc32((c1 + c2).encode("utf-8"))
                 sign = 1.0 if (h & 1) else -1.0
                 idx = (h >> 1) % self.dim
                 vec[idx] += sign * 1.0
 
-        # Character 3-grams
         for i in range(len(clean) - 2):
             tri = clean[i : i + 3]
             h = zlib.crc32(tri.encode("utf-8"))
@@ -168,18 +142,16 @@ class OpenAICompatibleEmbedder:
         self.dim = dim
 
     def _request(self, inputs: list[str]) -> list[np.ndarray]:
-        payload = json.dumps({"model": self.model, "input": inputs}).encode("utf-8")
-        req_headers = {"Content-Type": "application/json", **self.headers}
+        req_headers = dict(self.headers)
         if self.api_key:
             req_headers.setdefault("Authorization", f"Bearer {self.api_key}")
-        req = urllib.request.Request(
+        body, _ = request_json(
             f"{self.base_url}/embeddings",
-            data=payload,
-            headers=req_headers,
             method="POST",
+            payload={"model": self.model, "input": inputs},
+            headers=req_headers,
+            timeout=self.timeout,
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         data = sorted(body.get("data", []), key=lambda item: int(item.get("index", 0)))
         return [np.asarray(item["embedding"], dtype=np.float32) for item in data]
 
@@ -210,15 +182,12 @@ class OllamaEmbedder:
         self.dim = dim
 
     def _request(self, inputs: list[str]) -> list[np.ndarray]:
-        payload = json.dumps({"model": self.model, "input": inputs}).encode("utf-8")
-        req = urllib.request.Request(
+        body, _ = request_json(
             f"{self.base_url}/api/embed",
-            data=payload,
-            headers={"Content-Type": "application/json"},
             method="POST",
+            payload={"model": self.model, "input": inputs},
+            timeout=self.timeout,
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         embeddings = body.get("embeddings")
         if embeddings is None and "embedding" in body:
             embeddings = [body["embedding"]]

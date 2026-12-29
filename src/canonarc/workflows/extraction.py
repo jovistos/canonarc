@@ -3,67 +3,29 @@
 Owns prompt rendering, extraction JSON-schema generation, and the deterministic
 normalization pass that canonicalizes an extractor-produced :class:`StepDelta`.
 Layer 2 (``engine``) must never import this module.
-
-Implementation lives in the private ``_schema``, ``_prompts`` and ``_normalization``
-submodules; this module is the stable public facade re-exporting every previous name.
 """
 
 from __future__ import annotations
 
-import hashlib  # noqa: F401
-import json  # noqa: F401
-from collections.abc import Callable, Sequence  # noqa: F401
-from dataclasses import dataclass, field, replace  # noqa: F401
-from typing import Any, Literal, Protocol, runtime_checkable  # noqa: F401
+from typing import TYPE_CHECKING, Any, Literal
 
-from ..engine.snapshot import TimelineSnapshot  # noqa: F401
-from ..keys import (  # noqa: F401
-    alias_subject_key,
-    edge_subject_key,
-    is_masked_entity_id,
-    parse_alias_subject_key,
-    parse_edge_subject_key,
-)
-from ..models import (  # noqa: F401
-    AliasInput,
-    EntityRecord,
-    EpisodeInput,
-    FuzzyEntityMatch,
-    StepContext,
-    StepDelta,
-)
-from ..policy import FuzzyEntityGuardConfig, GraphPolicy, WorldPolicy  # noqa: F401
-from ..resolver import (  # noqa: F401
-    _ignored_duplicate_targets,
-    emit_continuity_warning,
-    find_fuzzy_entity_match,
-    infer_entity_kind_from_id,
-)
-from ._normalization import (  # noqa: F401
-    _apply_fuzzy_guard_to_entity_deltas,
-    _build_entity_lookup,
-    _build_store_entity_lookup,
-    _normalize_and_merge_entity_deltas,
-    _normalize_entity_state,
-    _normalize_episodes,
-    _register_entity_delta_in_lookup,
-    normalize_delta_impl,
-)
-from ._prompts import (  # noqa: F401
+from ..models import FuzzyEntityMatch, StepContext, StepDelta
+from ..policy import WorldPolicy
+from ._normalization import normalize_delta_impl
+from ._prompts import (
     ContextRenderer,
     PromptAdapter,
     build_extraction_messages_impl,
     format_compact_entity_roster,
 )
-from ._schema import (  # noqa: F401
+from ._schema import (
     DEFAULT_EXTRACTION_INSTRUCTIONS,
     ExtractionConfig,
     ExtractionSchemaOptions,
-    _prune_object_props,
     apply_vocabulary_schema_constraints,
     build_extraction_schema,
 )
-from ._vocabulary import (  # noqa: F401
+from ._vocabulary import (
     VocabularyConfig,
     VocabularyMode,
     VocabularySnapshot,
@@ -73,6 +35,9 @@ from ._vocabulary import (  # noqa: F401
     format_vocabulary_block,
 )
 from .traces import KnownEntityScope
+
+if TYPE_CHECKING:
+    from ..engine.timeline import Timeline
 
 
 def _needs_vocabulary_snapshot_edges(
@@ -121,7 +86,7 @@ def _needs_snapshot_episodes(
 
 
 def normalize_delta_for_timeline(
-    timeline: Any,
+    timeline: Timeline,
     delta: StepDelta,
     *,
     step: int | None = None,
@@ -153,7 +118,7 @@ def normalize_delta_for_timeline(
 
 
 def build_extraction_messages_for_timeline(
-    timeline: Any,
+    timeline: Timeline,
     ctx: StepContext,
     scene_text: str,
     *,
@@ -186,7 +151,7 @@ def build_extraction_messages_for_timeline(
 
 
 def build_extraction_prompt_for_timeline(
-    timeline: Any,
+    timeline: Timeline,
     ctx: StepContext,
     scene_text: str,
     **kwargs: Any,
@@ -196,3 +161,28 @@ def build_extraction_prompt_for_timeline(
         timeline, ctx, scene_text, **kwargs
     )
     return f"{system_prompt}\n\n{user_prompt}"
+
+
+__all__ = [
+    "DEFAULT_EXTRACTION_INSTRUCTIONS",
+    "ContextRenderer",
+    "ExtractionConfig",
+    "ExtractionSchemaOptions",
+    "KnownEntityScope",
+    "PromptAdapter",
+    "VocabularyConfig",
+    "VocabularyMode",
+    "VocabularySnapshot",
+    "apply_vocabulary_schema_constraints",
+    "build_extraction_messages_for_timeline",
+    "build_extraction_messages_impl",
+    "build_extraction_prompt_for_timeline",
+    "build_extraction_schema",
+    "canonicalize_vocabulary_token",
+    "extract_vocabulary_from_snapshot",
+    "format_compact_entity_roster",
+    "format_fixed_state_keys_block",
+    "format_vocabulary_block",
+    "normalize_delta_for_timeline",
+    "normalize_delta_impl",
+]

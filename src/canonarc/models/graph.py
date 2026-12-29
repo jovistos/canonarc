@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TimelineInfo(BaseModel):
@@ -53,6 +53,8 @@ class EntityRecord(EntityInput):
     :class:`ProjectedEntity`.
     """
 
+    model_config = ConfigDict(frozen=True)
+
     valid_from_step: int = 0
     valid_to_step: int | None = None
     valid_until_step: int | None = None
@@ -99,12 +101,16 @@ class AliasInput(BaseModel):
 class AliasRecord(AliasInput):
     """Stored Tier 4 alias record with engine-managed temporal bounds."""
 
+    model_config = ConfigDict(frozen=True)
+
     valid_from_step: int = 0
     valid_to_step: int | None = None
 
 
 class DirectedEdgeRecord(BaseModel):
     """Tier 2, 3 & 4: Directed typed relationship (source_id -[relation_type]-> target_id)."""
+
+    model_config = ConfigDict(frozen=True)
 
     source_id: str
     target_id: str

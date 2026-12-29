@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ...models import TimelineInfo, VoiceExemplar
+from ...models import TimelineInfo
+from .._kernel import diff_revision_maps, invalidate_timeline_step_metadata_keys
 from ..protocols import TimelineBranchConflictError
-from ..records import TimelineDiff, TimelineDiffChange
+from ..records import TimelineDiff
 from ._timeline_snapshots import (
     collect_snapshot_epistemics_and_voice,
     collect_snapshot_watermark_revisions,
@@ -23,11 +24,7 @@ from .checkpoints import SQLiteCheckpointRepo
 from .commitments import SQLiteCommitmentRepo
 from .episodes import SQLiteEpisodeRepo
 from .graph import SQLiteGraphRepo
-from .schema import (  # noqa: F401
-    LINEAGE_CTE_SQL,
-    TIMELINE_OWNED_TABLES,
-    _pack_episode_metadata,
-)
+from .schema import TIMELINE_OWNED_TABLES
 from .session import SQLiteSession
 from .voice import SQLiteVoiceRepo
 
@@ -47,37 +44,24 @@ class SQLiteTimelineRepo:
         self._episodes = episodes
         self._checkpoints = checkpoints
 
-    def _invalidate_bible_sync_metadata_in_tx(
+    def _invalidate_step_scoped_metadata_in_tx(
         self,
         timeline_id: str,
         *,
         gt_step: int | None = None,
         exact_steps: set[int] | None = None,
     ) -> None:
-        """Invalidates cached bible_sync metadata entries affected by rollback/step deletion."""
-        prefix = f"bible_sync:{timeline_id}:"
-        if gt_step is None and exact_steps is None:
-            self._session.conn.execute(
-                "DELETE FROM store_metadata WHERE key >= ? AND key < ?",
-                (prefix, prefix + "\uffff"),
-            )
-            return
+        """Invalidates step-scoped timeline metadata entries affected by rollback/step deletion."""
         rows = self._session.conn.execute(
-            "SELECT key, value FROM store_metadata WHERE key >= ? AND key < ?",
-            (prefix, prefix + "\uffff"),
+            "SELECT key, value FROM store_metadata WHERE key LIKE ?",
+            (f"%:{timeline_id}:%",),
         ).fetchall()
-        keys_to_delete: list[str] = []
-        for row in rows:
-            try:
-                data = json.loads(row["value"])
-                synced_step = int(data.get("step", 0))
-            except (ValueError, TypeError, AttributeError):
-                keys_to_delete.append(row["key"])
-                continue
-            if (gt_step is not None and synced_step > gt_step) or (
-                exact_steps is not None and synced_step in exact_steps
-            ):
-                keys_to_delete.append(row["key"])
+        keys_to_delete = invalidate_timeline_step_metadata_keys(
+            ((str(row["key"]), str(row["value"])) for row in rows),
+            timeline_id,
+            gt_step=gt_step,
+            exact_steps=exact_steps,
+        )
         if keys_to_delete:
             self._session.conn.executemany(
                 "DELETE FROM store_metadata WHERE key = ?",
@@ -207,7 +191,7 @@ class SQLiteTimelineRepo:
                     (timeline_id, step),
                 )
                 deleted += cur.rowcount
-            self._invalidate_bible_sync_metadata_in_tx(timeline_id, gt_step=step)
+            self._invalidate_step_scoped_metadata_in_tx(timeline_id, gt_step=step)
             return deleted
 
     def delete_steps(
@@ -243,7 +227,7 @@ class SQLiteTimelineRepo:
                     params,
                 )
                 deleted += cur.rowcount
-            self._invalidate_bible_sync_metadata_in_tx(timeline_id, exact_steps=set(unique_steps))
+            self._invalidate_step_scoped_metadata_in_tx(timeline_id, exact_steps=set(unique_steps))
             return deleted
 
     def delete(self, timeline_id: str, *, cascade: bool = False) -> int:
@@ -287,7 +271,7 @@ class SQLiteTimelineRepo:
 
             deleted_rows = 0
             for tid in reversed(to_delete):
-                self._invalidate_bible_sync_metadata_in_tx(tid)
+                self._invalidate_step_scoped_metadata_in_tx(tid)
                 for table in (*TIMELINE_OWNED_TABLES, "timelines"):
                     cur = self._session.conn.execute(
                         f"DELETE FROM {table} WHERE timeline_id = ?",
@@ -304,70 +288,15 @@ class SQLiteTimelineRepo:
         at_step: int,
     ) -> TimelineDiff:
         """Compares active world states between two timelines at at_step."""
-        revs_a = {r["subject_key"]: r for r in self._graph.get_active_revisions(timeline_a, at_step)}
-        revs_b = {r["subject_key"]: r for r in self._graph.get_active_revisions(timeline_b, at_step)}
-
-        all_keys = set(revs_a.keys()) | set(revs_b.keys())
-        only_in_a: list[str] = []
-        only_in_b: list[str] = []
-        changed: list[TimelineDiffChange] = []
-        identical: list[str] = []
-
-        for k in sorted(all_keys):
-            in_a = revs_a.get(k)
-            in_b = revs_b.get(k)
-            if in_a and not in_b:
-                only_in_a.append(k)
-            elif in_b and not in_a:
-                only_in_b.append(k)
-            elif in_a and in_b:
-                if in_a["payload"] == in_b["payload"]:
-                    identical.append(k)
-                else:
-                    changed.append(
-                        TimelineDiffChange(
-                            subject_key=k,
-                            timeline_a=in_a["payload"],
-                            timeline_b=in_b["payload"],
-                        )
-                    )
-        return TimelineDiff(
-            only_in_a=only_in_a,
-            only_in_b=only_in_b,
-            changed=changed,
-            identical=identical,
-        )
-
-    def _collect_snapshot_epistemics_and_voice(
-        self,
-        timeline_id: str,
-        at_step: int,
-    ) -> tuple[list[tuple[sqlite3.Row, list[str]]], list[tuple[VoiceExemplar, bytes]]]:
-        return collect_snapshot_epistemics_and_voice(
-            self._session.conn, timeline_id, at_step
-        )
-
-    def _collect_snapshot_watermark_revisions(
-        self,
-        timeline_id: str,
-        at_step: int,
-        epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
-        active_revs: Sequence[dict[str, Any]],
-    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
-        """Collects historical graph_revisions needed to preserve stale epistemic watermarks."""
-        return collect_snapshot_watermark_revisions(
-            self._session.conn, timeline_id, at_step, epistemic_rows, active_revs
-        )
-
-    @staticmethod
-    def _write_snapshot_graph_revisions(
-        conn: sqlite3.Connection,
-        active_revs: Sequence[dict[str, Any]],
-        extra_revs_by_subject: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
-    ) -> None:
-        write_snapshot_graph_revisions(
-            conn, active_revs, extra_revs_by_subject
-        )
+        revs_a = {
+            r["subject_key"]: r["payload"]
+            for r in self._graph.get_active_revisions(timeline_a, at_step)
+        }
+        revs_b = {
+            r["subject_key"]: r["payload"]
+            for r in self._graph.get_active_revisions(timeline_b, at_step)
+        }
+        return diff_revision_maps(revs_a, revs_b)
 
     def export_snapshot(
         self,
@@ -391,15 +320,15 @@ class SQLiteTimelineRepo:
             lineage_commitments = SQLiteCommitmentRepo(self._session).list_active(
                 timeline_id, cutoff_step=at_step, include_inactive=True
             )
-            epistemic_rows, lineage_exemplars = self._collect_snapshot_epistemics_and_voice(
-                timeline_id, at_step
+            epistemic_rows, lineage_exemplars = collect_snapshot_epistemics_and_voice(
+                self._session.conn, timeline_id, at_step
             )
-            extra_watermark_revs = self._collect_snapshot_watermark_revisions(
-                timeline_id, at_step, epistemic_rows, active_revs
+            extra_watermark_revs = collect_snapshot_watermark_revisions(
+                self._session.conn, timeline_id, at_step, epistemic_rows, active_revs
             )
 
         with export_store.conn:
-            self._write_snapshot_graph_revisions(
+            write_snapshot_graph_revisions(
                 export_store.conn, active_revs, extra_revs_by_subject=extra_watermark_revs
             )
             write_snapshot_episodes(export_store.conn, lineage_episodes)

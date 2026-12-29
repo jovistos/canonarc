@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Literal, Self
 
 from ..models import (
@@ -10,7 +11,6 @@ from ..models import (
     StepDelta,
     VoiceExemplar,
 )
-from ..store import assert_can_rollback
 from .config import RetrievalQuery, StepCoordinates
 from .pipeline import PipelineResult, StepCommitBatch, WritePipeline
 from .resume import rollback_timeline
@@ -25,6 +25,7 @@ def _merge_deltas(base: StepDelta, incoming: StepDelta) -> StepDelta:
         edges=[*base.edges, *incoming.edges],
         episodes=[*base.episodes, *incoming.episodes],
         epistemic_updates=[*base.epistemic_updates, *incoming.epistemic_updates],
+        commitments=[*base.commitments, *incoming.commitments],
         is_flashback=base.is_flashback or incoming.is_flashback,
         story_time=(
             incoming.story_time if incoming.story_time is not None else base.story_time
@@ -78,16 +79,20 @@ class StepTransaction:
 
     def __enter__(self) -> Self:
         if self.rerun_clean:
-            assert_can_rollback(
-                self._runtime.store.timelines,
+            self._runtime.store.timelines.check_rollback_conflicts(
                 self.timeline_id,
                 self.step - 1,
             )
+        effective_query = (
+            replace(self.query, inclusive=False)
+            if (self.rerun_clean and self.query.inclusive)
+            else self.query
+        )
         self._context = retrieve_context_impl(
             self._runtime,
             self.timeline_id,
             self.step,
-            self.query,
+            effective_query,
             coordinates=self.coordinates,
         )
         return self
@@ -202,7 +207,11 @@ class StepTransaction:
                         emit_hooks=False,
                     )
                 if prepared is not None:
-                    result = WritePipeline.persist(self._runtime, prepared)
+                    result = WritePipeline.persist(
+                        self._runtime,
+                        prepared,
+                        verify_revision_stamp=not self.rerun_clean,
+                    )
 
             # Lifecycle hooks are emitted only after the transaction commits cleanly.
             if self.rerun_clean:

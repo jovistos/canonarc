@@ -10,13 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from ..episodic import (
-    _EMPTY_ENTITY_NAMES,
+    EMPTY_ENTITY_NAMES,
     ConsolidationSummary,
-    _parse_consolidation_summary,
+    parse_consolidation_summary,
 )
 from ..extractors import (
     JsonCompletionClient,
     TokenUsage,
+    call_and_parse_json,
     validate_json_completion_client,
 )
 from ..models import EpisodeRecord
@@ -99,7 +100,7 @@ class LLMEpisodeConsolidator:
         self,
         episodes: Sequence[EpisodeRecord],
         *,
-        entity_names: Mapping[str, str] = _EMPTY_ENTITY_NAMES,
+        entity_names: Mapping[str, str] = EMPTY_ENTITY_NAMES,
         chapter_id: str | None = None,
     ) -> ConsolidationSummary:
         if not episodes:
@@ -111,42 +112,25 @@ class LLMEpisodeConsolidator:
             entity_names=names_map,
             chapter_id=chapter_id,
         )
-        current_prompt = base_user_prompt
-        call_usage = TokenUsage()
-        last_exc: Exception | None = None
-
-        for attempt in range(self.max_retries + 1):
-            raw_content, usage = self.client.call_json_api(
-                current_prompt,
-                system_prompt=system_prompt,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-            )
-            if attempt > 0:
-                usage.retry_count += 1
-            call_usage.add(usage)
-            try:
-                result = _parse_consolidation_summary(
-                    raw_content,
-                    episodes,
-                    min_salience=self.min_salience,
-                    max_salience=self.max_salience,
-                    strict_json=True,
-                )
-                self.last_usage = call_usage
-                self.total_usage.add(call_usage)
-                return result
-            except Exception as exc:  # noqa: BLE001
-                call_usage.validation_errors += 1
-                last_exc = exc
-                current_prompt = (
-                    f"{base_user_prompt}\n\n"
-                    f"Previous output failed JSON validation with error: {exc}\n"
-                    'Return ONLY valid JSON: {"summary": "...", "salience": 6.0, '
-                    '"key_participant_ids": [...], "location_id": null}'
-                )
-
+        result, call_usage, _ = call_and_parse_json(
+            self.client,
+            base_user_prompt,
+            lambda raw_content: parse_consolidation_summary(
+                raw_content,
+                episodes,
+                min_salience=self.min_salience,
+                max_salience=self.max_salience,
+                strict_json=True,
+            ),
+            system_prompt=system_prompt,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            max_retries=self.max_retries,
+            retry_instruction=(
+                'Return ONLY valid JSON: {"summary": "...", "salience": 6.0, '
+                '"key_participant_ids": [...], "location_id": null}'
+            ),
+        )
         self.last_usage = call_usage
         self.total_usage.add(call_usage)
-        assert last_exc is not None
-        raise last_exc
+        return result

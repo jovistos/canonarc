@@ -18,7 +18,6 @@ Everything here consumes only the public ``Timeline`` surface (never
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +30,7 @@ from ..models import (
     EpisodeRecord,
     ObservedBehavior,
 )
-from ..store.records import commitment_is_active_at
+from ..text_units import phrase_boundary_pattern
 
 if TYPE_CHECKING:
     from ..engine.timeline import Timeline
@@ -82,13 +81,11 @@ def _terms_from_context(
 
 
 def _text_mentions_any(text: str, terms: Sequence[str]) -> bool:
-    folded = text.casefold()
     for term in terms:
-        needle = term.casefold()
-        if not needle:
+        clean = term.strip()
+        if not clean:
             continue
-        pattern = rf"(?<![0-9a-z_]){re.escape(needle)}(?![0-9a-z_])"
-        if re.search(pattern, folded):
+        if phrase_boundary_pattern(clean).search(text):
             return True
     return False
 
@@ -392,7 +389,7 @@ class ContradictionDetector:
                     continue
                 if int(behavior.step) < int(commitment.step):
                     continue
-                if not commitment_is_active_at(commitment, int(behavior.step)):
+                if not commitment.is_active_at(int(behavior.step)):
                     continue
                 if (
                     int(behavior.step) == int(commitment.step)

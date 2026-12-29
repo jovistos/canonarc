@@ -1,18 +1,12 @@
-"""Layer 3 composable prompt adapter that appends situated intent directives.
-
-``SituatedPromptAdapter`` wraps any existing ``PromptAdapter`` without changing
-the ``ContextRenderer.render(ctx)`` contract. Callers opt into the richer
-``render_turn(...)`` method when they have a digest/intent to project.
-"""
+"""Composable PromptAdapter decorator for situated digest & intent rendering (Layer 3)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from ..models import SituatedDigest, SituatedIntent, StepContext
-from ..policy import WorldPolicy
-from ..workflows.extraction import PromptAdapter
-from .adapters import ContextRenderer
+from ...models import SituatedDigest, SituatedIntent, StepContext
+from ...policy import WorldPolicy
+from .._prompts import ContextRenderer, PromptAdapter
 
 DEFAULT_SITUATED_SECTION_HEADER = "#### Situated Subtext & Response Directives:"
 
@@ -74,11 +68,15 @@ def _format_bystander_lines(digest: SituatedDigest) -> list[str]:
 
 
 def _format_digest_body(digest: SituatedDigest) -> list[str]:
-    lines: list[str] = [f"- Perspective: **{digest.focal_entity_id}** (step {digest.step})"]
+    lines: list[str] = [
+        f"- Perspective: **{digest.focal_entity_id}** (step {digest.step})"
+    ]
     if digest.co_present_ids:
         lines.append(f"- Co-present: {', '.join(digest.co_present_ids)}")
     if digest.private_state:
-        lines.append(f"- Private internal state (do not reveal): {_compact(digest.private_state)}")
+        lines.append(
+            f"- Private internal state (do not reveal): {_compact(digest.private_state)}"
+        )
 
     trajectory_lines = _format_trajectory_lines(digest)
     if trajectory_lines:
@@ -128,8 +126,6 @@ def format_situated_block(
     if intent is not None:
         body = _format_intent_body(intent)
     elif digest is not None and include_digest_when_no_intent:
-        # "Routine" means no private state, trajectory, facade split, bystander
-        # secrecy, and no unobserved gaps. Co-presence alone is not actionable.
         if not (digest.requires_synthesis or digest.unobserved_gap_count):
             return ""
         body = _format_digest_body(digest)
@@ -159,7 +155,6 @@ class SituatedPromptAdapter:
         return self.base.extraction_schema(config)
 
     def render(self, ctx: StepContext) -> str:
-        """Pure ``ContextRenderer`` conformance: delegates without extra sections."""
         return self.base.render(ctx)
 
     def render_turn(

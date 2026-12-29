@@ -22,7 +22,6 @@ from ..models import (
     VoiceExemplar,
     extract_episode_override_summary,
 )
-from ..policy import GraphPolicy
 from .runtime import EngineContext
 
 
@@ -42,6 +41,7 @@ class StepCommitBatch:
     record_checkpoint: bool = False
     content_hash: str | None = None
     checkpoint_metadata: Mapping[str, object] | None = None
+    prepared_revision_stamp: int | None = None
     graph_patch: GraphPatch | None = None
 
     def __post_init__(self) -> None:
@@ -72,6 +72,7 @@ class PreparedWriteBatch:
     record_checkpoint: bool = False
     content_hash: str | None = None
     checkpoint_metadata: Mapping[str, object] | None = None
+    prepared_revision_stamp: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +335,8 @@ def _prepare_graph_patch_batch(
     timeline_id: str,
     step: int,
     batch: StepCommitBatch,
+    *,
+    prepared_revision_stamp: int | None = None,
 ) -> PreparedWriteBatch:
     """Builds the prepared batch for an already-normalized direct GraphPatch."""
     return PreparedWriteBatch(
@@ -354,6 +357,7 @@ def _prepare_graph_patch_batch(
         record_checkpoint=batch.record_checkpoint,
         content_hash=batch.content_hash,
         checkpoint_metadata=batch.checkpoint_metadata,
+        prepared_revision_stamp=prepared_revision_stamp,
     )
 
 
@@ -395,14 +399,14 @@ def _prepare_episodes(
 
 def _derive_observation_delta(
     runtime: EngineContext,
-    timeline_id: str,
     step: int,
-    cutoff: int,
     gated: StepDelta,
     *,
     prepared_episodes: list[EpisodeRecord],
     has_episodes: bool,
-    graph: GraphPolicy,
+    get_active_state: Callable[
+        [], tuple[Sequence[EntityRecord], Sequence[DirectedEdgeRecord]]
+    ],
 ) -> StepDelta:
     """Attaches prepared episodes and derives epistemics exactly once."""
     observation_delta = (
@@ -414,9 +418,7 @@ def _derive_observation_delta(
     active_entities: Sequence[EntityRecord] = ()
     active_edges: Sequence[DirectedEdgeRecord] = ()
     if obs_policy.requires_active_state:
-        active_entities, _, active_edges = runtime.store.graph.get_active_state(
-            timeline_id, cutoff, include_edges=graph.has_tier(2)
-        )
+        active_entities, active_edges = get_active_state()
     derived = obs_policy.derive_epistemics(
         step=step,
         delta=observation_delta,
@@ -430,6 +432,103 @@ def _derive_observation_delta(
             update={"epistemic_updates": derived}
         )
     return observation_delta
+
+
+def _retire_triggered_records(
+    runtime: EngineContext,
+    timeline_id: str,
+    step: int,
+    cutoff: int,
+    *,
+    prepared_episodes: Sequence[EpisodeRecord],
+    graph_patch: GraphPatch,
+    prepared_commitments: list[CommitmentRecord],
+    get_active_state: Callable[
+        [], tuple[Sequence[EntityRecord], Sequence[DirectedEdgeRecord]]
+    ],
+) -> GraphPatch:
+    """Evaluates write-time ``invalidated_by_predicates`` triggers on active records."""
+    triggered_predicates = {
+        ep.predicate.strip()
+        for ep in prepared_episodes
+        if ep.predicate and ep.predicate.strip()
+    }
+    if (
+        not triggered_predicates
+        or runtime.store.metadata.get("_has_invalidation_triggers") != "1"
+    ):
+        return graph_patch
+
+    active_entities, active_edges = get_active_state()
+    mutated_entities = {ed.entity_id for ed in graph_patch.entities}
+    mutated_edges = {
+        (rd.source_id, rd.target_id, rd.relation_type) for rd in graph_patch.edges
+    }
+    retired_entities: list[EntityPatch] = []
+    for ent in active_entities:
+        if ent.entity_id in mutated_entities or not ent.invalidated_by_predicates:
+            continue
+        hits = sorted(triggered_predicates.intersection(ent.invalidated_by_predicates))
+        if hits:
+            retired_entities.append(
+                EntityPatch(
+                    entity_id=ent.entity_id,
+                    remove=True,
+                    reason=f"invalidated_by_predicate:{hits[0]}",
+                )
+            )
+    retired_edges: list[EdgePatch] = []
+    for edge in active_edges:
+        edge_key = (edge.source_id, edge.target_id, edge.relation_type)
+        if edge_key in mutated_edges or not edge.invalidated_by_predicates:
+            continue
+        hits = sorted(triggered_predicates.intersection(edge.invalidated_by_predicates))
+        if hits:
+            retired_edges.append(
+                EdgePatch(
+                    source_id=edge.source_id,
+                    target_id=edge.target_id,
+                    relation_type=edge.relation_type,
+                    remove=True,
+                    reason=f"invalidated_by_predicate:{hits[0]}",
+                )
+            )
+    if retired_entities or retired_edges:
+        graph_patch = GraphPatch(
+            entities=[*graph_patch.entities, *retired_entities],
+            edges=[*graph_patch.edges, *retired_edges],
+        )
+
+    explicit_commitment_ids = {rec.commitment_id for rec in prepared_commitments}
+    for active_c in runtime.store.commitments.list_active(
+        timeline_id, cutoff_step=cutoff
+    ):
+        if (
+            active_c.commitment_id in explicit_commitment_ids
+            or not active_c.invalidated_by_predicates
+        ):
+            continue
+        hits = sorted(
+            triggered_predicates.intersection(active_c.invalidated_by_predicates)
+        )
+        if hits:
+            prepared_commitments.append(
+                active_c.model_copy(
+                    update={
+                        "step": int(step),
+                        "status": "retracted",
+                        "metadata": {
+                            **active_c.metadata,
+                            "retired_by_predicate": hits[0],
+                        },
+                    }
+                )
+            )
+    return graph_patch
+
+
+class ConcurrentWriteConflictError(RuntimeError):
+    """Raised when a timeline mutates between ``WritePipeline.prepare`` and ``persist``."""
 
 
 class WritePipeline:
@@ -460,6 +559,8 @@ class WritePipeline:
         active_state_step: int | None = None,
     ) -> PreparedWriteBatch:
         tl = timeline_id
+        meta_writes_before = runtime.embeddings._metadata_writes
+        prepared_stamp = runtime.store.revision_stamp(tl)
         graph = runtime.policy.graph
         has_episodes = graph.has_tier(6)
         cutoff = step if active_state_step is None else active_state_step
@@ -471,7 +572,13 @@ class WritePipeline:
         if batch.graph_patch is not None:
             # A direct GraphPatch carries already-normalized Tier 1-4 mutations, so it
             # bypasses delta gating and observability derivation entirely.
-            return _prepare_graph_patch_batch(runtime, tl, step, batch)
+            return _prepare_graph_patch_batch(
+                runtime,
+                tl,
+                step,
+                batch,
+                prepared_revision_stamp=prepared_stamp,
+            )
 
         gated = gate_delta(runtime, tl, step, delta, cutoff_step=cutoff)
 
@@ -484,15 +591,28 @@ class WritePipeline:
             skip_embeddings=batch.skip_embeddings,
         )
 
+        cached_active_state: (
+            tuple[Sequence[EntityRecord], Sequence[DirectedEdgeRecord]] | None
+        ) = None
+
+        def _get_active_state() -> (
+            tuple[Sequence[EntityRecord], Sequence[DirectedEdgeRecord]]
+        ):
+            nonlocal cached_active_state
+            if cached_active_state is None:
+                ents, _, edges = runtime.store.graph.get_active_state(
+                    tl, cutoff, include_edges=graph.has_tier(2)
+                )
+                cached_active_state = (ents, edges)
+            return cached_active_state
+
         observation_delta = _derive_observation_delta(
             runtime,
-            tl,
             step,
-            cutoff,
             gated,
             prepared_episodes=prepared_episodes,
             has_episodes=has_episodes,
-            graph=graph,
+            get_active_state=_get_active_state,
         )
 
         epistemic_embeddings = embed_epistemic_updates(
@@ -506,77 +626,16 @@ class WritePipeline:
             for rec in observation_delta.commitments
         ]
 
-        # Write-time trigger retirement: evaluate invalidated_by_predicates on
-        # active entities, edges, and commitments when matching episode predicates
-        # arrive in this step, emitting explicit retirement tombstones so read
-        # CTEs remain O(1)-fast.
-        triggered_predicates = {
-            ep.predicate.strip()
-            for ep in prepared_episodes
-            if ep.predicate and ep.predicate.strip()
-        }
-        if triggered_predicates and runtime.store.metadata.get("_has_invalidation_triggers") == "1":
-            active_entities, _, active_edges = runtime.store.graph.get_active_state(
-                tl, cutoff, include_edges=graph.has_tier(2)
-            )
-            mutated_entities = {ed.entity_id for ed in graph_patch.entities}
-            mutated_edges = {
-                (rd.source_id, rd.target_id, rd.relation_type) for rd in graph_patch.edges
-            }
-            retired_entities: list[EntityPatch] = []
-            for ent in active_entities:
-                if ent.entity_id in mutated_entities or not ent.invalidated_by_predicates:
-                    continue
-                hits = sorted(triggered_predicates.intersection(ent.invalidated_by_predicates))
-                if hits:
-                    retired_entities.append(
-                        EntityPatch(
-                            entity_id=ent.entity_id,
-                            remove=True,
-                            reason=f"invalidated_by_predicate:{hits[0]}",
-                        )
-                    )
-            retired_edges: list[EdgePatch] = []
-            for edge in active_edges:
-                edge_key = (edge.source_id, edge.target_id, edge.relation_type)
-                if edge_key in mutated_edges or not edge.invalidated_by_predicates:
-                    continue
-                hits = sorted(triggered_predicates.intersection(edge.invalidated_by_predicates))
-                if hits:
-                    retired_edges.append(
-                        EdgePatch(
-                            source_id=edge.source_id,
-                            target_id=edge.target_id,
-                            relation_type=edge.relation_type,
-                            remove=True,
-                            reason=f"invalidated_by_predicate:{hits[0]}",
-                        )
-                    )
-            if retired_entities or retired_edges:
-                graph_patch = GraphPatch(
-                    entities=[*graph_patch.entities, *retired_entities],
-                    edges=[*graph_patch.edges, *retired_edges],
-                )
-            explicit_commitment_ids = {rec.commitment_id for rec in prepared_commitments}
-            for active_c in runtime.store.commitments.list_active(tl, cutoff_step=cutoff):
-                if active_c.commitment_id in explicit_commitment_ids:
-                    continue
-                if not active_c.invalidated_by_predicates:
-                    continue
-                hits = sorted(triggered_predicates.intersection(active_c.invalidated_by_predicates))
-                if hits:
-                    prepared_commitments.append(
-                        active_c.model_copy(
-                            update={
-                                "step": int(step),
-                                "status": "retracted",
-                                "metadata": {
-                                    **active_c.metadata,
-                                    "retired_by_predicate": hits[0],
-                                },
-                            }
-                        )
-                    )
+        graph_patch = _retire_triggered_records(
+            runtime,
+            tl,
+            step,
+            cutoff,
+            prepared_episodes=prepared_episodes,
+            graph_patch=graph_patch,
+            prepared_commitments=prepared_commitments,
+            get_active_state=_get_active_state,
+        )
 
         prepared_exemplars = tuple(
             prepare_voice_exemplars(
@@ -588,6 +647,9 @@ class WritePipeline:
                 skip_embeddings=batch.skip_embeddings,
             )
         )
+
+        if runtime.embeddings._metadata_writes != meta_writes_before:
+            prepared_stamp = runtime.store.revision_stamp(tl)
 
         return PreparedWriteBatch(
             timeline_id=tl,
@@ -602,6 +664,7 @@ class WritePipeline:
             record_checkpoint=batch.record_checkpoint,
             content_hash=batch.content_hash,
             checkpoint_metadata=batch.checkpoint_metadata,
+            prepared_revision_stamp=prepared_stamp,
         )
 
     @classmethod
@@ -609,10 +672,20 @@ class WritePipeline:
         cls,
         runtime: EngineContext,
         prepared: PreparedWriteBatch,
+        *,
+        verify_revision_stamp: bool = True,
     ) -> PipelineResult:
         """Writes a prepared batch. Must be called inside one storage transaction."""
         tl = prepared.timeline_id
         step = prepared.step
+        if (
+            verify_revision_stamp
+            and prepared.prepared_revision_stamp is not None
+            and runtime.store.revision_stamp(tl) != prepared.prepared_revision_stamp
+        ):
+            raise ConcurrentWriteConflictError(
+                f"Concurrent write detected on timeline '{tl}' between prepare() and persist()."
+            )
         committed_episodes: list[EpisodeRecord] = []
         epistemic_ids: list[int] = []
 
@@ -682,18 +755,28 @@ class WritePipeline:
         *,
         active_state_step: int | None = None,
         extra_persist: Callable[[PipelineResult], None] | None = None,
+        max_conflict_retries: int = 16,
     ) -> PipelineResult:
-        prepared = cls.prepare(
-            runtime,
-            timeline_id,
-            step,
-            batch,
-            active_state_step=active_state_step,
-        )
-        with runtime.store.transaction():
-            result = cls.persist(runtime, prepared)
-            if extra_persist is not None:
-                extra_persist(result)
+        attempts = max(1, int(max_conflict_retries))
+        result: PipelineResult | None = None
+        for attempt in range(attempts):
+            prepared = cls.prepare(
+                runtime,
+                timeline_id,
+                step,
+                batch,
+                active_state_step=active_state_step,
+            )
+            try:
+                with runtime.store.transaction():
+                    result = cls.persist(runtime, prepared)
+                    if extra_persist is not None:
+                        extra_persist(result)
+                break
+            except ConcurrentWriteConflictError:
+                if attempt + 1 >= attempts:
+                    raise
+        assert result is not None
         cls.emit_after_commit(runtime, timeline_id, step, result)
         return result
 

@@ -1,15 +1,8 @@
 from __future__ import annotations
 
-from ..models import POVView, StepContext
+from ..models import StepContext
 from .adapters import BasePromptAdapter
-from .formatting import (
-    EpisodeOrdering,
-    _direct_common_knowledge_episode_ids,
-    _format_epistemic_beliefs,
-    _format_epistemic_episode_timeline,
-    _format_nested_pov_banner,
-    _validate_episode_ordering,
-)
+from .formatting import EpisodeOrdering
 
 
 def _normalize_dedup_text(text: str) -> str:
@@ -45,80 +38,32 @@ class ConversationalAdapter(BasePromptAdapter):
         away_location_id: str = "away",
         deduplicate_voice_against_episodes: bool = True,
     ) -> None:
-        self.include_background_edges: bool = include_background_edges
-        self.order_episodes_by: EpisodeOrdering = _validate_episode_ordering(order_episodes_by)
-        self.show_awareness: bool = show_awareness
-        self.show_ignorant: bool = show_ignorant
+        super().__init__(
+            include_background_edges=include_background_edges,
+            order_episodes_by=order_episodes_by,
+            show_awareness=show_awareness,
+            show_ignorant=show_ignorant,
+        )
         self.default_location_id: str = default_location_id
         self.away_location_id: str = away_location_id
         self.deduplicate_voice_against_episodes: bool = deduplicate_voice_against_episodes
 
     def render(self, ctx: StepContext) -> str:
-        lines: list[str] = [f"### Conversation Context (Turn {ctx.step})"]
-
-        direct_ck_ids = _direct_common_knowledge_episode_ids(ctx)
-        lines.extend(
-            _format_nested_pov_banner(
-                ctx,
-                direct_ck_ids=direct_ck_ids,
-                item_plural="turns",
-                witness_verb="heard",
-            )
+        lines = self._render_epistemic_context(
+            ctx,
+            header=f"### Conversation Context (Turn {ctx.step})",
+            entities_heading="Participants",
+            active_edges_heading="Active Relations",
+            background_edges_heading="Background Relations",
+            episodes_heading="Conversation History",
+            step_label="Turn",
+            step_label_plural="Turns",
+            item_plural="turns",
+            witness_verb="heard",
+            gap_unit_singular="turn",
+            gap_unit_plural="turns",
+            private_label="private",
         )
-
-        if ctx.entities:
-            lines.append("\n#### Participants:")
-            for e in ctx.entities:
-                state_parts = [f"{k}={v}" for k, v in e.state.items() if v is not None]
-                detail = f" ({', '.join(state_parts)})" if state_parts else ""
-                if e.private_state:
-                    priv = ", ".join(f"{k}={v}" for k, v in e.private_state.items())
-                    detail += f" [private: {priv}]"
-                lines.append(f"- **{e.canonical_name}** ({e.entity_id}){detail}")
-
-        if ctx.active_edges:
-            lines.append("\n#### Active Relations:")
-            for edge in ctx.active_edges:
-                pairs = ", ".join(f"{k}={v}" for k, v in edge.state.items())
-                detail = f": {pairs}" if pairs else ""
-                lines.append(
-                    f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
-                )
-
-        if self.include_background_edges and ctx.background_edges:
-            lines.append("\n#### Background Relations:")
-            for edge in ctx.background_edges:
-                pairs = ", ".join(f"{k}={v}" for k, v in edge.state.items())
-                detail = f": {pairs}" if pairs else ""
-                lines.append(
-                    f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
-                )
-
-        belief_lines = _format_epistemic_beliefs(ctx, step_label="Turn")
-        if belief_lines:
-            lines.append("\n#### Character Beliefs & Misconceptions:")
-            lines.extend(belief_lines)
-
-        show_gaps = (
-            self.order_episodes_by == "step"
-            and isinstance(ctx.view, POVView)
-            and bool(ctx.view.episode_gaps)
-        )
-        if ctx.episodes or show_gaps:
-            lines.append("\n#### Conversation History:")
-            lines.extend(
-                _format_epistemic_episode_timeline(
-                    ctx,
-                    order_by=self.order_episodes_by,
-                    show_awareness=self.show_awareness,
-                    show_ignorant=self.show_ignorant,
-                    direct_ck_ids=direct_ck_ids,
-                    step_label="Turn",
-                    step_label_plural="Turns",
-                    gap_unit_singular="turn",
-                    gap_unit_plural="turns",
-                )
-            )
 
         voice_exemplars = ctx.voice_exemplars
         if voice_exemplars and self.deduplicate_voice_against_episodes and ctx.episodes:
@@ -157,7 +102,7 @@ class ConversationalAdapter(BasePromptAdapter):
             f"`'{away}'` (or a specific named room ID) when they leave, step out, or are absent.\n"
             "   - Emit an `EntityDelta` whenever a participant joins, exits, or changes observable state.\n"
             "2. **Conversational Episodes (`episodes`) — Strict Physical-Presence Witnessing**:\n"
-            "   - Emit an `EpisodeRecord` for each substantive statement, disclosure, decision, or "
+            "   - Emit an `EpisodeInput` for each substantive statement, disclosure, decision, or "
             "topic introduction (using `predicate` such as `'disclosure'`, `'statement'`, "
             "`'question'`, `'decision'`, or `'recap'`).\n"
             f"   - Set `location_id='{room}'` (or the active room ID) and put the speaker in "
