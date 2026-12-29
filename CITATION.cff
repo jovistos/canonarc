@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "CanonArc: Branchable, Spoiler-Free Narrative Memory and Epistemic World-State Engine for LLMs"
+message: "If you use CanonArc in your research or software, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: "Drenovčanin"
+    given-names: "Jovan"
+    email: "j.drenovcanin@gmail.com"
+repository-code: "https://github.com/jovistos/canonarc"
+url: "https://github.com/jovistos/canonarc"
+license: Apache-2.0
+version: "0.4.0"
+date-released: "2026-12-29"
+keywords:
+  - llm-memory
+  - world-state
+  - theory-of-mind
+  - epistemic-logic
+  - interactive-fiction
+  - multi-agent-simulation
+  - narrative-intelligence
+  - localization

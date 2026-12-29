@@ -50,6 +50,25 @@ jobs:
       - name: Install build and twine
         run: python -m pip install --upgrade pip build twine
 
+      - name: Rewrite relative README asset paths for PyPI
+        env:
+          ASSET_REF: ${{ github.event_name == 'release' && github.event.release.tag_name || 'main' }}
+        run: |
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+
+          ref = os.environ["ASSET_REF"]
+          readme = Path("README.md")
+          readme.write_text(
+              readme.read_text(encoding="utf-8").replace(
+                  'src="docs/assets/',
+                  f'src="https://raw.githubusercontent.com/jovistos/canonarc/{ref}/docs/assets/',
+              ),
+              encoding="utf-8",
+          )
+          EOF
+
       - name: Build sdist and wheel
         run: python -m build
 
