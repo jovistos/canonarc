@@ -78,9 +78,12 @@ canonarc = "canonarc.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "tests"]
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "live_llm: tests that invoke live external or local LLM endpoints",
+]
 
 [tool.ruff]
 target-version = "py311"
