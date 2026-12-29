@@ -83,10 +83,32 @@ extracted files live in the separate `counterarc` project.
 | :--- | :--- |
 | `canonarc.analysis` (presence, recap, inference, contradictions) | `canonarc.tom` (`ToMService` and module-level helpers) |
 | `canonarc.analysis.contradictions` (`StatedCommitment`, say-vs-do / stance reversal) | `canonarc.tom.ContradictionDetector` over `CommitmentRecord` / `ObservedBehavior` / `ContradictionRecord` |
-| `JointAssignmentSpace` | `canonarc.tom.ConstraintSpace` (`JointAssignmentSpace` remains an alias) |
+| `JointAssignmentSpace` | `canonarc.tom.ConstraintSpace` |
 | `DualEpistemicSpace`, `RoundEvidenceAccumulator` | Removed from `canonarc` (moved to `counterarc`) |
 | `canonarc.audit` (`AuditReport`, `DraftAuditTrace`, `audit_reports`, `auditor=`, `audit_draft=True`) | `canonarc.verify` (`VerificationScorecard`, `DraftVerificationTrace`, `verification_traces`, `verifier=`, `verify_draft=True`) |
 | `SocialDeductionAdapter`, `social_deduction_config`, `PhaseDigestConsolidator`, `CanonicalSpeechActParser` | Removed from `canonarc` (moved to `counterarc`) |
 | `Timeline.overlay()` for full POV/voice/epistemic rollouts | `timeline.speculate()` (`SpeculativeTimeline`: `promote()`, `persist()`, `discard()`, nested speculation); `SnapshotOverlay` remains for lightweight read-only snapshots |
 | Single-observer `epistemics.diff(observer_a, observer_b)` | `epistemics.diff(...)` also accepts `POVSpec` (`single`, `nested`, `public`, `reader`) or `"omniscient"` |
 | No trajectory-wide gap tracing | `timeline.epistemics.trace_gaps(...)` / `canonarc trace-gaps` |
+
+---
+
+## 5. Upgrading from `0.4` to `0.5`
+
+`v0.5.0` completes the clean layered decomposition and removes all legacy compatibility shims:
+
+| Removed / Changed (`0.4`) | `0.5.0` Replacement |
+| :--- | :--- |
+| `canonarc.resolver`, `canonarc.inflections`, `canonarc.normalization`, `canonarc.alias_index`, `canonarc.lexicon` | Unified `canonarc.lexical` package |
+| `canonarc.observability.CoLocationObservabilityPolicy` | `canonarc.epistemics.CoLocationObservabilityPolicy` (`canonarc.observability` stays Layer 0 with `ObservabilityPolicy` + `ExplicitWitnessPolicy`) |
+| `VerificationScorecard.summary()` / `.format_repair_instructions()` | Pure formatting helpers `format_scorecard_summary(scorecard)` / `format_repair_instructions(scorecard)` in `canonarc.verify` |
+| `timeline.episodes.query(participants=..., predicate=..., ...)` flat kwargs | `timeline.episodes.query(cutoff_step=..., query=EpisodeQuery(...))` |
+| `JointAssignmentSpace` alias | `canonarc.tom.ConstraintSpace` |
+| `ToMService.record_constraint_edges(...)` | `ToMService.apply_constraint_space(...)` |
+| `canonarc.presets.intent_adapter` shim | Import directly from `canonarc.workflows.intent` (or `canonarc.presets`) |
+| `WatermarkedGraphRepo`, `MutationStepIndex`, `RevisionStampedStore`, `assert_can_rollback` | Required methods on `StorageBackend` / `EpistemicRepo` / `TimelineRepo` (`check_rollback_conflicts`, `resolve_watermarked_graph`, `revision_stamp`, `list_mutation_steps`) |
+| Mutable `EntityRecord`, `AliasRecord`, `DirectedEdgeRecord`, `EpisodeRecord`, `ResolvedBelief` | All five read-side records are frozen (`ConfigDict(frozen=True)`); use `.model_copy(update=...)` when deriving copies |
+| `PrefixSupport.order` / `PrefixSupportTrace.entries` duplicate properties | Use `PrefixSupport.belief_order` / `PrefixSupportTrace.prefixes` |
+| `canonarc.store.records.commitment_is_active_at` | `CommitmentRecord.is_active_at(step)` |
+| `VoiceBank.rank_exemplars_for_targets` tuple targets | Frozen `VoiceTarget` from `canonarc.voice` |
+| `canonarc.cli` single module | `canonarc.cli` package (`canonarc.cli:main`) with clean `CLIError` / `ValueError` exit handling |

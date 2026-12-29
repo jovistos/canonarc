@@ -211,10 +211,14 @@ with World(":memory:") as world:
     assert [ep.episode_id for ep in ctx.episodes] == ["ep_arg_82", "ep_oath_5"]
 
     # Structured analytics query (bypassing vector ranking completely)
+    from canonarc.store import EpisodeQuery
+
     major = tl.episodes.query(
-        participants=("char_arthur", "char_merlin"),
-        match_all_participants=True,
-        min_salience=8.5,
+        query=EpisodeQuery(
+            participants=("char_arthur", "char_merlin"),
+            match_all_participants=True,
+            min_salience=8.5,
+        )
     )
     assert {ep.episode_id for ep in major} == {"ep_oath_5", "ep_arg_82"}
 ```
@@ -411,7 +415,7 @@ with World(":memory:") as world:
 
 ### Tier B — Guided Coding Labs
 
-4. **Exercise 8.4 (Custom Scoring Policy & Structured Query):** Configure `World(":memory:", policy=WorldPolicy(episodic=EpisodicPolicy(scoring=EpisodicScoringPolicy(base_decay_rate=0.10, salience_decay_resistance=0.95))))`. Commit `ep_old_climax` (`step=1`, `salience=10.0`, `predicate="betrayal"`) and `ep_mid_chatter` (`step=40`, `salience=1.0`, `predicate="chatter"`) for `char_arthur`. Assert that at `step=60` with `top_k_episodes=1`, `ep_old_climax` wins—and verify `tl.episodes.query(predicate="betrayal", min_salience=9.0)` returns `["ep_old_climax"]`.
+4. **Exercise 8.4 (Custom Scoring Policy & Structured Query):** Configure `World(":memory:", policy=WorldPolicy(episodic=EpisodicPolicy(scoring=EpisodicScoringPolicy(base_decay_rate=0.10, salience_decay_resistance=0.95))))`. Commit `ep_old_climax` (`step=1`, `salience=10.0`, `predicate="betrayal"`) and `ep_mid_chatter` (`step=40`, `salience=1.0`, `predicate="chatter"`) for `char_arthur`. Assert that at `step=60` with `top_k_episodes=1`, `ep_old_climax` wins—and verify `tl.episodes.query(query=EpisodeQuery(predicate="betrayal", min_salience=9.0))` returns `["ep_old_climax"]`.
 5. **Exercise 8.5 (Embedder Mismatch & Reindex Round-Trip):** Create a file-backed SQLite world in `tempfile.TemporaryDirectory()`, commit one episode using the default `OfflineNgramEmbedder`, close the world, reopen it with a `CallableEmbedder` of dimension `8` and `on_embedder_mismatch="raise"` (asserting `EmbedderMismatchError`), and then reopen with `on_embedder_mismatch="reindex"` and assert the episode is still retrievable cleanly.
 
 ### Tier C — Open-Ended Design Challenge

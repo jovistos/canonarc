@@ -49,11 +49,16 @@ Rules whose `required_tiers` are disabled by the active `GraphPolicy` are skippe
 
 ### 2.2 Pre-Commit Draft Repair Loop (`verify_draft`)
 
-`VerificationService.verify_draft()` is **pure**: it evaluates a candidate draft against `tx.context` (at `step - 1`) without mutating the transaction, forwarding `StepContext.view`, `background_edges`, and (lazily when a Tier-6 rule is active) `all_episodes` onto `VerifyContext`. If errors are found, `report.format_repair_instructions()` produces a concise prompt block you can feed back to your generator LLM before committing:
+`VerificationService.verify_draft()` is **pure**: it evaluates a candidate draft against `tx.context` (at `step - 1`) without mutating the transaction, forwarding `StepContext.view`, `background_edges`, and (lazily when a Tier-6 rule is active) `all_episodes` onto `VerifyContext`. If errors are found, `format_repair_instructions(scorecard)` (from `canonarc.verify`) produces a concise prompt block you can feed back to your generator LLM before committing:
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.verify import VerificationService, PlaceholderPreservationRule, default_verification_rules
+from canonarc.verify import (
+    PlaceholderPreservationRule,
+    VerificationService,
+    default_verification_rules,
+    format_repair_instructions,
+)
 from canonarc.models import EntityInput
 
 with World(":memory:") as world:
@@ -77,7 +82,7 @@ with World(":memory:") as world:
         scorecard = verifier.verify_draft(tx.context, bad_draft, source_text=source)
         if not scorecard.passed:
             # Feed directly back to your LLM for a targeted retry:
-            repair_prompt = scorecard.format_repair_instructions()
+            repair_prompt = format_repair_instructions(scorecard)
             print(repair_prompt)
 
             # Suppose the LLM returns a fixed draft:
@@ -149,7 +154,11 @@ Every entry point (`verify_draft`, `verify_step`, `verify_timeline`) returns a
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
 from canonarc.models import EntityInput
-from canonarc.verify import VerificationService, default_verification_rules
+from canonarc.verify import (
+    VerificationService,
+    default_verification_rules,
+    format_repair_instructions,
+)
 
 with World(":memory:") as world:
     tl = world.timeline("main")
@@ -171,7 +180,7 @@ with World(":memory:") as world:
         assert not scorecard.passed
         assert scorecard.error_count >= 1
         assert "terminology_fidelity" in scorecard.scores
-        assert scorecard.format_repair_instructions()
+        assert format_repair_instructions(scorecard)
         tx.stage_delta(StepDelta())
 ```
 
@@ -221,7 +230,7 @@ with World(":memory:") as world:
 
 When initializing a world in a morphologically rich language (Serbian, Russian, German, Polish, Finnish), characters appear under inflected case forms (`"Artura"`, `"Arturu"`, `"Arturom"`). Configure an `InflectionGenerator` on `WorldPlugins`:
 
-- `CallableInflectionGenerator(fn, use_cache=True)` (`canonarc.inflections`) — wrap any local morphology library or lookup table.
+- `CallableInflectionGenerator(fn, use_cache=True)` (`canonarc.lexical`) — wrap any local morphology library or lookup table.
 - `LLMInflectionGenerator(client, cache_dir=".canonarc_inflections")` (`canonarc.workflows.inflection`) — batched LLM inflection generation (`batch_size=25`) with per-item disk caching.
 
 When `auto_inflect=True` (the default on `register()` and `seed()`):

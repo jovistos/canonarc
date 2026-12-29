@@ -214,8 +214,8 @@ with World(":memory:") as world:
 
 ```python
 from canonarc import POVSpec, RetrievalQuery, StepDelta, World, WorldPlugins, WorldPolicy
+from canonarc.epistemics import CoLocationObservabilityPolicy
 from canonarc.models import EntityDelta
-from canonarc.observability import CoLocationObservabilityPolicy
 
 with World(
     ":memory:",

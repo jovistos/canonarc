@@ -277,7 +277,7 @@ with World(":memory:") as world:
 ## 11.5 Design Trade-Offs: Embedded `SQLiteStore` vs. Custom Remote `StorageBackend`
 
 - **Stay on built-in `SQLiteStore`** for desktop/mobile games, localization CLIs, local evaluation harnesses, and single-node servers up to tens of thousands of steps (sub-millisecond branching, zero infra ops, portable single-file saves).
-- **Implement a custom `StorageBackend`** (passing it to `World(my_backend)`) when you need horizontally scaled multi-region web servers sharing one remote Postgres or cloud database—see [Extending `canonarc`](../extending-canonarc.md) for the exact 7-repository contract and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`).
+- **Implement a custom `StorageBackend`** (passing it to `World(my_backend)`) when you need horizontally scaled multi-region web servers sharing one remote Postgres or cloud database—see [Extending `canonarc`](../extending-canonarc.md) for the exact 8-repository contract and optional capability protocols (`SnapshotExportableRepo`, `ReindexableRepo`).
 
 ---
 

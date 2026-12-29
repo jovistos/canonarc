@@ -46,6 +46,7 @@ with World("story_save.sqlite") as world:
 
 ```python
 from canonarc import (
+    __version__,
     # Layer 2 composition, timeline handles & overlays
     World, WorldPlugins, WorldPolicy, Timeline, TimelineSnapshot, SnapshotOverlay,
     SpeculativeTimeline, StepTransaction, POVSpec, PrefixSupport, PrefixSupportTrace,
@@ -595,7 +596,9 @@ class VerificationScorecard(BaseModel):
     steps_audited: tuple[int, ...] = ()
     rules_executed: tuple[str, ...] = ()
     # error_count / warning_count / info_count, by_severity/by_code/by_dimension,
-    # duplicate_candidates(), format_repair_instructions(), render()/export()
+    # duplicate_candidates(); format via canonarc.verify formatting helpers:
+    # format_scorecard_summary(card), format_repair_instructions(card),
+    # render_scorecard(card, ...), export_scorecard(card, ...)
 ```
 
 ### Context models
@@ -881,22 +884,21 @@ single unit. Engine code never relies on savepoint-like nesting.
 | :--- | :--- |
 | `TimelineRepo` | `create`, `get`, `list_all`, `delete`, `check_rollback_conflicts`, `rollback_to`, `delete_steps`, `diff` |
 | `GraphRepo` | `get_entity`, `get_edge`, `get_edges_between`, `get_all_entities`, `get_all_edges`, `get_all_aliases`, `get_active_state`, `apply_patch(GraphPatch)`, `get_history` |
-| `EpistemicRepo` | `record_updates`, `get_active_beliefs`, `get_known_episode_beliefs`, `migrate_entity`, `get_target_observers`, `list_observer_chains` |
+| `EpistemicRepo` | `record_updates`, `get_active_beliefs`, `resolve_watermarked_graph`, `get_known_episode_beliefs`, `migrate_entity`, `get_target_observers`, `list_observer_chains` |
 | `EpisodeRepo` | `insert`, `delete`, `get`, `get_lineage_candidates`, `query`, `migrate_entity` |
 | `VoiceRepo` | `insert`, `get_lineage`, `migrate_entity` |
+| `CommitmentRepo` | `record`, `query`, `migrate_entity` |
 | `CheckpointRepo` | `record`, `get`, `get_last_step`, `list_all` |
 | `MetadataRepo` | `get`, `set`, `delete`, `delete_prefix` |
 
-`GraphRepo` accepts only `apply_patch(GraphPatch)` for writes; tombstones are
-encoded in the patch. Engine-level write payloads (`StepDelta`, `Timeline`) never
-cross into the storage layer.
+`StorageBackend` also exposes `revision_stamp()` and `list_mutation_steps(...)`
+directly, and `GraphRepo` accepts only `apply_patch(GraphPatch)` for writes
+(tombstones are encoded in the patch). Engine-level write payloads (`StepDelta`,
+`Timeline`) never cross into the storage layer.
 
 Optional capability protocols:
 
 - `SnapshotExportableRepo.export_snapshot(timeline_id, target_path, *, at_step)`.
-- `WatermarkedGraphRepo.resolve_watermarked_graph(...)` — cross-table
-  watermarked-belief join; the resolver falls back to per-watermark lookups when a
-  backend does not implement it.
 - `ReindexableRepo` — bulk embedding re-index operations.
 
 ### Storage record types (`canonarc.store.records`)
@@ -996,9 +998,9 @@ class SQLiteStore:
 `SQLiteReindexRepo` under `canonarc.store.sqlite`) from a single `SQLiteSession`. It is the default
 backend constructed by `World(path)`.
 
-`canonarc.store` also exports `assert_can_rollback(repo, timeline_id, target_step)`
-for custom `StorageBackend` implementations validating child-branch rollback
-safety before mutating revisions.
+`canonarc.store` also exports `TimelineBranchConflictError` (raised by
+`TimelineRepo.check_rollback_conflicts` / `rollback_to` / `delete_steps` when a
+child branch forks after the target step) and `InMemoryStore`.
 
 ---
 
@@ -1358,7 +1360,7 @@ class TextProcessor:
 
 `canonarc.engine` also exports `EmbeddingManager` (embedder metadata validation
 and batch reindexing coordinator) and `find_fuzzy_entity_match` (re-exported
-from `canonarc.resolver`).
+from `canonarc.lexical`).
 
 ---
 
@@ -1491,11 +1493,8 @@ diffs the two observers after each active step, and emits
 ```python
 def index(self, step: int, episodes: Sequence[EpisodeInput]) -> list[EpisodeRecord]: ...
 
-def query(self, *, cutoff_step: int | None = None, query: EpisodeQuery | None = None,
-          participants: Sequence[str] = (), match_all_participants: bool = False,
-          predicate: str | None = None, location_id: str | None = None,
-          known_to: Sequence[str] = (), min_salience: float = 0.0,
-          step_range: tuple[int, int] | None = None) -> list[EpisodeRecord]: ...
+def query(self, *, cutoff_step: int | None = None,
+          query: EpisodeQuery | None = None) -> list[EpisodeRecord]: ...
 
 def count_consolidatable(self, step: int, *, before_step: int,
                          chapter_id: str | None = None,
@@ -2161,7 +2160,7 @@ returned `BibleDriftProposal` (`glossary`/`exonym_locks`,
 JSON Bible patch via `write_drift_proposal()` and applied with
 `BibleService.sync_if_changed(..., mode="merge")`.
 
-Supporting types & helpers: `BibleSection`, `BibleBuilder`, `BibleDraft`,
+Supporting types & helpers: `BibleBuildConfig`, `BibleSection`, `BibleBuilder`, `BibleDraft`,
 `BibleConflict`, `BibleBootstrapReport`, `BibleExportResult`, `BibleSyncReport`,
 `BibleExportFormat`, `BibleImportFormat`, `BibleSyncMode`, `BibleDriftProposal`,
 `BibleGlossarySuggestion`, `BibleRegisterEdgeSuggestion`,
@@ -2243,15 +2242,16 @@ automatically. `DeterministicPOVLeakRule` checks disguise real names/aliases,
 masked gender/honorific morphology, private state, and hidden episode anchors;
 `LedgerFactConsistencyRule` uses schema-driven `VerificationPolicy.fact_predicates`.
 
-Typed reports & helpers: `VerificationIssue` (with `code`, `dimension`, `severity`,
-`step`, `entity_ids`, `episode_id`, `target_key`, `span`, `repair_hint`,
-`evidence`, and `rule_name`/`subject_key`/`suggestion` compatibility properties),
-`VerificationScorecard`, `DuplicateCandidate`, `VerifyContext` (including
-`belief_gaps`, `staged_commitments`, `staged_facts`, `author_pov`, `observer_povs`),
-`CallableVerificationRule`, `VerificationSeverity`, `VerificationExportFormat`,
-`StepTextEntry`, `StepTextProvider`, `build_verify_context`,
-`infer_verification_export_format`. Export with `render("text" | "json" |
-"jsonl" | "csv" | "markdown")` or `export(path, format="auto")`.
+Typed reports & helpers: `VerificationIssue` (with `code`, `rule_id`, `dimension`,
+`severity`, `step`, `entity_ids`, `episode_id`, `target_key`, `span`,
+`repair_hint`, `evidence`), `VerificationScorecard`, `DuplicateCandidate`,
+`VerifyContext` (including `belief_gaps`, `staged_commitments`, `staged_facts`,
+`author_pov`, `observer_povs`), `CallableVerificationRule`,
+`VerificationSeverity`, `VerificationExportFormat`, `StepTextEntry`,
+`StepTextProvider`, `build_verify_context`, `infer_verification_export_format`.
+Export and format with `format_scorecard_summary(report)`,
+`format_repair_instructions(report)`, `render_scorecard(report, "text" | "json" |
+"jsonl" | "csv" | "markdown")`, or `export_scorecard(report, path, format="auto")`.
 
 ---
 
@@ -2263,7 +2263,7 @@ from canonarc.tom import (
     detect_joining_participants, detect_recently_joined_participants,
     find_unobserved_episodes, get_presence_segments, get_absence_intervals,
     get_segment_cohort, build_recap_overhearing_prompt, link_recap_or_overhearing,
-    ConstraintSpace, JointAssignmentSpace, SubsetCountConstraint,
+    ConstraintSpace, SubsetCountConstraint,
     revise_edge_credence, infer_actor_goals,
     CommitmentRecord, ObservedBehavior, ContradictionRecord,
     ContradictionDetector, detect_contradictions,
@@ -2341,7 +2341,7 @@ updates (`apply=True`).
 
 ### Constraint-space inference & credence revision
 
-`ConstraintSpace` (alias `JointAssignmentSpace`) maintains a vectorized NumPy
+`ConstraintSpace` maintains a vectorized NumPy
 log-weight distribution over finite hidden-role or latent-trait assignment worlds:
 
 ```python
@@ -2478,9 +2478,9 @@ class ToMService:
     def infer_actor_goals(self, *, observer_id, actor_id, client, **kwargs) -> GoalInferenceResult: ...
     def revise_edge_credence(self, *, observer_id, target_id, relation_type="credence",
                              likelihood_ratio=1.0, ...) -> float: ...
-    def record_constraint_edges(self, space, observer_id, *, at_step=None,
-                                relation_type="inferred_role", group_labels=None,
-                                apply=True) -> list[EpistemicUpdate]: ...
+    def apply_constraint_space(self, space, observer_id, *, at_step=None,
+                               relation_type="inferred_role", group_labels=None,
+                               apply=True) -> list[EpistemicUpdate]: ...
     def detect_contradictions(self, commitments=(), behaviors=(), *, at_step=None,
                               actor_ids=None, detector=None, edges=None,
                               max_step_window=None, flip_threshold=0.60,
@@ -2514,7 +2514,7 @@ class EngineHooks(Protocol):
 `WorldPlugins(hooks=(...)`); they are emitted only after a clean commit (for
 commit hooks) and are never called inside a storage transaction.
 
-### Observability (`canonarc.observability`)
+### Observability (`canonarc.observability` & `canonarc.epistemics`)
 
 ```python
 class ObservabilityPolicy(Protocol):
@@ -2524,12 +2524,12 @@ class ObservabilityPolicy(Protocol):
                           active_edges: Sequence[DirectedEdgeRecord]) -> list[EpistemicUpdate]: ...
 ```
 
-- `ExplicitWitnessPolicy` *(default)* — `requires_active_state=False`; compiles
+- `ExplicitWitnessPolicy` *(default, `canonarc.observability`)* — `requires_active_state=False`; compiles
   episode participants/witnesses into `group`/`chain` perception updates and
   passes through explicit `delta.epistemic_updates`.
 - `CoLocationObservabilityPolicy(*, restricted_rooms=None, hidden_triggers=None,
   location_state_key="location", location_relation="located_at",
-  agent_kinds=("character", "agent"))` — `requires_active_state=True`; emits
+  agent_kinds=("character", "agent"))` *(`canonarc.epistemics`)* — `requires_active_state=True`; emits
   common-knowledge watermarks for co-located unrestricted agents. Absent agents
   receive no update and resolve as `"stale"` on read.
 
@@ -2600,17 +2600,17 @@ exemplars, and epistemic override embeddings.
     text_normalizer=None) -> DialogueCandidate | None` (direct Gate 1 on
     attributed/unquoted speech).
   - `passes_quality_gate(exemplar) -> bool`.
-- `DIALOGUE_PATTERNS`, `VoiceBank(embedder=..., gate=...)`,
+- `DIALOGUE_PATTERNS`, `VoiceTarget`, `VoiceBank(embedder=..., gate=...)`,
   `resolve_speaker_voice_targets(...)`.
 
-### Inflections (`canonarc.inflections`)
+### Inflections (`canonarc.lexical`)
 
 - `InflectionRequest(name, lang, gender=None, kind="character", declension=None)`.
 - `InflectionGenerator` protocol: `generate_inflections(name, lang, *, gender=None,
   kind="character", declension=None) -> list[str]`.
 - `CallableInflectionGenerator(fn, *, use_cache=True)`.
-- `generate_inflections_batch(generator, items, *, batch_size=25)`,
-  `build_inflection_prompt(...)`, `build_batch_inflection_prompt(items)`.
+- `generate_inflections_batch(generator, items, *, batch_size=25)`.
+- Prompt builders `build_inflection_prompt(...)` and `build_batch_inflection_prompt(items)` live in `canonarc.workflows.inflection`.
 
 ### Episode ranking & consolidation (`canonarc.episodic`)
 

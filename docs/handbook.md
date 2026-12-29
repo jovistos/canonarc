@@ -337,7 +337,7 @@ Most applications do **not** need all 6 tiers enabled on day one. `GraphPolicy` 
 
 ### 2.1 Pluggable `StorageBackend` & The 10-Table SQLite Schema (Schema v4)
 
-`World(backend)` delegates all persistence through the `StorageBackend` protocol—8 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `commitments`, `checkpoints`, `metadata`) plus atomic `transaction()` and optional capability protocols (`WatermarkedGraphRepo`, `SnapshotExportableRepo`, `ReindexableRepo`, `MutationStepIndex`). See [Extending `canonarc`](extending-canonarc.md) to plug in a custom database backend.
+`World(backend)` delegates all persistence through the `StorageBackend` protocol—8 typed domain repositories (`timelines`, `graph`, `epistemics`, `episodes`, `voice`, `commitments`, `checkpoints`, `metadata`) plus atomic `transaction()`, `revision_stamp()`, `list_mutation_steps()`, and optional capability protocols (`SnapshotExportableRepo`, `ReindexableRepo`). See [Extending `canonarc`](extending-canonarc.md) to plug in a custom database backend.
 
 Out of the box, `SQLiteStore` stores the entire multiverse in one WAL-friendly SQLite file (**Schema v4**, `PRAGMA foreign_keys = ON`, 9 regular tables + 1 FTS5 virtual table):
 
@@ -864,7 +864,7 @@ with World(":memory:") as world:
 
 > **Learning Objectives:** Understand how `DefaultLexicalResolver` links text to entities, the exact mathematics of Gate 1 / Gate 2 and Voice Bank scoring, multi-party dyadic voice resolution, and embedder migration.
 
-### 4.1 Mention Resolution & 1-Hop Coreference ([`resolver.py`](../src/canonarc/resolver.py))
+### 4.1 Mention Resolution & 1-Hop Coreference ([`lexical/resolver.py`](../src/canonarc/lexical/resolver.py))
 
 Before retrieving edges, episodes, or voice lines, `Timeline.retrieve_context()` runs the shared `MentionResolver` (default: `DefaultLexicalResolver(fuzzy_threshold=88.0)`, available as `world.mention_resolver`):
 
@@ -1133,11 +1133,16 @@ Notice the intuition: a trivial `salience = 1.0` event decays at $\lambda = 0.03
 
 - **Structured Analytics:** Query betrayal counts, location histories, or character arcs directly:
   ```python
+  # doctest: skip
+  from canonarc.store import EpisodeQuery
+
   betrayals = timeline.episodes.query(
-      participants=("char_arthur", "char_mordred"),
-      match_all_participants=True,
-      predicate="betrayal",
-      min_salience=7.0,
+      query=EpisodeQuery(
+          participants=("char_arthur", "char_mordred"),
+          match_all_participants=True,
+          predicate="betrayal",
+          min_salience=7.0,
+      ),
   )
   ```
 - **Automated LLM-Backed Compaction (`consolidate_auto` & `consolidate_chapter`):** For long-form localization (300–1,000+ chunks) and long-running RPG campaigns, `canonarc` can query eligible low-salience episodes, resolve canonical entity/location names, summarize them via your configured `JsonCompletionClient` (sharing `CachedDeltaExtractor` and `TokenUsage` accounting), and commit the compacted episode in one call:
@@ -1536,11 +1541,16 @@ See [`docs/series-bible.md`](series-bible.md) for conflict resolution, JSON loss
 - **4 Opt-In Structural/Localization Rules:** `script_consistency`, `placeholder_preservation`, `untranslated_source`, `omission_guard`.
 - **1 Opt-In Model-Assisted Rule:** `observer_inference_probe` (requires an injected `JsonCompletionClient`; it probes an isolated observer view and never receives the author POV).
 
-`VerificationService.verify_draft()` is **pure**: call it inside `with timeline.step(...) as tx:` before staging a delta. If it fails, pass `report.format_repair_instructions()` back to your generator LLM for a targeted retry (or plug `CallableVerificationRule` for domain-specific checks):
+`VerificationService.verify_draft()` is **pure**: call it inside `with timeline.step(...) as tx:` before staging a delta. If it fails, pass `format_repair_instructions(scorecard)` (from `canonarc.verify`) back to your generator LLM for a targeted retry (or plug `CallableVerificationRule` for domain-specific checks):
 
 ```python
 from canonarc import RetrievalQuery, StepDelta, World
-from canonarc.verify import VerificationService, PlaceholderPreservationRule, default_verification_rules
+from canonarc.verify import (
+    PlaceholderPreservationRule,
+    VerificationService,
+    default_verification_rules,
+    format_repair_instructions,
+)
 from canonarc.models import EntityInput
 
 with World(":memory:") as world:
@@ -1561,7 +1571,7 @@ with World(":memory:") as world:
     with tl.step(1, RetrievalQuery(text=source)) as tx:
         scorecard = verifier.verify_draft(tx.context, bad_draft, source_text=source)
         assert not scorecard.passed
-        repair_prompt = scorecard.format_repair_instructions()  # Feed back to generator LLM
+        repair_prompt = format_repair_instructions(scorecard)  # Feed back to generator LLM
 
         fixed_draft = "Artur je ušao u dvoranu. [[IMG_1]]"
         retry = verifier.verify_draft(tx.context, fixed_draft, source_text=source)
@@ -1961,7 +1971,7 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 | **Flashback overwrites present-day mood** | Extractor emitted `EntityDelta` mutations for a flashback without setting `is_flashback=True`. | Prompt for `StepDelta(is_flashback=True, story_time=...)` so episodes & new flashback-only entities index without clobbering present-day state. |
 | **Long-horizon token growth or mood drift** | Hundreds of low-salience episodes accumulate or partial reruns leave stale tail steps. | Use `timeline.step(..., rerun_clean=True)`, periodic `timeline.episodes.consolidate_auto()` / `consolidate_chapter()`, and `TranslationAdapter(max_context_chars=...)`. |
 | **Mid-book duplicate entities (`char_merlin` + `char_merlyn`)** | Extractor hallucinated a new ID for a returning or inflected character. | Enable `WorldPolicy(fuzzy_guard=FuzzyEntityGuardConfig(max_edit_distance=2))`, pass `known_entity_scope="characters_compact"`, run `find_duplicate_candidates()`, and merge atomically via `timeline.entities.merge()`. |
-| **Exonym leaks, dropped placeholders, or silent `Vi` $\leftrightarrow$ `ti` flips** | Generator LLM ignored glossary constraints or changed register without a causal episode. | Run `VerificationService.verify_draft()` inside `with timeline.step(...) as tx:` and feed `report.format_repair_instructions()` back before committing; gate CI with `canonarc verify --fail-on error`. |
+| **Exonym leaks, dropped placeholders, or silent `Vi` $\leftrightarrow$ `ti` flips** | Generator LLM ignored glossary constraints or changed register without a causal episode. | Run `VerificationService.verify_draft()` inside `with timeline.step(...) as tx:` and feed `format_repair_instructions(scorecard)` back before committing; gate CI with `canonarc verify --fail-on error`. |
 | **Closed-door plot secret appears in another POV's Voice Bank** | Verbatim secret dialogue was harvested into Tier 5 `VoiceExemplar` (which is stylistic, not witness-gated). | Skip `harvest_voice=True` on secret revelation scenes (or filter secret nouns) and ensure public/disguised scenes have explicit outward `register` edges. |
 
 ### 9.3 Component Mapping (`src/canonarc/`)
@@ -1973,20 +1983,20 @@ Benchmarks across 3K–12K synthetic stories ([`docs/benchmarks.md`](benchmarks.
 | **Embedders** | [`src/canonarc/embedders.py`](../src/canonarc/embedders.py) | `Embedder`, `OfflineNgramEmbedder`, `CallableEmbedder`, `OpenAICompatibleEmbedder`, `OllamaEmbedder`, `EmbedderMismatchError` | CJK-aware signed CRC32 hashing, batch vectorization, mismatch detection & migration |
 | **Voice Bank** | [`src/canonarc/voice/`](../src/canonarc/voice) | `VoiceBank`, `IngestionGate`, `VoiceQualityScorer`, `VoiceScoreResult`, `HeuristicVoiceQualityScorer`, `CallableVoiceQualityScorer`, `resolve_speaker_voice_targets` | Multi-script dialogue regex, Gate 1 (length + composite distinctiveness + lexical similarity deduplication), automated Gate 2 scoring via `timeline.voice.harvest()` / `harvest_utterance()`, multi-party dyadic Round-Robin retrieval |
 | **Episodic Ranker** | [`src/canonarc/episodic.py`](../src/canonarc/episodic.py) | `EpisodeRanker`, `DefaultEpisodeRanker`, `EpisodicScoringPolicy`, `EpisodeConsolidator`, `CallableEpisodeConsolidator`, `HeuristicEpisodeConsolidator` | Deceived-POV safe 4-signal scorer with salience-modulated exponential decay & offline episode consolidation (`LLMEpisodeConsolidator` lives in `canonarc.workflows`) |
-| **Observability** | [`src/canonarc/observability.py`](../src/canonarc/observability.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy`, `CoLocationObservabilityPolicy` | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
-| **Mention Resolver** | [`src/canonarc/resolver.py`](../src/canonarc/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
+| **Observability** | [`src/canonarc/observability/`](../src/canonarc/observability/__init__.py) + [`src/canonarc/epistemics/co_location.py`](../src/canonarc/epistemics/co_location.py) | `ObservabilityPolicy`, `ExplicitWitnessPolicy` (Layer 0); `CoLocationObservabilityPolicy` (Layer 2 `canonarc.epistemics`) | Write-side epistemic watermark derivation from step deltas (explicit witnesses vs. spatial co-location) |
+| **Mention Resolver** | [`src/canonarc/lexical/resolver.py`](../src/canonarc/lexical/resolver.py) | `MentionResolver`, `DefaultLexicalResolver` | Word-boundary, CJK-safe, shared-span, short-name stem, and `rapidfuzz` inflection matching |
 | **Text Masking** | [`src/canonarc/text_masking.py`](../src/canonarc/text_masking.py) | `TextNormalizer`, `COMMON_MARKUP_PATTERNS`, `COMMON_PLACEHOLDER_PATTERNS`, `mask_ignored_spans`, `strip_ignored_spans` | Markup/placeholder masking & text normalization for lexical resolution, voice harvesting, and verification |
-| **Inflections** | [`src/canonarc/inflections.py`](../src/canonarc/inflections.py) + [`src/canonarc/workflows/inflection.py`](../src/canonarc/workflows/inflection.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `generate_inflections_batch` (pure Layer 2) and `LLMInflectionGenerator` (Layer 3) | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
+| **Inflections** | [`src/canonarc/lexical/inflections.py`](../src/canonarc/lexical/inflections.py) + [`src/canonarc/workflows/inflection.py`](../src/canonarc/workflows/inflection.py) | `InflectionGenerator`, `InflectionRequest`, `CallableInflectionGenerator`, `generate_inflections_batch` (pure Layer 2) and `LLMInflectionGenerator` (Layer 3) | One-shot and batched (`batch_size=25`) morphological inflection generation with shared per-item cache (`kind="inflection"`) |
 | **LLM Extractors** | [`src/canonarc/extractors/`](../src/canonarc/extractors) | `DeltaExtractor`, `JsonCompletionClient`, `CallableExtractor`, `OpenAICompatibleExtractor`, `CachedDeltaExtractor`, `TokenUsage`, `load_dotenv` | Zero-dep OpenAI/Gemini/DeepSeek/LM Studio clients, unified JSON completion protocol, `<think>` stripping, retry loop, SHA-256 cache, cost estimation |
 | **Lifecycle Hooks** | [`src/canonarc/hooks.py`](../src/canonarc/hooks.py) | `EngineHooks`, `BaseEngineHooks` | Observability callbacks for commit, rollback, branch, Gate 1/2 rejections, entity merges, and episode consolidation |
 | **Prompt Adapters** | [`src/canonarc/presets/`](../src/canonarc/presets) | `InteractiveFictionAdapter`, `TranslationAdapter`, `SimulationAdapter`, `ConversationalAdapter`, `NarrativeToMAdapter`, `SituatedPromptAdapter`, `interactive_fiction_config`, `translation_config`, `simulation_config`, `conversational_config`, `narrative_tom_config` | Prompt rendering, situated intent block wrapping, extraction instructions/schema pruning, and pure domain `WorldPolicy` factories with tailored `VerificationPolicy` defaults |
 | **Engine** | [`src/canonarc/engine/`](../src/canonarc/engine) | `World`, `WorldPlugins`, `Timeline`, `StepTransaction`, `WritePipeline` (`canonarc.engine.pipeline`), `EntityService`, `EpistemicService`, `EpisodeService`, `VoiceService`, `CheckpointService`, `TimelineSnapshot`, `SnapshotOverlay` | Immutable composition root, concurrency-safe timeline handles/services, `ephemeral_branch()` lookahead & zero-SQL `timeline.overlay()` rollouts, Tier 1–6 retrieval, two-phase write pipeline, snapshots, `plan_resume` |
 | **Epistemics & POV** | [`src/canonarc/epistemics/`](../src/canonarc/epistemics) | `POVSpec`, `ResolvedPOV`, `EpistemicProjector`, `PrefixSupport`, `PrefixSupportTrace`, `resolve_pov`, `epistemic_diff`, `query_awareness`, `trace_prefixes`, `collect_omniscient_beliefs` | POV mention/graph/episode projection, belief resolution and `truth_status`, common knowledge, Order-2 witness/informer awareness, per-prefix support tracing, epistemic diffs |
 | **Workflows (Layer 3)** | [`src/canonarc/workflows/`](../src/canonarc/workflows) | `StepRunner`, `StepTrace`, `ExtractionConfig`, `VocabularyConfig`, `SituatedDigest`, `SituatedIntent`, `LLMIntentSynthesizer`, `build_extraction_messages_for_timeline` & `normalize_delta_for_timeline` (`canonarc.workflows.extraction`), `LLMEpisodeConsolidator`, `LLMVoiceQualityScorer`, `LLMInflectionGenerator` | End-to-end LLM orchestration, situated intent synthesis, causal vocabulary registry, prompting/schema pruning, provenance traces, and usage/cost accounting |
-| **Theory of Mind** | [`src/canonarc/tom/`](../src/canonarc/tom) | `ToMService`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`, `find_unobserved_episodes`, `link_recap_or_overhearing`, `ConstraintSpace`, `JointAssignmentSpace`, `SubsetCountConstraint`, `infer_actor_goals`, `revise_edge_credence`, `CommitmentRecord`, `ContradictionDetector`, `detect_contradictions` | Physical presence/absence cohorts, recap/overhearing linking, constrained-assignment inference, POV-grounded abductive goal inversion, and commitment/facade contradiction detection |
+| **Theory of Mind** | [`src/canonarc/tom/`](../src/canonarc/tom) | `ToMService`, `get_presence_segments`, `get_absence_intervals`, `get_segment_cohort`, `find_unobserved_episodes`, `link_recap_or_overhearing`, `ConstraintSpace`, `SubsetCountConstraint`, `infer_actor_goals`, `revise_edge_credence`, `CommitmentRecord`, `ContradictionDetector`, `detect_contradictions` | Physical presence/absence cohorts, recap/overhearing linking, constrained-assignment inference, POV-grounded abductive goal inversion, and commitment/facade contradiction detection |
 | **Series Bible I/O** | [`src/canonarc/bible/`](../src/canonarc/bible) | `BibleService`, `BibleBuilder`, `bootstrap_bible`, `BibleSection`, `BibleDraft`, `BibleConflict`, `BibleBootstrapReport`, `export_bible`, `render_bible`, `sync_bible`, `sync_bible_if_changed`, `BibleExportResult`, `BibleSyncReport` | Sequential LLM Series Bible bootstrapping (disk cache, conflict logging, duplicate scan), CSV/JSON/Markdown export with optional provenance, and change-aware diff/upsert/merge/replace sync |
 | **Verification** | [`src/canonarc/verify/`](../src/canonarc/verify) | `VerificationService`, `VerificationRule`, `VerificationScorecard`, `default_verification_rules`, `DeterministicPOVLeakRule`, `ObserverInferenceProbeRule`, `VoiceTargetAlignmentRule`, `LedgerFactConsistencyRule`, `CommitmentContinuityRule`, `run_verify_draft`, `run_verify_step`, `run_verify_timeline`, `find_duplicate_candidates` | Pre-commit draft and timeline verification across terminology, structure, register/voice, epistemic safety, and ledger consistency (9 default + 5 opt-in rules) |
-| **CLI Inspector** | [`src/canonarc/cli.py`](../src/canonarc/cli.py) | `canonarc tree / inspect / epistemic-diff / trace-gaps / diff / history / export / import / verify / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing and trajectory tracing, verification, duplicate merging, and Series Bible I/O for `.sqlite` saves |
+| **CLI Inspector** | [`src/canonarc/cli/`](../src/canonarc/cli/__init__.py) | `canonarc tree / inspect / epistemic-diff / trace-gaps / diff / history / export / import / verify / duplicates / merge` | Terminal & `--json` inspection, epistemic diffing and trajectory tracing, verification, duplicate merging, and Series Bible I/O for `.sqlite` saves |
 
 ### 9.4 "Break It & Fix It" Diagnostic Labs & Interactive Notebooks
 

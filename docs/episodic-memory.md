@@ -146,14 +146,19 @@ Suppose Arthur and Merlin are talking in the **Council Chamber** at `step = 100`
 Query the episodic ledger directly without constructing a full `StepContext` or running embeddings:
 
 ```python
+# doctest: skip
+from canonarc.store import EpisodeQuery, ObserverFilter
+
 betrayals = tl.episodes.query(
     cutoff_step=100,
-    participants=("char_arthur", "char_mordred"),
-    match_all_participants=True,
-    predicate="betrayal",
-    min_salience=7.0,
-    step_range=(10, 100),
-    known_to=("char_arthur",),  # applies POV visibility filter
+    query=EpisodeQuery(
+        participants=("char_arthur", "char_mordred"),
+        match_all_participants=True,
+        predicate="betrayal",
+        min_salience=7.0,
+        step_range=(10, 100),
+        observer_filter=ObserverFilter.from_chains([("char_arthur",)]),
+    ),
 )
 ```
 
