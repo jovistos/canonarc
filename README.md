@@ -47,7 +47,7 @@ pip install canonarc
 
 Requires **Python 3.11+**. To install from source: `pip install git+https://github.com/jovistos/canonarc.git`.
 
-> **Status (`v0.5.x` Beta):** Core engine, copy-on-write timelines, POV epistemics, verification rules, and `SQLiteStore` are battle-tested in production pipelines; minor API refinements may occur before `1.0`.
+> **Status (`v0.4.x` Beta):** Core engine, copy-on-write timelines, POV epistemics, verification rules, and `SQLiteStore` are battle-tested in production pipelines; minor API refinements may occur before `1.0`.
 
 ---
 
@@ -414,7 +414,7 @@ If you use `canonarc` in academic research, narrative intelligence experiments, 
   author       = {Drenov{\v{c}}anin, Jovan},
   title        = {{CanonArc}: Branchable, Spoiler-Free Narrative Memory and Epistemic World-State Engine for {LLMs}},
   year         = {2026},
-  version      = {0.5.0},
+  version      = {0.4.0},
   url          = {https://github.com/jovistos/canonarc},
   license      = {Apache-2.0}
 }
