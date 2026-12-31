@@ -73,6 +73,9 @@ class EpistemicProjector:
             if self.pov.scope_mode in ("public", "reader")
             else "chains"
         )
+        need_open_world = (
+            len(self.pov.resolution_chains) > 1 and self.pov.pov_mode == "all"
+        )
         batch = resolve_pov_chains(
             self.store,
             self.timeline_id,
@@ -81,6 +84,7 @@ class EpistemicProjector:
             epistemic_default=self.pov.epistemic_default,
             include_episodes=self.graph.has_tier(6),
             scope_mode=effective_scope,
+            include_open_world=need_open_world,
         )
         for chain in self.pov.resolution_chains:
             resolution = batch.get(tuple(chain))

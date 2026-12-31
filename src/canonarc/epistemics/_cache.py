@@ -21,6 +21,7 @@ POVCacheKey = tuple[
     bool,
     bool,
     Literal["chains", "public", "reader"],
+    bool,
 ]
 
 
