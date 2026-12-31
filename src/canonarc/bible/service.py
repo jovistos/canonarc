@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Unpack
 
 from ..engine.timeline import Timeline
 from ..extractors import JsonCompletionClient
-from ..models import EntityRecord, VerificationScorecard
+from ..models import VerificationScorecard
 from .builder import (
+    BibleBootstrapOptions,
     BibleBootstrapReport,
     BibleBuildConfig,
     BibleBuilder,
@@ -177,31 +177,7 @@ class BibleService:
         client: JsonCompletionClient | None = None,
         builder: BibleBuilder | None = None,
         config: BibleBuildConfig | None = None,
-        source_lang: str | None = None,
-        target_lang: str | None = None,
-        allowed_kinds: Sequence[str] | None = None,
-        instructions: str | None = None,
-        system_prompt: str | None = None,
-        prompt_builder: Callable[[BibleSection, str, Sequence[EntityRecord]], str] | None = None,
-        ignore_patterns: Sequence[str | re.Pattern[str]] | None = None,
-        max_notes_chars: int | None = None,
-        cache_dir: str | Path | None = None,
-        bypass_cache: bool | None = None,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-        max_retries: int | None = None,
-        step: int | None = None,
-        mode: BibleSyncMode | None = None,
-        inherit_existing: bool | None = None,
-        auto_inflect: bool | None = None,
-        batch_size: int | None = None,
-        commit: bool | None = None,
-        dry_run: bool | None = None,
-        export_path: str | Path | None = None,
-        export_format: Literal["auto", "csv", "json"] | None = None,
-        check_duplicates: bool | None = None,
-        fuzzy_threshold: float | None = None,
-        same_kind_only: bool | None = None,
+        **options: Unpack[BibleBootstrapOptions],
     ) -> BibleBootstrapReport:
         return bootstrap_bible(
             self._timeline,
@@ -209,31 +185,7 @@ class BibleService:
             client=client,
             builder=builder,
             config=config,
-            source_lang=source_lang,
-            target_lang=target_lang,
-            allowed_kinds=allowed_kinds,
-            instructions=instructions,
-            system_prompt=system_prompt,
-            prompt_builder=prompt_builder,
-            ignore_patterns=ignore_patterns,
-            max_notes_chars=max_notes_chars,
-            cache_dir=cache_dir,
-            bypass_cache=bypass_cache,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            max_retries=max_retries,
-            step=step,
-            mode=mode,
-            inherit_existing=inherit_existing,
-            auto_inflect=auto_inflect,
-            batch_size=batch_size,
-            commit=commit,
-            dry_run=dry_run,
-            export_path=export_path,
-            export_format=export_format,
-            check_duplicates=check_duplicates,
-            fuzzy_threshold=fuzzy_threshold,
-            same_kind_only=same_kind_only,
+            **options,
         )
 
 
