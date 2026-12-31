@@ -16,7 +16,7 @@ from ..models import (
     TruthStatus,
     extract_episode_override_summary,
 )
-from ..store import StorageBackend
+from ..store import EpisodeQuery, StorageBackend
 from ..store.records import WatermarkedRevisionRow
 from ._cache import ChainResolution, POVCacheKey, get_pov_cache
 from .pov import PUBLIC_OBSERVER_CHAIN, READER_DEFAULT_ID
@@ -260,16 +260,26 @@ def _materialize_ground_truth(
     cutoff_step: int,
     *,
     include_episodes: bool,
+    episode_ids: Sequence[str] | None = None,
 ) -> tuple[_GroundTruthValues, dict[tuple[TargetType, str], int], set[str]]:
     """Builds ground-truth values, valid-from steps, and disguise alias keys."""
     gt_entities, gt_aliases, gt_edges = store.graph.get_active_state(
         timeline_id, cutoff_step
     )
-    gt_episodes = (
-        [ep for ep, _ in store.episodes.get_lineage_candidates(timeline_id, cutoff_step)]
-        if include_episodes
-        else []
-    )
+    if include_episodes and (episode_ids is None or len(episode_ids) > 0):
+        ep_query = (
+            EpisodeQuery(episode_ids=tuple(episode_ids))
+            if episode_ids is not None
+            else None
+        )
+        gt_episodes = [
+            ep
+            for ep, _ in store.episodes.get_lineage_candidates(
+                timeline_id, cutoff_step, query=ep_query
+            )
+        ]
+    else:
+        gt_episodes = []
 
     gt_values: _GroundTruthValues = {}
     gt_valid_from: dict[tuple[TargetType, str], int] = {}
@@ -461,19 +471,21 @@ def _resolve_episode_beliefs(
     order: int,
     gt_values: _GroundTruthValues,
     include_ground_truth: bool,
+    ep_beliefs: Sequence[Any] | None = None,
 ) -> tuple[list[ResolvedBelief], set[tuple[str, str]]]:
     resolved: list[ResolvedBelief] = []
     seen_targets: set[tuple[str, str]] = set()
 
-    ep_beliefs = _get_scoped_active_beliefs(
-        store,
-        timeline_id,
-        cutoff_step,
-        query_chain,
-        scope_mode=scope_mode,
-        clean_chain=clean_chain,
-        target_types=("episode",),
-    )
+    if ep_beliefs is None:
+        ep_beliefs = _get_scoped_active_beliefs(
+            store,
+            timeline_id,
+            cutoff_step,
+            query_chain,
+            scope_mode=scope_mode,
+            clean_chain=clean_chain,
+            target_types=("episode",),
+        )
     for b in ep_beliefs:
         tkey = b.target_key
         seen_targets.add(("episode", tkey))
@@ -586,17 +598,20 @@ def _resolve_single_pov_with_gt(
     gt_valid_from: dict[tuple[TargetType, str], int],
     disguise_alias_keys: set[str],
     tracked_targets: set[tuple[TargetType, str]] | None = None,
+    all_latest: Sequence[Any] | None = None,
+    include_open_world: bool = True,
 ) -> ChainResolution:
     order = len(clean_chain)
-    all_latest = _get_scoped_active_beliefs(
-        store,
-        timeline_id,
-        cutoff_step,
-        query_chain,
-        scope_mode=scope_mode,
-        clean_chain=clean_chain,
-        include_inactive=True,
-    )
+    if all_latest is None:
+        all_latest = _get_scoped_active_beliefs(
+            store,
+            timeline_id,
+            cutoff_step,
+            query_chain,
+            scope_mode=scope_mode,
+            clean_chain=clean_chain,
+            include_inactive=True,
+        )
     inactive_keys: set[tuple[str, str]] = {
         (b.target_type, b.target_key) for b in all_latest if b.status != "active"
     }
@@ -613,6 +628,9 @@ def _resolve_single_pov_with_gt(
         include_ground_truth=include_ground_truth,
     )
     if include_episodes:
+        active_ep_beliefs = [
+            b for b in all_latest if b.status == "active" and b.target_type == "episode"
+        ]
         ep_resolved, ep_seen_targets = _resolve_episode_beliefs(
             store,
             timeline_id,
@@ -623,6 +641,7 @@ def _resolve_single_pov_with_gt(
             order=order,
             gt_values=gt_values,
             include_ground_truth=include_ground_truth,
+            ep_beliefs=active_ep_beliefs,
         )
         resolved.extend(ep_resolved)
         seen_targets.update(ep_seen_targets)
@@ -638,7 +657,7 @@ def _resolve_single_pov_with_gt(
         if epistemic_default == "open":
             seen_targets.update(tracked)
 
-    if epistemic_default == "open":
+    if epistemic_default == "open" and include_open_world:
         resolved.extend(
             _resolve_open_world_beliefs(
                 gt_values,
@@ -670,6 +689,7 @@ def resolve_pov_chains(
     include_ground_truth: bool = False,
     include_episodes: bool = True,
     scope_mode: Literal["chains", "public", "reader"] = "chains",
+    include_open_world: bool = True,
 ) -> dict[tuple[str, ...], ChainResolution]:
     """Batched POV resolution returning both beliefs and inactive target keys per chain."""
     if not observer_chains:
@@ -704,6 +724,7 @@ def resolve_pov_chains(
             bool(include_ground_truth),
             bool(include_episodes),
             scope_mode,
+            bool(include_open_world),
         )
         if cache is not None:
             hit = cache.get(cache_key, stamp)
@@ -713,8 +734,30 @@ def resolve_pov_chains(
         misses.append((clean_chain, query_chain, cache_key))
 
     if misses:
+        latest_by_key: dict[POVCacheKey, list[Any]] = {}
+        referenced_ep_ids: set[str] = set()
+        for clean_chain, query_chain, cache_key in misses:
+            all_latest = _get_scoped_active_beliefs(
+                store,
+                timeline_id,
+                cutoff_step,
+                query_chain,
+                scope_mode=scope_mode,
+                clean_chain=clean_chain,
+                include_inactive=True,
+            )
+            latest_by_key[cache_key] = all_latest
+            if include_episodes:
+                for b in all_latest:
+                    if b.status == "active" and b.target_type == "episode":
+                        referenced_ep_ids.add(b.target_key)
+
         gt_values, gt_valid_from, disguise_alias_keys = _materialize_ground_truth(
-            store, timeline_id, cutoff_step, include_episodes=include_episodes
+            store,
+            timeline_id,
+            cutoff_step,
+            include_episodes=include_episodes,
+            episode_ids=sorted(referenced_ep_ids),
         )
         tracked_targets = (
             collect_tracked_targets(store, timeline_id, cutoff_step)
@@ -736,6 +779,8 @@ def resolve_pov_chains(
                 gt_valid_from=gt_valid_from,
                 disguise_alias_keys=disguise_alias_keys,
                 tracked_targets=tracked_targets,
+                all_latest=latest_by_key[cache_key],
+                include_open_world=include_open_world,
             )
             results[cache_key[1]] = resolution
             if cache is not None:
