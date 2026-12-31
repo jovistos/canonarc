@@ -330,10 +330,10 @@ canonarc duplicates story_save.sqlite && canonarc merge story_save.sqlite char_m
 
 | Operation | Result | Notes |
 | :--- | :---: | :--- |
-| **Zero-Copy `branch()`** | **`0.087 ms`** | $O(1)$ constant-time lineage fork regardless of history depth |
-| **1-Step Undo `rollback_to()`** | **`0.067 ms`** | `4.48 ms` for 50% deep rollback (`-750` steps) |
-| **`retrieve_context()` P50** | **`26.9 ms`** | **`21.3 ms`** after `timeline.episodes.consolidate()` |
-| **SQLite Save File Size** | **`2.03 MB`** | **`436 KB`** (**-78.5%**) post-consolidation |
+| **Zero-Copy `branch()`** | **`0.071 ms`** | $O(1)$ constant-time lineage fork regardless of history depth |
+| **1-Step Undo `rollback_to()`** | **`0.144 ms`** | `5.74 ms` for 50% deep rollback (`-750` steps) |
+| **`retrieve_context()` P50** | **`57.0 ms`** | **`43.1 ms`** after `timeline.episodes.consolidate()` |
+| **SQLite Save File Size** | **`2.24 MB`** | **`520 KB`** (**-77.4%**) post-consolidation |
 | **Deceived-POV Vector Isolation** | **`0%` leakage** | `100%` Recall@1 on `believed_payload['summary']`; adversarial secret queries blocked |
 
 ### Multi-Model LLM Extraction & Theory-of-Mind Evaluation

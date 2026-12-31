@@ -1957,9 +1957,9 @@ Measured by [`scripts/benchmark_engine_performance.py`](../scripts/benchmark_eng
 
 | Timeline Steps | Active Characters | Commit / Step | Zero-Copy `branch()` | 1-Step `rollback_to()` | `retrieve_context()` P50 | Post-Consolidation P50 | SQLite Save Size (Raw $\to$ Consolidated) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 12 | 0.94 ms | **0.085 ms** | **0.067 ms** | 6.03 ms | **4.29 ms** | 232 KB $\to$ **148 KB** (-36%) |
-| 500 | 50 | 1.03 ms | **0.083 ms** | **0.066 ms** | 15.77 ms | **12.19 ms** | 880 KB $\to$ **384 KB** (-56%) |
-| 1,500 | 120 | 0.97 ms | **0.087 ms** | **0.067 ms** | 26.92 ms | **21.26 ms** | 2,032 KB $\to$ **436 KB** (-78.5%) |
+| 100 | 12 | 1.43 ms | **0.101 ms** | **0.130 ms** | 9.84 ms | **6.84 ms** | 272 KB $\to$ **188 KB** (-30.9%) |
+| 500 | 50 | 1.54 ms | **0.090 ms** | **0.169 ms** | 40.23 ms | **27.07 ms** | 1,000 KB $\to$ **424 KB** (-57.6%) |
+| 1,500 | 120 | 1.52 ms | **0.071 ms** | **0.144 ms** | 57.04 ms | **43.14 ms** | 2,296 KB $\to$ **520 KB** (-77.4%) |
 
 ### 9.2 Production Symptom-to-Cure Matrix
 
