@@ -225,17 +225,27 @@ class _BibleAccumulator:
                 ),
             )
 
+        updated_attrs: dict[str, Any] | None = None
         for attr_k, attr_v in incoming_attrs.items():
+            current_attrs = (
+                updated_attrs if updated_attrs is not None else existing.base_attributes
+            )
             if attr_k == "notes":
-                existing.base_attributes["notes"] = _merge_notes(
-                    str(existing.base_attributes.get("notes") or ""),
+                merged_notes = _merge_notes(
+                    str(current_attrs.get("notes") or ""),
                     str(attr_v),
                     max_chars=self._builder.max_notes_chars,
                 )
+                if merged_notes != current_attrs.get("notes"):
+                    if updated_attrs is None:
+                        updated_attrs = dict(existing.base_attributes)
+                    updated_attrs["notes"] = merged_notes
                 continue
-            cur_val = existing.base_attributes.get(attr_k)
+            cur_val = current_attrs.get(attr_k)
             if cur_val is None or (isinstance(cur_val, str) and not cur_val.strip()):
-                existing.base_attributes[attr_k] = attr_v
+                if updated_attrs is None:
+                    updated_attrs = dict(existing.base_attributes)
+                updated_attrs[attr_k] = attr_v
                 if attr_k == "target_name" and isinstance(attr_v, str):
                     self._index_name(attr_v, eid)
             elif str(cur_val).strip().lower() != str(attr_v).strip().lower():
@@ -250,6 +260,10 @@ class _BibleAccumulator:
                         resolution="kept_locked",
                     )
                 )
+        if updated_attrs is not None:
+            self.entities_by_id[eid] = existing.model_copy(
+                update={"base_attributes": updated_attrs}
+            )
 
         for al_str in incoming_aliases:
             self.add_alias(

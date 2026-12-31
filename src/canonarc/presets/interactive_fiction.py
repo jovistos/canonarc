@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..models import DirectedEdgeRecord, StepContext
-from .adapters import BasePromptAdapter
+from .adapters import BasePromptAdapter, format_directed_edge_line
 from .formatting import (
     EpisodeOrdering,
     _format_episode_awareness_tags,
@@ -38,15 +38,12 @@ class InteractiveFictionAdapter(BasePromptAdapter):
             trust = edge.state.get("trust", 0.0)
             tag = " [facade]" if edge.relation_type == "facade" else ""
             line = f"- {edge.source_id} → {edge.target_id}{tag}: register={reg}, tone={tone}, trust={trust}"
-        else:
-            pairs = ", ".join(f"{k}={v}" for k, v in edge.state.items())
-            detail = f": {pairs}" if pairs else ""
-            line = f"- {edge.source_id} → {edge.target_id} [{edge.relation_type}]{detail}"
-        if edge.reason:
-            line += f" (because: {edge.reason})"
-        elif edge.caused_by_episode_id:
-            line += f" (caused by: {edge.caused_by_episode_id})"
-        return line
+            if edge.reason:
+                line += f" (because: {edge.reason})"
+            elif edge.caused_by_episode_id:
+                line += f" (caused by: {edge.caused_by_episode_id})"
+            return line
+        return format_directed_edge_line(edge, include_provenance=True)
 
     def render(self, ctx: StepContext) -> str:
         lines: list[str] = [f"### Active Scene Narrative Context (Step: {ctx.step})"]
