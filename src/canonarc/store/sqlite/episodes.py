@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import uuid
 from collections.abc import Sequence
 from typing import Any
 
 from ...keys import canonical_observer_chain
 from ...models import EpisodeRecord
+from .._kernel import filter_queried_episodes, plan_episode_entity_migration
 from ..records import EpisodeQuery, ObserverFilter
-from .codec import (
-    pack_episode_metadata as _pack_episode_metadata,
-)
-from .codec import (
-    unpack_episode_metadata as _unpack_episode_metadata,
-)
+from .codec import insert_episode_row
+from .codec import unpack_episode_metadata as _unpack_episode_metadata
 from .schema import (
     LINEAGE_CTE_SQL,
     _bind_in_clause,
@@ -187,35 +183,6 @@ def _build_order_limit_sql(
     return f"ORDER BY {', '.join(order_terms)} LIMIT :ep_limit"
 
 
-def _write_migrated_episode(
-    conn: sqlite3.Connection,
-    timeline_id: str,
-    updated_ep: EpisodeRecord,
-    emb_bytes: bytes,
-) -> None:
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO episodes
-        (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            updated_ep.episode_id,
-            timeline_id,
-            updated_ep.step,
-            updated_ep.seq,
-            updated_ep.predicate,
-            updated_ep.summary,
-            updated_ep.location_id,
-            updated_ep.salience,
-            json.dumps(updated_ep.participants),
-            json.dumps(updated_ep.witnesses),
-            json.dumps(_pack_episode_metadata(updated_ep)),
-            emb_bytes,
-        ),
-    )
-
-
 class SQLiteEpisodeRepo:
     """SQLite implementation of EpisodeRepo."""
 
@@ -254,26 +221,13 @@ class SQLiteEpisodeRepo:
                             max_seq_by_step[ep.step] = int(row["max_seq"]) if row is not None else 0
                         max_seq_by_step[ep.step] += 1
                         ep_seq = max_seq_by_step[ep.step]
-                self._session.conn.execute(
-                    """
-                    INSERT OR REPLACE INTO episodes
-                    (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ep_id,
-                        timeline_id,
-                        ep.step,
-                        ep_seq,
-                        ep.predicate,
-                        ep.summary,
-                        ep.location_id,
-                        ep.salience,
-                        json.dumps(ep.participants),
-                        json.dumps(ep.witnesses),
-                        json.dumps(_pack_episode_metadata(ep)),
-                        emb_bytes,
-                    ),
+                insert_episode_row(
+                    self._session.conn,
+                    timeline_id=timeline_id,
+                    episode=ep,
+                    embedding=emb_bytes,
+                    episode_id=ep_id,
+                    seq=ep_seq,
                 )
                 stored.append(
                     ep.model_copy(
@@ -466,31 +420,7 @@ class SQLiteEpisodeRepo:
                 ),
             )
         ]
-        results: list[EpisodeRecord] = []
-        part_set = set(q.participants)
-
-        for ep in all_eps:
-            if ep.salience < q.min_salience:
-                continue
-            if q.predicate is not None and ep.predicate != q.predicate:
-                continue
-            if q.location_id is not None and ep.location_id != q.location_id:
-                continue
-            if q.step_range is not None and not (
-                q.step_range[0] <= ep.step <= q.step_range[1]
-            ):
-                continue
-            if part_set:
-                ep_entities = set(ep.participants.keys()) | set(ep.witnesses)
-                if q.match_all_participants:
-                    if not part_set.issubset(ep_entities):
-                        continue
-                elif not (part_set & ep_entities):
-                    continue
-            results.append(ep)
-
-        results.sort(key=lambda e: (e.step, e.seq, e.episode_id))
-        return results
+        return filter_queried_episodes(all_eps, q)
 
     def migrate_entity(
         self,
@@ -507,51 +437,20 @@ class SQLiteEpisodeRepo:
         migrated by :meth:`SQLiteEpistemicRepo.migrate_entity`; engine orchestration
         composes both inside one transaction.
         """
-        ep_items = self.get_lineage_candidates(timeline_id, step)
-        ep_updates: list[tuple[EpisodeRecord, bytes]] = []
-
-        for ep, emb_bytes in ep_items:
-            ep_changed = False
-            new_participants = dict(ep.participants)
-            if duplicate_id in new_participants:
-                dup_role = new_participants.pop(duplicate_id)
-                new_participants.setdefault(canonical_id, dup_role)
-                ep_changed = True
-
-            new_witnesses: list[str] = []
-            seen_w: set[str] = set()
-            witnesses_changed = False
-            for w in ep.witnesses:
-                mapped = canonical_id if w == duplicate_id else w
-                if mapped != w:
-                    witnesses_changed = True
-                if mapped not in seen_w:
-                    seen_w.add(mapped)
-                    new_witnesses.append(mapped)
-            if witnesses_changed:
-                ep_changed = True
-
-            new_location = canonical_id if ep.location_id == duplicate_id else ep.location_id
-            if new_location != ep.location_id:
-                ep_changed = True
-
-            if ep_changed:
-                updated_ep = ep.model_copy(
-                    update={
-                        "participants": new_participants,
-                        "witnesses": new_witnesses,
-                        "location_id": new_location,
-                    }
-                )
-                ep_updates.append((updated_ep, emb_bytes))
-
-        if dry_run:
+        ep_updates = plan_episode_entity_migration(
+            self.get_lineage_candidates(timeline_id, step),
+            duplicate_id,
+            canonical_id,
+            target_timeline_id=timeline_id,
+        )
+        if dry_run or not ep_updates:
             return len(ep_updates)
-
-        if ep_updates:
-            with self._session.transaction():
-                for updated_ep, emb_bytes in ep_updates:
-                    _write_migrated_episode(
-                        self._session.conn, timeline_id, updated_ep, emb_bytes
-                    )
+        with self._session.transaction():
+            for updated_ep, emb_bytes in ep_updates:
+                insert_episode_row(
+                    self._session.conn,
+                    timeline_id=timeline_id,
+                    episode=updated_ep,
+                    embedding=emb_bytes,
+                )
         return len(ep_updates)

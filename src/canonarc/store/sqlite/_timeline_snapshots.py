@@ -8,10 +8,13 @@ from typing import Any
 from ...models import CommitmentRecord, EpisodeRecord, StepCheckpoint, VoiceExemplar
 from .codec import (
     fetch_group_members_map,
+    insert_checkpoint_row,
+    insert_commitment_row,
+    insert_episode_row,
     insert_epistemic_state_row,
     insert_graph_revision_row,
+    row_to_voice_exemplar,
 )
-from .codec import pack_episode_metadata as _pack_episode_metadata
 from .schema import LINEAGE_CTE_SQL
 
 
@@ -87,24 +90,7 @@ def _snapshot_voice_exemplars(
         voice_query, {"timeline_id": timeline_id, "cutoff_step": at_step}
     ).fetchall()
 
-    return [
-        (
-            VoiceExemplar(
-                exemplar_id=row["exemplar_id"],
-                timeline_id="main",
-                step=row["step"],
-                speaker_id=row["speaker_id"],
-                addressee_id=row["addressee_id"],
-                text=row["text"],
-                source_text=row["source_text"],
-                metadata=json.loads(row["metadata"]),
-                quality_score=row["quality_score"],
-                distinctiveness_score=row["distinctiveness_score"],
-            ),
-            bytes(row["embedding"]),
-        )
-        for row in voice_rows
-    ]
+    return [row_to_voice_exemplar(row, timeline_id="main") for row in voice_rows]
 
 
 def collect_snapshot_epistemics_and_voice(
@@ -117,7 +103,7 @@ def collect_snapshot_epistemics_and_voice(
     return epistemic_entries, lineage_exemplars
 
 
-def _exported_graph_steps(
+def exported_graph_steps_and_subjects(
     active_revs: Sequence[dict[str, Any]],
 ) -> tuple[set[tuple[str, str, int]], set[tuple[str, str]]]:
     exported_steps: set[tuple[str, str, int]] = set()
@@ -131,8 +117,8 @@ def _exported_graph_steps(
     return exported_steps, active_subjects
 
 
-def _watermark_targets(
-    epistemic_rows: Sequence[tuple[sqlite3.Row, list[str]]],
+def collect_watermark_targets(
+    epistemic_rows: Sequence[tuple[sqlite3.Row | Mapping[str, Any], list[str]]],
     at_step: int,
 ) -> set[tuple[str, str, int]]:
     wm_targets: set[tuple[str, str, int]] = set()
@@ -198,8 +184,8 @@ def collect_snapshot_watermark_revisions(
     active_revs: Sequence[dict[str, Any]],
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Collects historical graph_revisions needed to preserve stale epistemic watermarks."""
-    exported_steps, active_subjects = _exported_graph_steps(active_revs)
-    wm_targets = _watermark_targets(epistemic_rows, at_step)
+    exported_steps, active_subjects = exported_graph_steps_and_subjects(active_revs)
+    wm_targets = collect_watermark_targets(epistemic_rows, at_step)
     if not wm_targets:
         return {}
 
@@ -409,26 +395,7 @@ def write_snapshot_episodes(
     lineage_episodes: Sequence[tuple[EpisodeRecord, bytes]],
 ) -> None:
     for ep, emb_bytes in lineage_episodes:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO episodes
-            (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
-            VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ep.episode_id,
-                ep.step,
-                ep.seq,
-                ep.predicate,
-                ep.summary,
-                ep.location_id,
-                ep.salience,
-                json.dumps(ep.participants),
-                json.dumps(ep.witnesses),
-                json.dumps(_pack_episode_metadata(ep)),
-                emb_bytes,
-            ),
-        )
+        insert_episode_row(conn, timeline_id="main", episode=ep, embedding=emb_bytes)
 
 
 def snapshot_has_invalidation_triggers(
@@ -474,12 +441,12 @@ def write_snapshot_checkpoints(
     lineage_checkpoints: Sequence[StepCheckpoint],
 ) -> None:
     for cp in lineage_checkpoints:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO step_checkpoints (timeline_id, step, content_hash, metadata_json)
-            VALUES ('main', ?, ?, ?)
-            """,
-            (cp.step, cp.content_hash, json.dumps(cp.metadata)),
+        insert_checkpoint_row(
+            conn,
+            timeline_id="main",
+            step=cp.step,
+            content_hash=cp.content_hash,
+            metadata=cp.metadata,
         )
 
 
@@ -488,29 +455,4 @@ def write_snapshot_commitments(
     commitments: Sequence[CommitmentRecord],
 ) -> None:
     for rec in commitments:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO commitments (
-                commitment_id, timeline_id, step, actor_id, predicate, polarity,
-                target_ids, addressee_ids, scope, condition_text, valid_until_step,
-                invalidated_by_predicates, status, episode_id, metadata
-            )
-            VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                rec.commitment_id,
-                int(rec.step),
-                rec.actor_id,
-                rec.predicate,
-                rec.polarity,
-                json.dumps(list(rec.target_ids)),
-                json.dumps(list(rec.addressee_ids)),
-                rec.scope,
-                rec.condition_text,
-                int(rec.valid_until_step) if rec.valid_until_step is not None else None,
-                json.dumps(list(rec.invalidated_by_predicates)),
-                rec.status,
-                rec.episode_id,
-                json.dumps(dict(rec.metadata)),
-            ),
-        )
+        insert_commitment_row(conn, timeline_id="main", commitment=rec)

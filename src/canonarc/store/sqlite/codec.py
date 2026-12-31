@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ...models import EpisodeRecord
+from ...models import CommitmentRecord, EpisodeRecord, VoiceExemplar
 from .._kernel import decode_revision_state, pack_edge_payload, unpack_edge_payload
 
 _SQLITE_CHUNK_SIZE = 900
@@ -164,15 +164,158 @@ def fetch_group_members_map(
     return group_members_map
 
 
+def insert_episode_row(
+    conn: sqlite3.Connection,
+    *,
+    timeline_id: str,
+    episode: EpisodeRecord,
+    embedding: bytes,
+    episode_id: str | None = None,
+    seq: int | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO episodes
+        (episode_id, timeline_id, step, seq, predicate, summary, location_id, salience, participants, witnesses, metadata, embedding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            episode_id if episode_id is not None else episode.episode_id,
+            timeline_id,
+            int(episode.step),
+            int(seq if seq is not None else episode.seq),
+            episode.predicate,
+            episode.summary,
+            episode.location_id,
+            episode.salience,
+            json.dumps(episode.participants),
+            json.dumps(episode.witnesses),
+            json.dumps(pack_episode_metadata(episode)),
+            embedding,
+        ),
+    )
+
+
+def insert_voice_exemplar_row(
+    conn: sqlite3.Connection,
+    *,
+    timeline_id: str,
+    exemplar: VoiceExemplar,
+    embedding: bytes,
+    exemplar_id: str | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO voice_exemplars
+        (exemplar_id, timeline_id, step, speaker_id, addressee_id, text, source_text, metadata, quality_score, distinctiveness_score, embedding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            exemplar_id if exemplar_id is not None else exemplar.exemplar_id,
+            timeline_id,
+            int(exemplar.step),
+            exemplar.speaker_id,
+            exemplar.addressee_id,
+            exemplar.text,
+            exemplar.source_text,
+            json.dumps(exemplar.metadata),
+            exemplar.quality_score,
+            exemplar.distinctiveness_score,
+            embedding,
+        ),
+    )
+
+
+def row_to_voice_exemplar(
+    row: sqlite3.Row,
+    *,
+    timeline_id: str | None = None,
+) -> tuple[VoiceExemplar, bytes]:
+    return (
+        VoiceExemplar(
+            exemplar_id=row["exemplar_id"],
+            timeline_id=timeline_id if timeline_id is not None else row["timeline_id"],
+            step=int(row["step"]),
+            speaker_id=row["speaker_id"],
+            addressee_id=row["addressee_id"],
+            text=row["text"],
+            source_text=row["source_text"],
+            metadata=json.loads(row["metadata"]),
+            quality_score=row["quality_score"],
+            distinctiveness_score=row["distinctiveness_score"],
+        ),
+        bytes(row["embedding"]),
+    )
+
+
+def insert_commitment_row(
+    conn: sqlite3.Connection,
+    *,
+    timeline_id: str,
+    commitment: CommitmentRecord,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO commitments (
+            commitment_id, timeline_id, step, actor_id, predicate, polarity,
+            target_ids, addressee_ids, scope, condition_text, valid_until_step,
+            invalidated_by_predicates, status, episode_id, metadata
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            commitment.commitment_id,
+            timeline_id,
+            int(commitment.step),
+            commitment.actor_id,
+            commitment.predicate,
+            commitment.polarity,
+            json.dumps(list(commitment.target_ids)),
+            json.dumps(list(commitment.addressee_ids)),
+            commitment.scope,
+            commitment.condition_text,
+            int(commitment.valid_until_step)
+            if commitment.valid_until_step is not None
+            else None,
+            json.dumps(list(commitment.invalidated_by_predicates)),
+            commitment.status,
+            commitment.episode_id,
+            json.dumps(dict(commitment.metadata)),
+        ),
+    )
+
+
+def insert_checkpoint_row(
+    conn: sqlite3.Connection,
+    *,
+    timeline_id: str,
+    step: int,
+    content_hash: str | None,
+    metadata: Mapping[str, Any],
+) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO step_checkpoints (timeline_id, step, content_hash, metadata_json)
+        VALUES (?, ?, ?, ?)
+        """,
+        (timeline_id, int(step), content_hash, json.dumps(dict(metadata))),
+    )
+
+
 __all__ = [
     "INSERT_EPISTEMIC_STATE_SQL",
     "INSERT_GRAPH_REVISION_SQL",
     "decode_revision_state",
     "fetch_group_members_map",
+    "insert_checkpoint_row",
+    "insert_commitment_row",
+    "insert_episode_row",
     "insert_epistemic_state_row",
     "insert_graph_revision_row",
+    "insert_voice_exemplar_row",
     "pack_edge_payload",
     "pack_episode_metadata",
+    "row_to_voice_exemplar",
     "unpack_edge_payload",
     "unpack_episode_metadata",
 ]

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ...models import StepCheckpoint
+from .codec import insert_checkpoint_row
 from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 
@@ -25,12 +26,12 @@ class SQLiteCheckpointRepo:
     ) -> StepCheckpoint:
         meta = dict(metadata) if metadata else {}
         with self._session.transaction():
-            self._session.conn.execute(
-                """
-                INSERT OR REPLACE INTO step_checkpoints (timeline_id, step, content_hash, metadata_json)
-                VALUES (?, ?, ?, ?)
-                """,
-                (timeline_id, step, content_hash, json.dumps(meta)),
+            insert_checkpoint_row(
+                self._session.conn,
+                timeline_id=timeline_id,
+                step=step,
+                content_hash=content_hash,
+                metadata=meta,
             )
         return StepCheckpoint(
             timeline_id=timeline_id,

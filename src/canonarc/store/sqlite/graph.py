@@ -13,12 +13,16 @@ from ...models import (
     GraphPatch,
 )
 from .._kernel import (
+    active_state_from_revisions,
+    alias_from_revision_dict,
+    edge_from_revision_dict,
+    entity_from_revision_dict,
     materialize_alias_patch,
     materialize_edge_patch,
     materialize_entity_patch,
 )
 from ..records import HistoryEntry
-from .codec import unpack_edge_payload
+from .codec import insert_graph_revision_row
 from .schema import (
     LINEAGE_ACTIVE_REVISIONS_CTE,
     LINEAGE_CTE_SQL,
@@ -120,73 +124,6 @@ class SQLiteGraphRepo:
             )
         return results
 
-    def _row_to_entity(self, rev: dict[str, Any]) -> EntityRecord:
-        p = rev["payload"]
-        prior_p = rev.get("prior_payload")
-        prior_state = prior_p.get("state") if isinstance(prior_p, dict) else None
-        raw_inv = p.get("_invalidated_by_predicates")
-        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
-        raw_hl = p.get("_salience_half_life")
-        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
-        return EntityRecord(
-            entity_id=rev["subject_key"],
-            kind=p.get("kind", "character"),
-            canonical_name=p.get("canonical_name", rev["subject_key"]),
-            base_attributes=p.get("base_attributes", {}),
-            state=p.get("state", {}),
-            private_state=p.get("private_state", {}),
-            valid_from_step=rev["valid_from_step"],
-            valid_until_step=rev.get("valid_until_step"),
-            invalidated_by_predicates=inv_preds,
-            salience_half_life=half_life,
-            first_seen_step=rev.get("first_seen_step", rev["valid_from_step"]),
-            caused_by_episode_id=p.get("caused_by_episode_id"),
-            reason=p.get("reason"),
-            prior_state=prior_state,
-            prior_step=rev.get("prior_step") if prior_state is not None else None,
-            revision_count=rev.get("revision_count", 1),
-        )
-
-    def _row_to_edge(self, rev: dict[str, Any], default_relation: str = "stance") -> DirectedEdgeRecord:
-        state, caused_by, reason = unpack_edge_payload(rev["payload"])
-        raw_inv = state.pop("_invalidated_by_predicates", None)
-        inv_preds = tuple(str(x) for x in raw_inv) if isinstance(raw_inv, (list, tuple)) else ()
-        raw_hl = state.pop("_salience_half_life", None)
-        half_life = float(raw_hl) if isinstance(raw_hl, (int, float)) else None
-        prior_p = rev.get("prior_payload")
-        prior_state = None
-        if isinstance(prior_p, dict):
-            prior_state, _, _ = unpack_edge_payload(prior_p)
-            prior_state.pop("_invalidated_by_predicates", None)
-            prior_state.pop("_salience_half_life", None)
-        return DirectedEdgeRecord(
-            source_id=rev["source_id"],
-            target_id=rev["target_id"],
-            relation_type=rev.get("relation_type") or default_relation,
-            state=state,
-            valid_from_step=rev["valid_from_step"],
-            valid_until_step=rev.get("valid_until_step"),
-            invalidated_by_predicates=inv_preds,
-            salience_half_life=half_life,
-            first_seen_step=rev.get("first_seen_step", rev["valid_from_step"]),
-            caused_by_episode_id=caused_by,
-            reason=reason,
-            prior_state=prior_state,
-            prior_step=rev.get("prior_step") if prior_state is not None else None,
-            revision_count=rev.get("revision_count", 1),
-        )
-
-    def _row_to_alias(self, rev: dict[str, Any]) -> AliasRecord:
-        p = rev["payload"]
-        return AliasRecord(
-            alias=p.get("alias") or rev["subject_key"],
-            entity_id=rev["source_id"],
-            kind=p.get("kind", "epithet"),
-            lang=p.get("lang"),
-            persona_name=p.get("persona_name"),
-            valid_from_step=rev["valid_from_step"],
-        )
-
     def get_entity(
         self,
         timeline_id: str,
@@ -197,9 +134,7 @@ class SQLiteGraphRepo:
         revisions = self.get_active_revisions(
             timeline_id, cutoff_step, record_type="entity", subject_key=entity_id
         )
-        if revisions:
-            return self._row_to_entity(revisions[0])
-        return None
+        return entity_from_revision_dict(revisions[0]) if revisions else None
 
     def get_edge(
         self,
@@ -215,14 +150,14 @@ class SQLiteGraphRepo:
             timeline_id, cutoff_step, record_type="edge", subject_key=subject_key
         )
         if revisions:
-            return self._row_to_edge(revisions[0], default_relation=relation_type)
+            return edge_from_revision_dict(revisions[0], default_relation=relation_type)
         if relation_type == "stance":
             legacy_key = f"{source_id}->{target_id}"
             legacy_revs = self.get_active_revisions(
                 timeline_id, cutoff_step, record_type="edge", subject_key=legacy_key
             )
             if legacy_revs:
-                return self._row_to_edge(legacy_revs[0], default_relation=relation_type)
+                return edge_from_revision_dict(legacy_revs[0], default_relation=relation_type)
         return None
 
     def get_edges_between(
@@ -240,7 +175,7 @@ class SQLiteGraphRepo:
             source_id=source_id,
             target_id=target_id,
         )
-        return [self._row_to_edge(rev) for rev in revisions]
+        return [edge_from_revision_dict(rev) for rev in revisions]
 
     def get_all_entities(
         self,
@@ -248,7 +183,7 @@ class SQLiteGraphRepo:
         cutoff_step: int | None,
     ) -> list[EntityRecord]:
         revs = self.get_active_revisions(timeline_id, cutoff_step, record_type="entity")
-        return [self._row_to_entity(r) for r in revs]
+        return [entity_from_revision_dict(r) for r in revs]
 
     def get_all_edges(
         self,
@@ -264,7 +199,7 @@ class SQLiteGraphRepo:
             relation_type=relation_type,
         )
         return [
-            self._row_to_edge(r, default_relation=r.get("relation_type") or "stance")
+            edge_from_revision_dict(r, default_relation=r.get("relation_type") or "stance")
             for r in revs
         ]
 
@@ -274,7 +209,7 @@ class SQLiteGraphRepo:
         cutoff_step: int | None,
     ) -> list[AliasRecord]:
         revs = self.get_active_revisions(timeline_id, cutoff_step, record_type="alias")
-        return [self._row_to_alias(r) for r in revs]
+        return [alias_from_revision_dict(r) for r in revs]
 
     def get_active_state(
         self,
@@ -285,22 +220,11 @@ class SQLiteGraphRepo:
         include_edges: bool = True,
     ) -> tuple[list[EntityRecord], list[AliasRecord], list[DirectedEdgeRecord]]:
         """Single-pass CTE retrieval of all active entities, aliases, and edges."""
-        revs = self.get_active_revisions(timeline_id, cutoff_step)
-        entities: list[EntityRecord] = []
-        aliases: list[AliasRecord] = []
-        edges: list[DirectedEdgeRecord] = []
-        allowed_edge_types = set(edge_types) if edge_types is not None else None
-        for rev in revs:
-            rtype = rev["record_type"]
-            if rtype == "entity":
-                entities.append(self._row_to_entity(rev))
-            elif rtype == "alias":
-                aliases.append(self._row_to_alias(rev))
-            elif rtype == "edge" and include_edges:
-                rel = rev.get("relation_type") or "stance"
-                if allowed_edge_types is None or rel in allowed_edge_types:
-                    edges.append(self._row_to_edge(rev, default_relation=rel))
-        return entities, aliases, edges
+        return active_state_from_revisions(
+            self.get_active_revisions(timeline_id, cutoff_step),
+            edge_types=edge_types,
+            include_edges=include_edges,
+        )
 
     # --- Write-Time State Materialization (Resolve-on-Write) ---
 
@@ -334,13 +258,18 @@ class SQLiteGraphRepo:
         if materialized is None:
             return
         subject_key, target_entity_id, alias_payload = materialized
-
-        self._session.conn.execute(
-            """
-            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-            VALUES (?, ?, 'alias', ?, ?, NULL, 0, ?)
-            """,
-            (timeline_id, step, subject_key, target_entity_id, json.dumps(alias_payload)),
+        insert_graph_revision_row(
+            self._session.conn,
+            timeline_id=timeline_id,
+            step=step,
+            record_type="alias",
+            subject_key=subject_key,
+            relation_type=None,
+            source_id=target_entity_id,
+            target_id=None,
+            is_tombstone=False,
+            valid_until_step=None,
+            payload=alias_payload,
         )
 
     def _apply_entity_delta_in_tx(
@@ -355,23 +284,35 @@ class SQLiteGraphRepo:
         if ed.remove:
             assert materialized is not None
             _, _, tombstone_payload = materialized
-            self._session.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 1, ?)
-                """,
-                (timeline_id, step, ed.entity_id, ed.entity_id, json.dumps(tombstone_payload)),
+            insert_graph_revision_row(
+                self._session.conn,
+                timeline_id=timeline_id,
+                step=step,
+                record_type="entity",
+                subject_key=ed.entity_id,
+                relation_type=None,
+                source_id=ed.entity_id,
+                target_id=None,
+                is_tombstone=True,
+                valid_until_step=None,
+                payload=tombstone_payload,
             )
             return
 
         if materialized is not None:
             _, valid_until, payload = materialized
-            self._session.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, valid_until_step, payload)
-                VALUES (?, ?, 'entity', ?, ?, NULL, 0, ?, ?)
-                """,
-                (timeline_id, step, ed.entity_id, ed.entity_id, valid_until, json.dumps(payload)),
+            insert_graph_revision_row(
+                self._session.conn,
+                timeline_id=timeline_id,
+                step=step,
+                record_type="entity",
+                subject_key=ed.entity_id,
+                relation_type=None,
+                source_id=ed.entity_id,
+                target_id=None,
+                is_tombstone=False,
+                valid_until_step=valid_until,
+                payload=payload,
             )
 
         for alias in ed.add_aliases:
@@ -384,13 +325,18 @@ class SQLiteGraphRepo:
             )
 
         for alias in ed.remove_aliases:
-            alias_key = alias_subject_key(ed.entity_id, alias)
-            self._session.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'alias', ?, ?, NULL, 1, '{}')
-                """,
-                (timeline_id, step, alias_key, ed.entity_id),
+            insert_graph_revision_row(
+                self._session.conn,
+                timeline_id=timeline_id,
+                step=step,
+                record_type="alias",
+                subject_key=alias_subject_key(ed.entity_id, alias),
+                relation_type=None,
+                source_id=ed.entity_id,
+                target_id=None,
+                is_tombstone=True,
+                valid_until_step=None,
+                payload="{}",
             )
 
     def _apply_edge_delta_in_tx(
@@ -415,31 +361,18 @@ class SQLiteGraphRepo:
         if materialized is None:
             return
         subject_key, is_tombstone, valid_until, edge_payload = materialized
-        if is_tombstone:
-            self._session.conn.execute(
-                """
-                INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, payload)
-                VALUES (?, ?, 'edge', ?, ?, ?, ?, 1, '{}')
-                """,
-                (timeline_id, step, subject_key, rd.relation_type, rd.source_id, rd.target_id),
-            )
-            return
-
-        self._session.conn.execute(
-            """
-            INSERT INTO graph_revisions (timeline_id, step, record_type, subject_key, relation_type, source_id, target_id, is_tombstone, valid_until_step, payload)
-            VALUES (?, ?, 'edge', ?, ?, ?, ?, 0, ?, ?)
-            """,
-            (
-                timeline_id,
-                step,
-                subject_key,
-                rd.relation_type,
-                rd.source_id,
-                rd.target_id,
-                valid_until,
-                json.dumps(edge_payload),
-            ),
+        insert_graph_revision_row(
+            self._session.conn,
+            timeline_id=timeline_id,
+            step=step,
+            record_type="edge",
+            subject_key=subject_key,
+            relation_type=rd.relation_type,
+            source_id=rd.source_id,
+            target_id=rd.target_id,
+            is_tombstone=is_tombstone,
+            valid_until_step=None if is_tombstone else valid_until,
+            payload="{}" if is_tombstone else edge_payload,
         )
 
     def apply_patch(
