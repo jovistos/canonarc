@@ -6,7 +6,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from ...models import CommitmentRecord
-from ..records import ObserverFilter, commitment_visible_to
+from .._kernel import filter_active_commitments
+from ..records import ObserverFilter
+from .codec import insert_commitment_row
 from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 
@@ -46,32 +48,10 @@ class SQLiteCommitmentRepo:
         stored: list[CommitmentRecord] = []
         with self._session.transaction():
             for rec in commitments:
-                self._session.conn.execute(
-                    """
-                    INSERT OR REPLACE INTO commitments (
-                        commitment_id, timeline_id, step, actor_id, predicate, polarity,
-                        target_ids, addressee_ids, scope, condition_text, valid_until_step,
-                        invalidated_by_predicates, status, episode_id, metadata
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        rec.commitment_id,
-                        timeline_id,
-                        int(rec.step),
-                        rec.actor_id,
-                        rec.predicate,
-                        rec.polarity,
-                        json.dumps(list(rec.target_ids)),
-                        json.dumps(list(rec.addressee_ids)),
-                        rec.scope,
-                        rec.condition_text,
-                        int(rec.valid_until_step) if rec.valid_until_step is not None else None,
-                        json.dumps(list(rec.invalidated_by_predicates)),
-                        rec.status,
-                        rec.episode_id,
-                        json.dumps(dict(rec.metadata)),
-                    ),
+                insert_commitment_row(
+                    self._session.conn,
+                    timeline_id=timeline_id,
+                    commitment=rec,
                 )
                 stored.append(rec)
         return stored
@@ -147,15 +127,14 @@ class SQLiteCommitmentRepo:
         )
         with self._session.lock:
             rows = self._session.conn.execute(query, params).fetchall()
-        results: list[CommitmentRecord] = []
-        for row in rows:
-            rec = _row_to_commitment(row)
-            if not include_inactive and not rec.is_active_at(cutoff_step):
-                continue
-            if not commitment_visible_to(rec, observer_filter):
-                continue
-            results.append(rec)
-        return results
+        latest = {str(row["commitment_id"]): _row_to_commitment(row) for row in rows}
+        return filter_active_commitments(
+            latest,
+            cutoff_step,
+            actor_id=actor_id,
+            include_inactive=include_inactive,
+            observer_filter=observer_filter,
+        )
 
 
 __all__ = ["SQLiteCommitmentRepo"]

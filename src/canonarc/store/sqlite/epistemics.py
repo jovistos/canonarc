@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -8,6 +7,7 @@ from typing import Any
 
 from ...keys import canonical_observer_chain, parse_observer_chain
 from ...models import EpistemicUpdate, TargetType
+from .._kernel import reduce_known_episode_beliefs
 from ..records import BeliefRow, ObserverFilter, TargetObserversRow, WatermarkedRevisionRow
 from ._epistemic_entity_merge import (
     load_epistemic_beliefs_for_merge,
@@ -21,7 +21,7 @@ from ._epistemic_queries import (
     watermarked_revisions_query,
     watermarked_row_to_result,
 )
-from .codec import fetch_group_members_map
+from .codec import fetch_group_members_map, insert_epistemic_state_row
 from .schema import LINEAGE_CTE_SQL
 from .session import SQLiteSession
 
@@ -42,7 +42,6 @@ class SQLiteEpistemicRepo:
     ) -> list[int]:
         """Inserts EpistemicUpdate rows and group member rows within an active transaction."""
         inserted_ids: list[int] = []
-        cursor = self._session.conn.cursor()
         for idx, upd in enumerate(updates):
             if upd.scope == "chain":
                 chain_str = canonical_observer_chain(upd.observer_chain)
@@ -51,50 +50,26 @@ class SQLiteEpistemicRepo:
                 chain_str = ""
                 belief_order = 0
 
-            payload_json = (
-                json.dumps(upd.believed_payload) if upd.believed_payload is not None else None
+            row_id = insert_epistemic_state_row(
+                self._session.conn,
+                timeline_id=timeline_id,
+                step=step,
+                scope=upd.scope,
+                observer_chain=chain_str,
+                belief_order=belief_order,
+                target_type=upd.target_type,
+                target_key=upd.target_key,
+                status=upd.status,
+                source=upd.source,
+                representation=upd.representation,
+                as_of_step=upd.as_of_step,
+                believed_payload=upd.believed_payload,
+                is_deceptive=upd.is_deceptive,
+                believed_embedding=(embeddings or {}).get(idx, b""),
+                metadata=upd.metadata if upd.metadata else "{}",
+                group_members=upd.group_members if upd.scope == "group" else (),
             )
-            emb_bytes = (embeddings or {}).get(idx, b"")
-            meta_json = json.dumps(upd.metadata) if upd.metadata else "{}"
-
-            cursor.execute(
-                """
-                INSERT INTO epistemic_states (
-                    timeline_id, step, scope, observer_chain, belief_order,
-                    target_type, target_key, status, source, representation,
-                    as_of_step, believed_payload, is_deceptive, believed_embedding, metadata
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    timeline_id,
-                    step,
-                    upd.scope,
-                    chain_str,
-                    belief_order,
-                    upd.target_type,
-                    upd.target_key,
-                    upd.status,
-                    upd.source,
-                    upd.representation,
-                    upd.as_of_step,
-                    payload_json,
-                    1 if upd.is_deceptive else 0,
-                    emb_bytes,
-                    meta_json,
-                ),
-            )
-            row_id = int(cursor.lastrowid or 0)
             inserted_ids.append(row_id)
-
-            if upd.scope == "group" and upd.group_members:
-                cursor.executemany(
-                    """
-                    INSERT OR IGNORE INTO epistemic_group_members (epistemic_id, entity_id)
-                    VALUES (?, ?)
-                    """,
-                    [(row_id, member_id) for member_id in upd.group_members],
-                )
         return inserted_ids
 
     def record_updates(
@@ -212,36 +187,17 @@ class SQLiteEpistemicRepo:
         episode_ids: Sequence[str] | None = None,
     ) -> dict[str, list[BeliefRow]]:
         """Returns active episode beliefs keyed by episode_id across the observer filter."""
-        clean_chains = [list(chain) for chain in observer_filter.observer_chains]
-        if not clean_chains:
-            return {}
-        if episode_ids is not None and len(episode_ids) == 0:
-            return {}
-
-        by_episode: dict[str, list[BeliefRow]] = {}
-        per_chain_hits: list[set[str]] = []
-
-        for chain in clean_chains:
-            beliefs = self.get_active_beliefs(
+        return reduce_known_episode_beliefs(
+            lambda chain: self.get_active_beliefs(
                 timeline_id,
                 cutoff_step,
                 chain,
                 target_types=("episode",),
                 target_keys=episode_ids,
-            )
-            hits: set[str] = set()
-            for b in beliefs:
-                ep_id = b.target_key
-                hits.add(ep_id)
-                by_episode.setdefault(ep_id, []).append(
-                    replace(b, queried_chain=list(chain))
-                )
-            per_chain_hits.append(hits)
-
-        if observer_filter.mode == "all":
-            common_ids = set.intersection(*per_chain_hits) if per_chain_hits else set()
-            return {eid: by_episode[eid] for eid in sorted(common_ids) if eid in by_episode}
-        return by_episode
+            ),
+            observer_filter,
+            episode_ids=episode_ids,
+        )
 
     def get_target_observers(
         self,

@@ -10,6 +10,8 @@ from typing import Any
 from ...models import CommitmentRecord, EpisodeRecord, StepCheckpoint, VoiceExemplar
 from .._kernel import KernelBelief, KernelGraphRev, TimelineBucket
 from ._timeline_snapshots import (
+    collect_watermark_targets,
+    exported_graph_steps_and_subjects,
     snapshot_has_invalidation_triggers,
     write_snapshot_checkpoints,
     write_snapshot_commitments,
@@ -154,29 +156,8 @@ def _collect_memory_watermark_revisions(
     epistemic_rows: Sequence[tuple[dict[str, Any], list[str]]],
     active_revs: Sequence[dict[str, Any]],
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    exported_steps: set[tuple[str, str, int]] = set()
-    active_subjects: set[tuple[str, str]] = set()
-    for r in active_revs:
-        key = (str(r["record_type"]), str(r["subject_key"]))
-        active_subjects.add(key)
-        exported_steps.add((key[0], key[1], int(r["valid_from_step"])))
-        if r.get("prior_payload") is not None and r.get("prior_step") is not None:
-            exported_steps.add((key[0], key[1], int(r["prior_step"])))
-
-    wm_targets: set[tuple[str, str, int]] = set()
-    for row, _ in epistemic_rows:
-        ttype = str(row["target_type"])
-        if ttype not in ("entity", "edge", "alias"):
-            continue
-        tkey = str(row["target_key"])
-        if row["as_of_step"] is not None:
-            wm_step = min(int(row["as_of_step"]), at_step)
-        elif row["believed_payload"] is None:
-            wm_step = min(int(row["step"]), at_step)
-        else:
-            continue
-        wm_targets.add((ttype, tkey, wm_step))
-
+    exported_steps, active_subjects = exported_graph_steps_and_subjects(active_revs)
+    wm_targets = collect_watermark_targets(epistemic_rows, at_step)
     if not wm_targets:
         return {}
 
