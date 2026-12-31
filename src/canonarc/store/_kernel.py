@@ -756,15 +756,19 @@ def reduce_active_revisions(
         payload_dict = fast_copy(winner.payload)
         payload_dict.pop("_revision_count_offset", None)
         payload_dict.pop("_first_seen_step", None)
-        rev_offset = 0
+        offset_by_step: dict[int, int] = {}
         stored_first_seens: list[int] = []
         for _, rev in items:
             raw_off = rev.payload.get("_revision_count_offset")
             if isinstance(raw_off, (int, float)):
-                rev_offset += int(raw_off)
+                off_val = int(raw_off)
+                prev_off = offset_by_step.get(rev.step, 0)
+                if off_val > prev_off:
+                    offset_by_step[rev.step] = off_val
             raw_fs = rev.payload.get("_first_seen_step")
             if isinstance(raw_fs, (int, float)):
                 stored_first_seens.append(int(raw_fs))
+        rev_offset = sum(offset_by_step.values())
         if stored_first_seens:
             eff_first_seen = min(int(computed_first_seen), *stored_first_seens)
         else:

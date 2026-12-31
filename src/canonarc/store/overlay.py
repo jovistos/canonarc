@@ -5,7 +5,7 @@ import threading
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..keys import alias_subject_key, edge_subject_key, parse_edge_subject_key
@@ -1298,24 +1298,13 @@ class _OverlayEpistemicRepo:
                         br, matched_group_members=chain
                     )
                 elif br.scope == "group":
-                    base_by_id[br.id] = KernelBelief(
-                        id=existing_kb.id,
-                        timeline_id=existing_kb.timeline_id,
-                        step=existing_kb.step,
-                        scope=existing_kb.scope,
-                        observer_chain=existing_kb.observer_chain,
-                        belief_order=existing_kb.belief_order,
-                        target_type=existing_kb.target_type,
-                        target_key=existing_kb.target_key,
-                        status=existing_kb.status,
-                        source=existing_kb.source,
-                        representation=existing_kb.representation,
-                        as_of_step=existing_kb.as_of_step,
-                        believed_payload=existing_kb.believed_payload,
-                        is_deceptive=existing_kb.is_deceptive,
-                        believed_embedding=existing_kb.believed_embedding,
-                        metadata=existing_kb.metadata,
-                        group_members=existing_kb.group_members | frozenset(chain),
+                    base_by_id[br.id] = replace(
+                        existing_kb,
+                        group_members=(
+                            existing_kb.group_members
+                            | br.group_members
+                            | frozenset(chain)
+                        ),
                     )
         ordered_base = sorted(base_by_id.values(), key=lambda b: (b.step, b.id))
         ordered_overlay = sorted(
