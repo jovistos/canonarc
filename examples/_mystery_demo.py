@@ -46,7 +46,13 @@ from canonarc.keys import alias_subject_key
 from canonarc.models import EdgeDelta, EntityDelta, TimelineInfo
 from canonarc.policy import DEFAULT_EPISODIC_POLICY, DEFAULT_WORLD_POLICY
 from canonarc.presets import InteractiveFictionAdapter
-from canonarc.verify import VerificationScorecard, VerificationService, default_verification_rules
+from canonarc.verify import (
+    VerificationScorecard,
+    VerificationService,
+    default_verification_rules,
+    format_repair_instructions,
+    format_scorecard_summary,
+)
 from canonarc.workflows import StepRunner
 
 # The walkthrough narrates secondhand reveals verbatim; opt into verbatim testimony rendering.
@@ -1652,7 +1658,7 @@ class MysteryDemoSession:
                     )
                     assert isinstance(scorecard, VerificationScorecard)
                     assert not scorecard.passed
-                    assert scorecard.format_repair_instructions()
+                    assert format_repair_instructions(scorecard)
                     tx.stage_delta(StepDelta())
 
                 spec.discard()
@@ -1670,7 +1676,7 @@ class MysteryDemoSession:
             "<code>speculate()</code> discarded with zero parent writes."
             "</div>"
         ))
-        print(scorecard.summary())
+        print(format_scorecard_summary(scorecard))
         print(trajectory.final_diff.model_dump_json(indent=2)[:400])
 
     def run_step9_qa_audit(self) -> None:
