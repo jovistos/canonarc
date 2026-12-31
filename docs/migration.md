@@ -93,11 +93,11 @@ extracted files live in the separate `counterarc` project.
 
 ---
 
-## 5. Upgrading from `0.4` to `0.5`
+## 5. Clean Layered Decomposition & Shim Removal (`v0.4.0`)
 
-`v0.5.0` completes the clean layered decomposition and removes all legacy compatibility shims:
+`v0.4.0` completes the clean layered decomposition and removes all legacy compatibility shims:
 
-| Removed / Changed (`0.4`) | `0.5.0` Replacement |
+| Removed / Changed Shim | `0.4.0` Replacement |
 | :--- | :--- |
 | `canonarc.resolver`, `canonarc.inflections`, `canonarc.normalization`, `canonarc.alias_index`, `canonarc.lexicon` | Unified `canonarc.lexical` package |
 | `canonarc.observability.CoLocationObservabilityPolicy` | `canonarc.epistemics.CoLocationObservabilityPolicy` (`canonarc.observability` stays Layer 0 with `ObservabilityPolicy` + `ExplicitWitnessPolicy`) |

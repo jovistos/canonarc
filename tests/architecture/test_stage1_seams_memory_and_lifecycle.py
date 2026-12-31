@@ -923,7 +923,8 @@ def test_version_and_root_exports() -> None:
 
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    assert data["project"]["version"] == "0.5.0"
+    assert data["project"]["version"] == "0.4.0"
+    assert canonarc.__version__ == "0.4.0"
     assert hasattr(canonarc, "InMemoryBackend")
     assert hasattr(canonarc, "CommitmentRecord")
     assert hasattr(canonarc, "CommitmentStatus")
