@@ -219,7 +219,20 @@ step_deduped AS (
         ROW_NUMBER() OVER (
             PARTITION BY r.record_type, r.subject_key, r.step
             ORDER BY l.depth ASC, r.revision_id DESC
-        ) AS step_rn
+        ) AS step_rn,
+        MAX(
+            COALESCE(
+                CAST(json_extract(r.payload, '$._revision_count_offset') AS INTEGER),
+                0
+            )
+        ) OVER (
+            PARTITION BY r.record_type, r.subject_key, r.step
+        ) AS step_rev_offset,
+        MIN(
+            CAST(json_extract(r.payload, '$._first_seen_step') AS INTEGER)
+        ) OVER (
+            PARTITION BY r.record_type, r.subject_key, r.step
+        ) AS step_stored_first_seen
     FROM graph_revisions r
     JOIN lineage l
       ON r.timeline_id = l.timeline_id
@@ -246,20 +259,13 @@ ranked_revisions AS (
         COUNT(*) OVER (
             PARTITION BY record_type, subject_key
         ) AS revision_count,
-        SUM(
-            COALESCE(
-                CAST(json_extract(payload, '$._revision_count_offset') AS INTEGER),
-                0
-            )
-        ) OVER (
+        SUM(step_rev_offset) OVER (
             PARTITION BY record_type, subject_key
         ) AS total_rev_offset,
         MIN(CASE WHEN is_tombstone = 0 THEN step END) OVER (
             PARTITION BY record_type, subject_key
         ) AS first_seen_step,
-        MIN(
-            CAST(json_extract(payload, '$._first_seen_step') AS INTEGER)
-        ) OVER (
+        MIN(step_stored_first_seen) OVER (
             PARTITION BY record_type, subject_key
         ) AS min_stored_first_seen,
         LEAD(payload) OVER (

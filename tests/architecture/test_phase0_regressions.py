@@ -415,3 +415,189 @@ def test_first_seen_step_and_revision_count_preserved_after_snapshot_and_overlay
         )
         assert alice_snap.first_seen_step == 1
         assert alice_snap.revision_count == 4
+
+
+def test_same_step_overwrite_after_tombstone_preserves_first_seen_and_revision_count(
+    tmp_path: Path,
+) -> None:
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
+            EntityRecord(entity_id="char_a", canonical_name="Alice", state={"v": 1}),
+            step=1,
+        )
+        tl.commit_step(
+            2,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_a", remove=True)]),
+        )
+        tl.entities.register(
+            EntityRecord(entity_id="char_a", canonical_name="Alice", state={"v": 3}),
+            step=3,
+        )
+
+        spec = tl.speculate(at_step=3)
+        try:
+            spec.commit_step(
+                3,
+                delta=StepDelta(
+                    entities=[EntityDelta(entity_id="char_a", state={"v": 30})]
+                ),
+            )
+            alice_spec = next(
+                e for e in spec.snapshot(3).entities if e.entity_id == "char_a"
+            )
+            assert alice_spec.first_seen_step == 1
+            assert alice_spec.revision_count == 3
+        finally:
+            spec.discard()
+
+        snap_path = tmp_path / "snap_tomb.sqlite"
+        tl.export_snapshot(snap_path, at_step=3)
+
+    with World(snap_path) as snap_world:
+        snap_tl = snap_world.timeline("main")
+        snap_tl.commit_step(
+            3,
+            delta=StepDelta(
+                entities=[EntityDelta(entity_id="char_a", state={"v": 30})]
+            ),
+        )
+        alice_snap = next(
+            e for e in snap_tl.snapshot(3).entities if e.entity_id == "char_a"
+        )
+        assert alice_snap.first_seen_step == 1
+        assert alice_snap.revision_count == 3
+
+
+def test_speculative_overlay_episode_delete_rolls_back_cleanly() -> None:
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.commit_step(
+            1,
+            episodes=[EpisodeInput(episode_id="ep_base", summary="Inherited episode.")],
+        )
+        spec = tl.speculate(at_step=1)
+        spec.commit_step(
+            2,
+            episodes=[EpisodeInput(episode_id="ep_ov", summary="Overlay step-2 episode.")],
+        )
+        spec.commit_step(5, delta=StepDelta())
+        removed = spec._runtime.store.episodes.delete(spec.timeline_id, ["ep_base", "ep_ov"])
+        assert removed == 2
+        assert {ep.episode_id for ep in spec.episodes.query(cutoff_step=5)} == set()
+
+        spec.rollback_to(3)
+        assert {ep.episode_id for ep in spec.episodes.query(cutoff_step=3)} == {
+            "ep_base",
+            "ep_ov",
+        }
+        spec.promote()
+        assert {ep.episode_id for ep in tl.episodes.query(cutoff_step=3)} == {
+            "ep_base",
+            "ep_ov",
+        }
+
+
+def test_sqlite_overlay_hydrates_full_group_members() -> None:
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        for eid, name in (("char_a", "Alice"), ("char_b", "Bob")):
+            tl.entities.register(
+                EntityRecord(entity_id=eid, canonical_name=name), step=0
+            )
+        tl.commit_step(
+            1,
+            delta=StepDelta(
+                entities=[EntityDelta(entity_id="char_a", state={"s": "ok"})],
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="group",
+                        group_members=["char_a", "char_b"],
+                        target_type="entity",
+                        target_key="char_a",
+                        as_of_step=1,
+                    )
+                ],
+            ),
+        )
+        spec = tl.speculate(at_step=1)
+        try:
+            rows = spec._runtime.store.epistemics.get_active_beliefs(
+                spec.timeline_id, 1, ("char_a",)
+            )
+            group_rows = [r for r in rows if r.scope == "group"]
+            assert len(group_rows) == 1
+            assert group_rows[0].group_members == frozenset({"char_a", "char_b"})
+        finally:
+            spec.discard()
+
+
+def test_graph_patch_batch_preserves_optimistic_concurrency_with_voice_embeddings() -> None:
+    from canonarc.engine.pipeline import (
+        ConcurrentWriteConflictError,
+        StepCommitBatch,
+        WritePipeline,
+    )
+    from canonarc.models import EntityPatch, GraphPatch, VoiceExemplar
+
+    with World(":memory:") as world:
+        tl = world.timeline("main")
+        tl.entities.register(
+            EntityRecord(entity_id="char_a", canonical_name="Alice"), step=0
+        )
+        patch = GraphPatch(entities=[EntityPatch(entity_id="char_a", state={"v": 1})])
+        exemplars = (
+            VoiceExemplar(
+                speaker_id="char_a",
+                step=1,
+                text="We hold the gate at dawn, whatever the cost.",
+                quality_score=0.95,
+            ),
+        )
+        batch = StepCommitBatch(
+            graph_patch=patch,
+            exemplars=exemplars,
+            bypass_gate=True,
+        )
+        prepared = WritePipeline.prepare(tl._runtime, tl.timeline_id, 1, batch)
+        assert prepared.prepared_revision_stamp is not None
+        with world.store.transaction():
+            WritePipeline.persist(tl._runtime, prepared)
+
+        # External write between prepare and persist must trigger conflict even on GraphPatch
+        prepared_conflict = WritePipeline.prepare(tl._runtime, tl.timeline_id, 2, batch)
+        tl.commit_step(
+            2,
+            delta=StepDelta(entities=[EntityDelta(entity_id="char_a", state={"v": 99})]),
+        )
+        with (
+            pytest.raises(ConcurrentWriteConflictError),
+            world.store.transaction(),
+        ):
+            WritePipeline.persist(tl._runtime, prepared_conflict)
+
+
+def test_single_item_llm_inflection_generator_records_usage_on_parse_failure() -> None:
+    from canonarc.extractors import TokenUsage
+    from canonarc.workflows.inflection import LLMInflectionGenerator
+
+    class _BadClient:
+        model = "mock-inflect"
+
+        def call_json_api(
+            self,
+            prompt: str,
+            *,
+            system_prompt: str | None = None,
+            max_tokens: int | None = None,
+            temperature: float | None = 0.0,
+        ) -> tuple[str, TokenUsage]:
+            return "not-json", TokenUsage(prompt_tokens=10, completion_tokens=5, api_calls=1)
+
+    gen = LLMInflectionGenerator(_BadClient(), max_retries=1)
+    with pytest.raises(ValueError):
+        gen.generate_inflections("Aleksandar", "sr")
+    assert gen.api_calls == 2
+    assert gen.total_usage.api_calls == 2
+    assert gen.total_usage.validation_errors == 2
+    assert gen.total_usage.prompt_tokens == 20

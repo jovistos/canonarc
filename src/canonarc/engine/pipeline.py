@@ -336,24 +336,31 @@ def _prepare_graph_patch_batch(
     step: int,
     batch: StepCommitBatch,
     *,
+    meta_writes_before: int,
     prepared_revision_stamp: int | None = None,
 ) -> PreparedWriteBatch:
     """Builds the prepared batch for an already-normalized direct GraphPatch."""
+    prepared_exemplars = tuple(
+        prepare_voice_exemplars(
+            runtime,
+            timeline_id,
+            step,
+            batch.exemplars,
+            bypass_gate=batch.bypass_gate,
+            skip_embeddings=batch.skip_embeddings,
+        )
+    )
+    if (
+        prepared_revision_stamp is not None
+        and runtime.embeddings._metadata_writes != meta_writes_before
+    ):
+        prepared_revision_stamp = runtime.store.revision_stamp(timeline_id)
     return PreparedWriteBatch(
         timeline_id=timeline_id,
         step=step,
         gated_delta=StepDelta(),
         graph_patch=cast(GraphPatch, batch.graph_patch),
-        prepared_exemplars=tuple(
-            prepare_voice_exemplars(
-                runtime,
-                timeline_id,
-                step,
-                batch.exemplars,
-                bypass_gate=batch.bypass_gate,
-                skip_embeddings=batch.skip_embeddings,
-            )
-        ),
+        prepared_exemplars=prepared_exemplars,
         record_checkpoint=batch.record_checkpoint,
         content_hash=batch.content_hash,
         checkpoint_metadata=batch.checkpoint_metadata,
@@ -577,6 +584,7 @@ class WritePipeline:
                 tl,
                 step,
                 batch,
+                meta_writes_before=meta_writes_before,
                 prepared_revision_stamp=prepared_stamp,
             )
 

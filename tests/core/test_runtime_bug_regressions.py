@@ -118,7 +118,7 @@ def test_single_item_inflection_records_usage_on_failure() -> None:
     client = _FailingInflectionClient()
     gen = LLMInflectionGenerator(client, max_retries=1)
 
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         gen.generate_inflections("Alice", "en")
 
     assert client.calls == 2
@@ -156,8 +156,8 @@ def test_sqlite_get_active_beliefs_hydrates_group_members() -> None:
             [
                 EpistemicUpdate(
                     scope="group",
-                    observer_chain=(),
-                    group_members=frozenset({"char_a", "char_b"}),
+                    observer_chain=[],
+                    group_members=["char_a", "char_b"],
                     target_type="entity",
                     target_key="secret",
                     status="active",
@@ -187,7 +187,7 @@ def test_sqlite_get_active_beliefs_hydrates_group_members() -> None:
             [
                 EpistemicUpdate(
                     scope="chain",
-                    observer_chain=("char_b",),
+                    observer_chain=["char_b"],
                     target_type="entity",
                     target_key="secret",
                     status="suppressed",
@@ -249,7 +249,7 @@ def test_same_step_overwrite_preserves_first_seen_and_revision_count(tmp_path) -
             assert ent.revision_count == 3
 
         snap_db = tmp_path / "snap.sqlite"
-        world.store.timelines.export_snapshot(tl.timeline_id, str(snap_db), at_step=3)
+        tl.export_snapshot(snap_db, at_step=3)
 
     with World(str(snap_db)) as snap_world:
         snap_tl = snap_world.timeline("main")
